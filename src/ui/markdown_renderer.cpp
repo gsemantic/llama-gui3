@@ -259,7 +259,11 @@ void MarkdownRenderer::render_text_block(const std::string& text, const ImVec4& 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImFont* font = ImGui::GetFont();
     const float font_size = ImGui::GetFontSize();
-    const float line_h = ImGui::GetTextLineHeight();
+    /* Межстрочный интервал 1.5. Обычный GetTextLineHeight() ставит
+     * строки почти вплотную: для длинного ответа это читалось как
+     * сплошное полотно. Высота глифов не меняется — растёт только шаг
+     * между строками. */
+    const float line_h = ImGui::GetTextLineHeight() * 1.5f;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const float avail = ImGui::GetContentRegionAvail().x;
     const float max_x = origin.x + (avail > 1.0f ? avail : 1.0f);
