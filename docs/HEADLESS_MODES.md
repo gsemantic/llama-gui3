@@ -35,6 +35,11 @@
       `available`, `thin html=<HTML>`). Результат агента выводится в чат
       (как сообщение ассистента). Пример для разработки сайтов с AI-кодером:
       `/agent web_render_agent render url=https://example.com`.
+  - **Агент `site_parser_agent`** разбирает сайт целиком: структура (заголовки,
+    ссылки, изображения, формы, таблицы, JSON-LD, дерево DOM), видимый текст и
+    **консоль браузера**. Результат кладётся в общее хранилище и доступен
+    приложению, другим агентам и плагинам (host-API `site_parse` / `site_get`),
+    см. [SITE_PARSER.md](SITE_PARSER.md). Чат-команда: `/site parse <URL>`.
   - Напрямую из кода через `headless_browser::render_dom()` / `screenshot()`.
 
 ## Как не запутаться
@@ -42,4 +47,4 @@
 | Термин | Что это | Где |
 | --- | --- | --- |
 | серверный режим (без GUI) | llama-server без окна | `--headless` в `main.cpp` |
-| headless-браузер | Chromium рендерит страницы | панель «Headless-браузер», `web_render_agent`, `libs/headless_browser` |
+| headless-браузер | Chromium рендерит страницы | панель «Headless-браузер», `web_render_agent`, `site_parser_agent`, `libs/headless_browser` |

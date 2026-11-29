@@ -1480,6 +1480,89 @@ void register_base_tools() {
         reg.register_def(std::move(def));
     }
 
+    /* 4.7 ask_user: развилка решений (И16).
+     *
+     * Модель зовёт его, когда задача дошла до выбора, который лучше
+     * доверить человеку: «переписать на новый API или оставить
+     * совместимость», «какой из двух подходов». Инструмент блокирует
+     * рабочий поток до ответа (QuestionEngine), а ответ приходит из
+     * модала окна — тем же путём, каким приходит ответ на разрешение.
+     *
+     * TF_READ_ONLY, а не WRITES/DESTRUCTIVE: вопрос ничего не меняет, и
+     * прятать его в research/plan было бы неверно — именно там развилок
+     * больше всего. Ключ "question" по умолчанию разрешён (правило
+     * «* → allow» в базе), поэтому вопрос не упирается в разрешение. */
+    {
+        ToolDef def;
+        def.name = "ask_user";
+        def.description =
+            "Задать пользователю вопрос с вариантами ответа, когда нужна"
+            " развилка решения. Дай header (короткий заголовок), question"
+            " (что спрашиваешь), options (массив {label, description}) и"
+            " recommended (индекс лучшего варианта с нуля или -1). Лучший"
+            " вариант ставь ПЕРВЫМ и помечай recommended — человек выберет"
+            " цифрой. Свободный ответ тоже возможен. Дальше работай по"
+            " ответу человека.";
+        def.flags = TF_READ_ONLY;
+        def.permission_key = "question";
+        SchemaBuilder b;
+        b.str("header", "короткий заголовок вопроса (например, «Выбор подхода»)")
+         .str("question", "что именно спрашиваешь")
+         .object_array("options",
+                       "варианты ответа: {label, description}",
+                       "label — короткая подпись, description — пояснение")
+         .integer("recommended",
+                  "индекс рекомендуемого варианта (с нуля) или -1, если"
+                  " рекомендации нет")
+         .boolean("multiple", "true — можно выбрать несколько вариантов")
+         .required("question");
+        def.parameters = b.build();
+        def.handler = [](const json::JsonValue& a, ToolContext&) -> ToolOutput {
+            std::string header = a.get_string("header");
+            std::string question = a.get_string("question");
+            /* Пустой question — не повод вернуть пустой вопрос: header
+             * несёт тот же смысл, и терять его значило бы показать
+             * человеку модал без текста. */
+            if (question.empty()) question = header;
+            if (question.empty())
+                return out("ask_user",
+                           "[ошибка] пустой вопрос. Задай question или header.");
+
+            std::vector<QuestionOption> options;
+            if (a.has("options") && a.get("options").is_array()) {
+                const json::JsonValue& arr = a.get("options");
+                for (size_t i = 0; i < arr.size(); ++i) {
+                    const json::JsonValue& el = arr.at(i);
+                    if (!el.is_object()) continue;
+                    QuestionOption o;
+                    o.label = el.get_string("label");
+                    o.description = el.get_string("description");
+                    /* Вариант без подписи — не вариант: в списке он был бы
+                     * пустой строкой, и выбрать его цифрой нельзя. */
+                    if (!o.label.empty()) options.push_back(std::move(o));
+                }
+            }
+            int recommended = static_cast<int>(a.get_int("recommended", -1));
+            if (recommended < 0 ||
+                static_cast<size_t>(recommended) >= options.size())
+                recommended = -1;
+            const bool multiple = a.get_bool("multiple", false);
+
+            const QuestionAnswer ans = engine().questions().ask(
+                header, question, options, recommended, multiple);
+
+            ToolOutput o;
+            o.title = "ask_user";
+            /* «Без ответа» — это НЕ пустой ответ: модель, прочитавшая
+             * пустой RESULT, решила бы, что человек молча согласился. */
+            o.output = ans.cancelled
+                           ? "[без ответа] пользователь не выбрал вариант."
+                           : (ans.text.empty() ? "[без ответа]" : ans.text);
+            return o;
+        };
+        reg.register_def(std::move(def));
+    }
+
     /* 4.2 apply_patch: многофайловый патч в формате opencode. */
     {
         ToolDef def;

@@ -438,6 +438,70 @@ TEST(images_keep_their_order) {
     ASSERT_TRUE(a < b);
 }
 
+/* И14.7: «размышление» ассистента уходит в reasoning_content. */
+TEST(assistant_reasoning_becomes_reasoning_content) {
+    ModelMessage m;
+    m.role = "assistant";
+    m.content = "ответ";
+    m.reasoning = "думаю так";
+    const std::string json = host::messages_to_json({m});
+    if (json.find("\"reasoning_content\":\"думаю так\"") == std::string::npos) {
+        std::cerr << "  reasoning_content не попал в запрос: " << json << std::endl;
+    }
+    ASSERT_TRUE(json.find("\"reasoning_content\":\"думаю так\"") !=
+                std::string::npos);
+    /* Собранное — валидный JSON (склейка полей руками — место, где лишняя
+     * скоба дала бы «модель ответила не то», а не отказ). */
+    json::JsonValue root;
+    std::string err;
+    if (!json::JsonValue::parse(json, root, &err)) {
+        std::cerr << "  собранный JSON не разбирается: " << err << std::endl;
+    }
+    ASSERT_TRUE(json::JsonValue::parse(json, root, &err));
+}
+
+/* Реплика без размышления НЕ получает поле reasoning_content: пустое поле
+ * провайдер счел бы «пустое размышление», а это не то же, что «его нет». */
+TEST(reply_without_reasoning_has_no_field) {
+    ModelMessage m;
+    m.role = "assistant";
+    m.content = "ответ";
+    const std::string json = host::messages_to_json({m});
+    ASSERT_TRUE(json.find("reasoning_content") == std::string::npos);
+}
+
+/* И14.7 (структурированная история): tool_calls у ассистента и реплика
+ * role="tool" с tool_call_id — валидный JSON. */
+TEST(structured_tool_calls_and_tool_result_are_valid_json) {
+    ModelMessage a;
+    a.role = "assistant";
+    a.tool_calls.push_back({"call_1", "read_file", "{\"path\":\"x\"}"});
+    ModelMessage t;
+    t.role = "tool";
+    t.tool_call_id = "call_1";
+    t.content = "тело результата";
+
+    const std::string json = host::messages_to_json({a, t});
+    if (json.find("\"tool_calls\":[") == std::string::npos ||
+        json.find("\"role\":\"tool\"") == std::string::npos ||
+        json.find("\"tool_call_id\":\"call_1\"") == std::string::npos) {
+        std::cerr << "  структурированный запрос собран неверно: " << json
+                  << std::endl;
+    }
+    ASSERT_TRUE(json.find("\"tool_calls\":[") != std::string::npos);
+    ASSERT_TRUE(json.find("\"name\":\"read_file\"") != std::string::npos);
+    ASSERT_TRUE(json.find("\"role\":\"tool\"") != std::string::npos);
+    ASSERT_TRUE(json.find("\"tool_call_id\":\"call_1\"") != std::string::npos);
+    /* Валидный JSON: склейка полей руками — место, где лишняя скоба дала бы
+     * «модель ответила не то», а не отказ. */
+    json::JsonValue root;
+    std::string err;
+    if (!json::JsonValue::parse(json, root, &err)) {
+        std::cerr << "  собранный JSON не разбирается: " << err << std::endl;
+    }
+    ASSERT_TRUE(json::JsonValue::parse(json, root, &err));
+}
+
 /* Собранное изображение — ВАЛИДНЫЙ JSON, а не «строка, похожая на него».
  *
  * Проверяется разбором: склейка `"url":"…" + "}}"` руками — ровно то

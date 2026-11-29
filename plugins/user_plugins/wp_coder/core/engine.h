@@ -20,8 +20,10 @@
 #include "skills_manager.h"
 #include "tool_protocol.h"
 #include "permission_engine.h"
+#include "question_engine.h"
 #include "sudo_auth.h"
 #include "message.h"
+#include "session_store.h"
 #include "stream_panel.h"
 #include "limits.h"
 #include "snapshot.h"
@@ -487,6 +489,11 @@ struct EngineState {
      * Профиль — свойство ХОДА, а не безопасности: он не может разрешить
      * запрещённое, только сузить видимый каталог. */
     std::string tool_profile = "extended";
+    /* И14.7: была ли настройка `wp_coder.tool_profile` задана ЧЕЛОВЕКОМ.
+     * Нужна, чтобы облачный дефолт (basic) не перекрыл явный выбор:
+     * «wp_coder.tool_profile = extended» при облаке должен остаться extended,
+     * а не молча стать basic. Тот же приём, что у has_max_steps_setting. */
+    bool has_tool_profile_setting = false;
 
     /* И8.8: насколько глубоко можно вкладывать `task`.
      *
@@ -534,6 +541,22 @@ struct EngineState {
      * самое, что model_hint профиля: здесь id модели, а не «local/cloud». */
     std::string host_model_id;
     std::string host_model_family;   // family из каталога models.dev
+    /* И14.7: «cloud» или «local» — из model_current.kind (хост уже его отдаёт,
+     * plugin_manager.cpp:1704). Пусто — хост старый или поле не пришло; тогда
+     * агент считается локальным (консервативно: сохраняем прежнее поведение).
+     * Различение нужно, чтобы применять новое поведение (бюджеты от окна,
+     * набор инструментов, возвращение reasoning) ТОЛЬКО к облаку, а локальный
+     * путь пока не трогать. */
+    std::string host_model_kind;
+    /* И14.7: каталог знает, что модель — reasoning (умеет «размышление»).
+     * Тогда ей можно вернуть reasoning_content в истории; иначе не шлём, и
+     * провайдер не отвергнет запрос. Пусто/неизвестно → false (консервативно). */
+    bool host_model_reasoning = false;
+    /* И14.7: каталог ПОЛОЖИТЕЛЬНО знает, что модель умеет инструменты
+     * (tools_known && tools_supported). Структурированная история вызовов
+     * (role:tool/tool_calls) включается только при этом — не все шлюзы
+     * принимают её, и «неизвестно» трактуется как «не умеет» (консервативно). */
+    bool catalog_tools_supported = false;
     /* Каталог знает, что модель НЕ умеет нативный вызов. Тогда его не
      * шлём: проба стоила бы целого отказа провайдера. Отсутствие данных
      * (tools_known=false) НЕ выключает пробу. */
@@ -896,6 +919,28 @@ public:
     void save_session();
     void load_session();
 
+    /* И16: загрузить ПРОШЛУЮ сессию по идентификатору (выбор из последних).
+     *
+     * Текущая сессия сохраняется ПЕРВОЙ, чтобы выбор ничего не потерял:
+     * иначе «загрузить старую» молча стёрло бы несохранённый диалог.
+     * Загруженная сессия становится активной (её id — для дальнейшего
+     * resume), поэтому следующие записи продолжают ЕЁ, а не создают файл
+     * заново. Возвращает false с причиной в error, если файла нет или он
+     * повреждён. */
+    bool load_session_from(const std::string& session_id,
+                           std::string* error = nullptr);
+
+    /* Список последних сессий для окна (И16). limit — сколько вернуть;
+     * «последние» = самые свежие по времени изменения (см.
+     * SessionArchive::recent_files). label — первая реплика человека.
+     * Дорого (разбор файлов), поэтому окно кэширует по recent_session_ids. */
+    std::vector<SessionInfo> recent_sessions(size_t limit);
+
+    /* Только идентификаторы последних сессий — ДЕШЁВ (stat, без разбора
+     * файлов). Нужен окну как подпись кэша: сравнить ids и перечитать
+     * labels только когда список изменился. */
+    std::vector<std::string> recent_session_ids(size_t limit);
+
     /* Идентификатор сессии, выдавая его при первом обращении (И8.9).
      *
      * Нужен не только сохранению: дочерняя сессия субагента ссылается на
@@ -1105,6 +1150,45 @@ public:
         return state_.model_limits.context;
     }
 
+    /* Перечитать ТОЛЬКО то, что зависит от текущей модели хоста: окно,
+     * лимит ответа, цены, семейство, kind, режим инструментов.
+     *
+     * Зачем отдельно от load_settings: тот читает проект, агентов,
+     * инструкции и правила разрешений, а модель может смениться без
+     * перезапуска плагина. Раньше model_current спрашивался один раз при
+     * init, поэтому после переключения модели панель и компакшн продолжали
+     * жить со старым окном (наблюдение: «у любой модели 128k»). Вызывается
+     * из submit — на каждом ходе человека — и стоит копейки: каталог уже
+     * загружен в память хоста. */
+    void refresh_model_info();
+
+    /* И14.7: текущая модель — облачная? Читает host_model_kind (из
+     * model_current.kind). Пусто/«local»/старый хост → false: локальный путь
+     * сохраняет прежнее поведение, пока над ним идёт работа. */
+    bool is_cloud_model() const {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        return state_.host_model_kind == "cloud";
+    }
+
+    /* И14.7: умеет ли модель «размышление» (reasoning). Каталог (reasoning)
+     * ИЛИ семейство deepseek/particle (они reasoning по природе). Нужно,
+     * чтобы reasoning_content уходил ТОЛЬКО тем, кто его ждёт, и провайдер
+     * не отверг запрос. Неизвестно → false (консервативно). */
+    bool model_is_reasoning() const {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        if (state_.host_model_reasoning) return true;
+        const std::string& f = state_.host_model_family;
+        return f.find("deepseek") != std::string::npos ||
+               f.find("particle") != std::string::npos;
+    }
+
+    /* И14.7: каталог положительно подтверждает поддержку инструментов.
+     * Гейт структурированной истории: «неизвестно» → false. */
+    bool catalog_supports_tools() const {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        return state_.catalog_tools_supported;
+    }
+
     /* Применение/отклонение предложенных правок. */
     void pending_apply(size_t idx);
     void pending_discard(size_t idx);
@@ -1119,6 +1203,18 @@ public:
     void permission_reply(uint64_t id, PermissionReply how);
     /* Снимок ожидающих запросов для панели (копия, лок отпускается). */
     std::vector<PermissionRequest> permission_pending() const;
+
+    /* Развилка решений (И16): вопрос с вариантами. Тот же путь, что у
+     * разрешений, — ответ приходит из UI по id, worker ждёт на condvar. */
+    QuestionEngine& questions() { return questions_; }
+    const QuestionEngine& questions() const { return questions_; }
+    /* Ответ на вопрос из UI: выбранные варианты (индексы) и/или свой текст. */
+    void question_reply(uint64_t id, const std::vector<size_t>& selected,
+                        const std::string& custom);
+    /* Закрыть вопрос без ответа (кнопка «Отмена»). */
+    bool question_cancel(uint64_t id);
+    /* Снимок ожидающих вопросов для модала (копия, лок отпускается). */
+    std::vector<QuestionRequest> question_pending() const;
 
     /* Проверка доступа к файлу за пределами проекта. Возвращает пустую строку
      * при разрешении, иначе текст отказа (и переводит агента в ожидание). */
@@ -1171,6 +1267,12 @@ public:
     /* Настройки. */
     void load_settings();
     void save_settings();
+
+    /* Модель, лимиты, цены и настройки компакшна. load_settings зовёт её
+     * при старте, refresh_model_info — при смене модели. Настройки
+     * компакшна читаются здесь же, потому что их разбор и разбор лимитов
+     * делят один локальный read_num и одну политику «мусор → не задано». */
+    void load_model_settings();
 
     /* Тестовый доступор: текущая сессия диалога (для юнит-тестов). */
     const std::vector<Message>& session_for_test() const {
@@ -1227,6 +1329,7 @@ private:
     EngineState state_;
     HostCallbacks cb_;
     PermissionEngine permissions_;
+    QuestionEngine questions_;
     SudoAuth sudo_auth_;
     /* И9.1: свой лок загрузки инструкций. Отдельный от state_.mtx
      * (см. ensure_instructions) и по той же причине — загрузка не должна

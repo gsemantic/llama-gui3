@@ -15,6 +15,15 @@ std::string messages_to_json(const std::vector<ModelMessage>& messages)
     for (size_t i = 0; i < messages.size(); ++i) {
         if (i) json += ",";
         const ModelMessage& m = messages[i];
+        /* И14.7 (структурированная история): реплика-результат role="tool".
+         * У неё нет content-массива и reasoning — только tool_call_id и тело
+         * результата. */
+        if (m.role == "tool") {
+            json += "{\"role\":\"tool\",\"tool_call_id\":\"" +
+                    json::escape(m.tool_call_id) + "\",\"content\":\"" +
+                    json::escape(m.content) + "\"}";
+            continue;
+        }
         json += "{\"role\":\"" + json::escape(m.role) + "\",\"content\":";
         if (m.images.empty()) {
             /* Текстовая реплика — СТРОКОЙ, как было до мультимодальности.
@@ -55,6 +64,27 @@ std::string messages_to_json(const std::vector<ModelMessage>& messages)
              * бы попала — лучше пустая строка, чем «content: []», которую
              * провайдер считает ошибкой. */
             json += first_part ? "\"\"" : "]";
+        }
+        /* И14.7: «размышление» ассистента уходит отдельным полем
+         * reasoning_content (провайдеры reasoning-моделей ждут его в
+         * истории; локальный путь хост разбирает и игнорирует). Пусто —
+         * поля нет, и тело запроса собирается как прежде. */
+        if (!m.reasoning.empty()) {
+            json += ",\"reasoning_content\":\"" + json::escape(m.reasoning) + "\"";
+        }
+        /* И14.7 (структурированная история): нативные вызовы ассистента.
+         * arguments — СЫРАЯ строка от провайдера, без разбора. */
+        if (!m.tool_calls.empty()) {
+            json += ",\"tool_calls\":[";
+            for (size_t k = 0; k < m.tool_calls.size(); ++k) {
+                if (k) json += ",";
+                const ModelToolCall& c = m.tool_calls[k];
+                json += "{\"id\":\"" + json::escape(c.id) +
+                        "\",\"type\":\"function\",\"function\":{\"name\":\"" +
+                        json::escape(c.name) + "\",\"arguments\":\"" +
+                        json::escape(c.arguments) + "\"}}";
+            }
+            json += "]";
         }
         json += "}";
     }

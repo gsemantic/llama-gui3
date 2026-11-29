@@ -54,12 +54,18 @@ DeltaFn g_late_delta;
 ToolFn g_late_tool;
 DoneFn g_late_done;
 
+/* И14.7: request_json последнего хода — им тест проверяет, что облачный
+ * дефолт temperature 0 доехал до хоста. */
+std::string g_last_request_json;
+
 /* Хост-колбэк: повторяет поведение моста И6.4, но без C-ABI. */
 bool fake_stream(const std::string&, const std::vector<ModelMessage>&,
-                 const std::string&, std::function<void(void*)> on_started,
+                 const std::string& request_json,
+                 std::function<void(void*)> on_started,
                  DeltaFn on_delta, ToolFn on_tool_delta, DoneFn on_done)
 {
     if (!g_script || !g_script->start) return false;
+    g_last_request_json = request_json;
     if (on_started) on_started(&g_fake_handle);
     if (g_script->capture_callbacks) {
         g_late_delta = on_delta;
@@ -171,6 +177,59 @@ TEST(streaming_and_blocking_agree_on_the_answer) {
     ASSERT_EQ(a.finish_reason(), b.finish_reason());
     ASSERT_EQ(a.usage().input, b.usage().input);
     ASSERT_EQ(a.usage().output, b.usage().output);
+}
+
+/* И14.7: облачный дефолт temperature 0 доезжает до request_json.
+ *
+ * Без профиля harness build_request_json ставит temperature 0, если модель
+ * облачная; локальная модель поля не получает (хостовый дефолт). Проверяем
+ * через захваченный request_json фейкового стрима. */
+TEST(cloud_default_request_json_sets_temperature_zero) {
+    Script script;
+    script.deltas = {{"ок", 0}};
+    script.done_json = ok_json("ок");
+    g_script = &script;
+    g_last_request_json.clear();
+    {
+        std::lock_guard<std::mutex> lk(engine().state().mtx);
+        engine().state().host_model_kind = "cloud";
+    }
+    std::vector<LlmEvent> streamed;
+    LlmClient::fetch(callbacks_with_stream(), "sys", {{"user", "x"}}, streamed,
+                     [](const LlmEvent&) {}, 1000);
+    g_script = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(engine().state().mtx);
+        engine().state().host_model_kind.clear();
+    }
+    if (g_last_request_json.find("\"temperature\":0") == std::string::npos) {
+        std::cerr << "  облачный request_json без temperature:0: "
+                  << g_last_request_json << std::endl;
+    }
+    ASSERT_TRUE(g_last_request_json.find("\"temperature\":0") !=
+                std::string::npos);
+}
+
+/* Локальная модель temperature НЕ получает: остаётся хостовый дефолт. */
+TEST(local_request_json_has_no_temperature) {
+    Script script;
+    script.deltas = {{"ок", 0}};
+    script.done_json = ok_json("ок");
+    g_script = &script;
+    g_last_request_json.clear();
+    {
+        std::lock_guard<std::mutex> lk(engine().state().mtx);
+        engine().state().host_model_kind = "local";
+    }
+    std::vector<LlmEvent> streamed;
+    LlmClient::fetch(callbacks_with_stream(), "sys", {{"user", "x"}}, streamed,
+                     [](const LlmEvent&) {}, 1000);
+    g_script = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(engine().state().mtx);
+        engine().state().host_model_kind.clear();
+    }
+    ASSERT_TRUE(g_last_request_json.find("temperature") == std::string::npos);
 }
 
 /* Тот же ответ, но модель написала блок вызова. Поток присылает его как

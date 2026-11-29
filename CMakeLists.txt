@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ============================================================================
 set(VERSION_MAJOR 0)
 set(VERSION_MINOR 1)
-set(VERSION_PATCH 104)
+set(VERSION_PATCH 105)
 set(VERSION_SUFFIX "alpha.2")
 set(VERSION_CODENAME "Archimedes")
 
@@ -328,6 +328,7 @@ set(HEADERS
     include/agents/code_agent.h
     include/agents/summarization_agent.h
     include/agents/web_render_agent.h
+    include/agents/site_parser_agent.h
     include/bench/bench_types.h
     include/bench/bench_common.h
     include/bench/llama_bench_runner.h
@@ -385,6 +386,7 @@ set(AGENT_SOURCES
     src/agents/code_agent.cpp
     src/agents/summarization_agent.cpp
     src/agents/web_render_agent.cpp
+    src/agents/site_parser_agent.cpp
     # New tools (Phase 1)
     src/agents/edit_agent.cpp
     src/agents/glob_agent.cpp
@@ -416,6 +418,7 @@ set(AGENT_HEADERS
     include/agents/code_agent.h
     include/agents/summarization_agent.h
     include/agents/web_render_agent.h
+    include/agents/site_parser_agent.h
     # New tools (Phase 1)
     include/agents/edit_agent.h
     include/agents/glob_agent.h
@@ -429,7 +432,7 @@ set(AGENT_HEADERS
 # Создаём статическую библиотеку ядра агентов
 add_library(agent_core STATIC ${AGENT_SOURCES} ${AGENT_HEADERS})
 target_include_directories(agent_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(agent_core PRIVATE nlohmann_json::nlohmann_json headless_browser)
+target_link_libraries(agent_core PRIVATE nlohmann_json::nlohmann_json headless_browser site_parser)
 
 # ============================================================================
 # Create the main executable with all sources
@@ -439,6 +442,10 @@ target_link_libraries(agent_core PRIVATE nlohmann_json::nlohmann_json headless_b
 # плагинов, чтобы цель headless_browser была видна везде (основное приложение,
 # agent_core и плагин news_rewriter линкуются к ней).
 add_subdirectory(libs/headless_browser)
+
+# Парсер сайтов (структура/содержание/консоль через headless-браузер).
+# Используется агентом site_parser_agent, host-API плагинов и UI.
+add_subdirectory(libs/site_parser)
 
 add_subdirectory(src/core)
 add_subdirectory(src/ui)
@@ -455,6 +462,7 @@ target_link_libraries(llama-gui-core PRIVATE
     plugin_core
     agent_core
     headless_browser
+    site_parser
     imgui_lib
     CURL::libcurl
 )

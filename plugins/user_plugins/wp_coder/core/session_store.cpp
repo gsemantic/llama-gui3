@@ -397,48 +397,54 @@ bool SessionArchive::is_session_id(const std::string& id) {
     return id_has_prefix(id, kSessionPrefix) && id_number(id) != 0;
 }
 
-std::string SessionArchive::current_file(const std::string& data_dir) {
-    if (data_dir.empty()) return std::string();
-    /* Обход НЕРЕКУРСИВНЫЙ, и это теперь часть контракта: файлы сессий
-     * субагентов лежат в подкаталоге (И8.9) и в «текущую» сессию
-     * попасть не должны. */
+std::vector<std::string> SessionArchive::recent_files(const std::string& data_dir,
+                                                      size_t limit) {
+    std::vector<std::string> result;
+    if (data_dir.empty() || limit == 0) return result;
+    /* Обход НЕРЕКУРСИВНЫЙ, и это часть контракта: файлы сессий субагентов
+     * лежат в подкаталоге (И8.9) и в «последние сессии» попасть не должны
+     * — иначе список человека показывал бы диалоги субагентов. */
     const fs::path dir = sessions_dir(data_dir);
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return std::string();
+    if (!fs::is_directory(dir, ec)) return result;
 
-    fs::path newest;
-    fs::file_time_type newest_time{};
-    unsigned long long newest_id = 0;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+    /* Сначала время изменения, при РАВНОМ времени — больший номер
+     * идентификатора. Точность времени файла бывает в секунду (ext4 в
+     * контейнерах), и две сессии подряд получают одно время; номер
+     * идентификатора монотонен (И5.5), поэтому как развязка он точен, а
+     * сравнение имён («ses_9» «новее» «ses_10») — нет. */
+    struct Entry {
+        fs::file_time_type time;
+        unsigned long long id;
+        fs::path path;
+    };
+    std::vector<Entry> entries;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (ec) break;
-        if (!entry.is_regular_file()) continue;
-        if (entry.path().extension() != ".json") continue;
-        const auto t = fs::last_write_time(entry.path(), ec);
+        if (!e.is_regular_file()) continue;
+        if (e.path().extension() != ".json") continue;
+        const auto t = fs::last_write_time(e.path(), ec);
         if (ec) continue;
-
-        /* Выбор: сначала время изменения, но при РАВНОМ времени — по
-         * номеру идентификатора.
-         *
-         * На равных временах одного выбора «считать первым» мало:
-         * точность времени файла бывает в секунду (ext4 в контейнерах), и
-         * две сессии, записанные подряд, получают одно время. Тогда выбор
-         * был бы произвольным, и resume мог бы открыть не тот диалог —
-         * молча. Номер идентификатора монотонен (И5.5), поэтому как
-         * развязка он точен: позже созданная сессия имеет больший номер.
-         *
-         * Порядок по ИМЕНИ как развязка не годился бы: имя — строка, и
-         * ses_9 «новее» ses_10. */
-        const unsigned long long id = id_number(
-            entry.path().stem().string());
-        const bool better_time = newest.empty() || t > newest_time;
-        const bool same_time = !newest.empty() && t == newest_time;
-        if (better_time || (same_time && id > newest_id)) {
-            newest = entry.path();
-            newest_time = t;
-            newest_id = id;
-        }
+        entries.push_back(
+            {t, id_number(e.path().stem().string()), e.path()});
     }
-    return newest.empty() ? std::string() : newest.string();
+    std::sort(entries.begin(), entries.end(),
+              [](const Entry& a, const Entry& b) {
+                  if (a.time != b.time) return a.time > b.time;   /* свежее выше */
+                  return a.id > b.id;                             /* при равном — больше id */
+              });
+    for (size_t i = 0; i < entries.size() && i < limit; ++i) {
+        result.push_back(entries[i].path.string());
+    }
+    return result;
+}
+
+std::string SessionArchive::current_file(const std::string& data_dir) {
+    /* current_file — это «самый свежий из последних», и правило выбора
+     * живёт в recent_files, а не здесь: два разных правила «что свежее»
+     * разошлись бы при первой правке (болезнь D2). */
+    const std::vector<std::string> recent = recent_files(data_dir, 1);
+    return recent.empty() ? std::string() : recent.front();
 }
 
 bool SessionArchive::save(const std::string& path, const SessionFile& session,

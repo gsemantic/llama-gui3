@@ -126,6 +126,13 @@ void Engine::init(HostCallbacks callbacks) {
     sudo_auth_.bind(&state_, [this](const std::string& text) {
         push_event(AgentEvent::Tool, text);
     });
+    /* Развилка решений (И16) — тот же мост в состояние и лог, что у
+     * разрешений: вопрос тоже «мир ждёт человека». */
+    questions_.bind(&state_, [this](const std::string& text) {
+        push_event(AgentEvent::Tool, text);
+    });
+    questions_.cancel_all();
+    questions_.clear_cancel();
     /* Инициализация — новая жизнь движка: старый ожидающий запрос и
      * отмена прошлой сессии не должны ни висеть в окне, ни мгновенно
      * отклонять первый же вопрос пароля. */
@@ -183,6 +190,8 @@ void Engine::stop() {
     /* Ожидание пароля — тоже ожидание человека: «стоп» обязан разбудить
      * его, иначе поток агента остался бы спать на condvar до ответа. */
     sudo_auth_.cancel_all();
+    /* Вопрос с вариантами (И16) — то же ожидание человека. */
+    questions_.cancel_all();
     if (state_.worker.joinable()) state_.worker.join();
     /* Resume (5.2): сохраняем последний диалог перед выключением. */
     save_session();
@@ -201,12 +210,18 @@ void Engine::submit(const std::string& prompt) {
  * две копии разъехались бы на первой же правке — ровно тот класс дефекта,
  * на котором стоит половина разбора в AGENT_PARITY_PLAN (D12). */
 void Engine::submit(const std::string& prompt, std::vector<ImagePart> images) {
+    /* Модель могла смениться в хосте после прошлого хода. Перечитываем её
+     * ДО постановки задачи: панель окна, компакшн и бюджеты обязаны видеть
+     * окно той модели, которая ответит на ЭТОТ запрос, а не той, что была
+     * выбрана при запуске плагина. */
+    refresh_model_info();
     /* Новая задача — снимаем отмену разрешений от прошлой. Иначе после
      * «стоп» движок задавал бы мгновенные отказы на любой вопрос до
      * конца сессии. Вне лока: cancel_all/clear_cancel берут свой mtx_,
      * и брать его поверх state_.mtx нельзя (порядок блокировок). */
     permissions_.clear_cancel();
     sudo_auth_.clear_cancel();
+    questions_.clear_cancel();
     {
         std::lock_guard<std::mutex> lk(state_.mtx);
         bool resume = state_.preserve_session;
@@ -314,6 +329,7 @@ void Engine::request_abort() {
      * пользователю. */
     permissions_.cancel_all();
     sudo_auth_.cancel_all();
+    questions_.cancel_all();
 }
 
 snapshot::DiffReport Engine::level_diff(size_t index) {
@@ -459,6 +475,105 @@ void Engine::load_session() {
     if (!state_.session.empty()) return;      /* не затираем текущую */
     state_.session = file.messages;
     state_.session_id = file.session_id;
+}
+
+std::vector<std::string> Engine::recent_session_ids(size_t limit) {
+    const std::string dir = cb_.path_data_dir ? cb_.path_data_dir() : "";
+    std::vector<std::string> ids;
+    if (dir.empty()) return ids;
+    for (const std::string& path : SessionArchive::recent_files(dir, limit)) {
+        ids.push_back(fs::path(path).stem().string());
+    }
+    return ids;
+}
+
+std::vector<SessionInfo> Engine::recent_sessions(size_t limit) {
+    const std::string dir = cb_.path_data_dir ? cb_.path_data_dir() : "";
+    std::vector<SessionInfo> out;
+    if (dir.empty()) return out;
+    for (const std::string& path : SessionArchive::recent_files(dir, limit)) {
+        SessionInfo info;
+        info.path = path;
+        info.id = fs::path(path).stem().string();
+
+        /* Подпись — первая реплика ЧЕЛОВЕКА (не модели и не инструмента):
+         * именно она отвечает на вопрос «о чём была та сессия». */
+        SessionFile file;
+        std::string err;
+        std::vector<std::string> warnings;
+        if (SessionArchive::load(path, file, &err, &warnings)) {
+            for (const Message& m : file.messages) {
+                if (m.role != "user") continue;
+                for (const MessagePart& p : m.parts) {
+                    if (p.kind() == PartKind::Text && !p.text().empty()) {
+                        info.label = p.text();
+                        break;
+                    }
+                }
+                if (!info.label.empty()) break;
+            }
+        }
+        /* Обрезка по границе UTF-8: список узкий, а резать по байту —
+         * значит оставить в подписи пол-символа (та же беда, что у
+         * sanitize_utf8, только на выходе). sanitize после обрезки убирает
+         * хвост, если 80-й байт пришёлся на середину символа. */
+        if (info.label.size() > 80) {
+            info.label.resize(80);
+            info.label = text::sanitize_utf8(info.label);
+            info.label += "…";
+        }
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+bool Engine::load_session_from(const std::string& session_id,
+                               std::string* error) {
+    const std::string dir = cb_.path_data_dir ? cb_.path_data_dir() : "";
+    if (dir.empty()) {
+        if (error) *error = "каталог данных не задан";
+        return false;
+    }
+    /* Строгая проверка: id приходит из UI, а file_path склеивает из строки
+     * путь — «../../etc/passwd» без проверки стал бы именем файла. */
+    if (!SessionArchive::is_session_id(session_id)) {
+        if (error) *error = "неверный идентификатор сессии: " + session_id;
+        return false;
+    }
+    /* Текущую сессию сохраняем ПЕРВОЙ: выбор прошлой не должен молча
+     * стереть несохранённый диалог (решение «сохранить и загрузить»). */
+    save_session();
+
+    const std::string path = SessionArchive::file_path(dir, session_id);
+    SessionFile file;
+    std::string err;
+    std::vector<std::string> warnings;
+    if (!SessionArchive::load(path, file, &err, &warnings)) {
+        if (error) *error = err;
+        return false;
+    }
+    for (const std::string& w : warnings) {
+        std::cerr << "[wp_coder] session: " << w << std::endl;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        state_.session = file.messages;
+        /* id из файла — источник истины; пустой (старый файл) → берём тот,
+         * по которому загрузили, чтобы следующие записи продолжили ЕГО. */
+        state_.session_id =
+            file.session_id.empty() ? session_id : file.session_id;
+        /* Состояние задачи относится к ПРОШЛОЙ сессии, а не к текущей:
+         * план и последние вызовы прошлой сессии в новой истории только
+         * сбивали бы. */
+        state_.recent_calls.clear();
+        state_.last_agent_task.clear();
+        state_.todos.clear();
+        state_.prompt_dirty = true;
+    }
+    push_event(AgentEvent::Status,
+               "Загружена прошлая сессия " + session_id + ".");
+    return true;
 }
 
 std::string Engine::wait_response(int timeout_ms) {
@@ -1193,6 +1308,19 @@ std::vector<PermissionRequest> Engine::permission_pending() const {
     return permissions_.pending();
 }
 
+void Engine::question_reply(uint64_t id, const std::vector<size_t>& selected,
+                            const std::string& custom) {
+    questions_.reply(id, selected, custom);
+}
+
+bool Engine::question_cancel(uint64_t id) {
+    return questions_.cancel(id);
+}
+
+std::vector<QuestionRequest> Engine::question_pending() const {
+    return questions_.pending();
+}
+
 /* FSM (2.3): переход состояния. Observer-событие публикуется только при
  * реальном изменении — не спамим лог повторными переходами. */
 void Engine::set_state(AgentState s) {
@@ -1357,6 +1485,223 @@ static std::string join_skill_names(const std::vector<std::string>& names) {
         out += names[i];
     }
     return out;
+}
+
+void Engine::load_model_settings() {
+    /* Шаг 3: фактическая модель хоста из справочника models.dev.
+     *
+     * Порядок источников: явная настройка плагина важнее каталога (человек
+     * выставил число осознанно), каталог — важнее «не задано». Модель
+     * называется настоящим id: frontmatter агента — это роль, а не модель,
+     * и семейство по нему угадывалось мимо.
+     *
+     * Читается при каждом ходе (refresh_model_info), а не один раз при
+     * старте плагина: модель можно сменить без перезапуска приложения.
+     *
+     * Сначала всё считается в локальные переменные и только потом одним
+     * захватом кладётся в state_. Хост-колбэки (model_current/settings_get)
+     * зовутся БЕЗ state_.mtx: держать общий лок над вызовом чужого кода —
+     * значит оставить место для обратного порядка блокировок. */
+    std::string host_model_id;
+    std::string host_model_family;
+    std::string host_model_kind;
+    bool host_model_reasoning = false;
+    bool catalog_tools_supported = false;
+    bool catalog_tools_unsupported = false;
+    long long catalog_context = 0;
+    long long catalog_max_output = 0;
+    double catalog_price_in = 0.0;
+    double catalog_price_out = 0.0;
+    if (cb_.model_current) {
+        json::JsonValue j;
+        const std::string raw = cb_.model_current();
+        if (!raw.empty() && json::JsonValue::parse(raw, j)) {
+            host_model_id = j.get_string("model_id");
+            host_model_family = j.get_string("family");
+            /* И14.7: «cloud»/«local» — хост отдаёт его в model_current.kind
+             * (plugin_manager.cpp:1704). Пусто → считаем локальной моделью. */
+            host_model_kind = j.get_string("kind");
+            /* И14.7: умеет ли модель reasoning (для возврата reasoning_content). */
+            host_model_reasoning = j.get_bool("reasoning");
+            /* context/max_output читаем ВСЕГДА, а не только при found: хост
+             * отдаёт их и для модели вне каталога — фолбэком на профиль
+             * облачного провайдера (И14.6). Раньше модель вроде yenisei-max,
+             * которой нет в models.dev, выглядела как «окно неизвестно»:
+             * бюджеты оставались минимальными (И14.3, scale=1), и агент сам
+             * себе резал контекст длиннооконной модели. */
+            catalog_context = j.get_int("context");
+            catalog_max_output = j.get_int("max_output");
+            if (j.get_bool("found")) {
+                catalog_price_in = j.get_double("price_in");
+                catalog_price_out = j.get_double("price_out");
+                /* Только явное «знаю, что не умеет». Иначе — проба. */
+                catalog_tools_unsupported =
+                    j.get_bool("tools_known") && !j.get_bool("tools_supported");
+                /* И14.7: положительное подтверждение — гейт структурированной
+                 * истории. «Неизвестно» остаётся false. */
+                catalog_tools_supported =
+                    j.get_bool("tools_known") && j.get_bool("tools_supported");
+            }
+        }
+    }
+    if (!host_model_id.empty()) {
+        std::cout << "[wp_coder] модель хоста: " << host_model_id
+                  << (host_model_family.empty()
+                          ? std::string()
+                          : " (family " + host_model_family + ")")
+                  << std::endl;
+    }
+
+    /* И7.2: лимиты модели и настройки компакшна.
+     *
+     * У хоста их взять нечем — в ABI нет ни окна, ни лимита ответа, — а
+     * без них сравнивать нечего, и переполнение не объявляется никогда
+     * (compaction::is_overflow). Поэтому это настройки плагина, и
+     * значение по умолчанию — «не задано» (0), а не догадка: выдуманное
+     * окно выглядело бы в панели как настоящее и молча ломало бы
+     * компакшн, выкидывая из истории то, что ещё помещалось.
+     *
+     * Мусор и отрицательные значения → 0 («не задано»), а не дефолт:
+     * стойкое неверное значение лимита хуже его отсутствия, потому что
+     * отсутствие видно, а неверное число принимается за правду. */
+    const auto read_num = [this](const char* key) -> long long {
+        const std::string t = setting_get(cb_, key, "");
+        if (t.empty()) return 0;
+        try { return std::stoll(t); } catch (...) { return 0; }
+    };
+    long long limit_context = read_num("wp_coder.context_limit");
+    long long limit_input = read_num("wp_coder.input_limit");
+    long long limit_max_output = read_num("wp_coder.max_output_tokens");
+    /* Каталог — резерв, когда настройка не задана. Явный ноль/мусор
+     * настройки означает «не задано» (см. выше). */
+    if (limit_context == 0 && catalog_context > 0) limit_context = catalog_context;
+    if (limit_max_output == 0 && catalog_max_output > 0) {
+        limit_max_output = catalog_max_output;
+    }
+    if (limit_context < 0) limit_context = 0;
+    if (limit_input < 0) limit_input = 0;
+    if (limit_max_output < 0) limit_max_output = 0;
+
+    const std::string auto_key =
+        setting_get(cb_, "wp_coder.compaction_auto", "true");
+    const bool compaction_auto = auto_key != "false";
+    const long long reserved = read_num("wp_coder.compaction_reserved");
+    /* tail_turns: 0 = «хвоста нет» (сжимается всё) — поэтому
+     * «не задано» здесь -1, а не 0, и разбирать ключ надо ОТДЕЛЬНО:
+     * read_num отдаёт 0 и за отсутствие ключа, и за нечисловую мусор,
+     * и за честный ноль, а различать их обязательно. Иначе у любого,
+     * кто не трогал настройку, дефолтом было бы «сжимать всё» —
+     * то есть переполнение приводило бы к потере всей истории, и
+     * выглядело бы это как «компакшн не настроен». */
+    const auto read_or_unset = [this](const char* key) -> long long {
+        const std::string t = setting_get(cb_, key, "");
+        if (t.empty()) return -1;
+        try { return std::stoll(t); } catch (...) { return -1; }
+    };
+    const long long tail_turns =
+        read_or_unset("wp_coder.compaction_tail_turns");
+    const long long keep = read_num("wp_coder.compaction_preserve_recent_tokens");
+    /* Прореживание вывода инструментов (И7.9). Выключено по умолчанию,
+     * как и в порте, и по той же причине: оно меняет то, что видит
+     * модель, а не то, что видит пользователь. Включает его тот, кто
+     * готов, что модель увидит метки вместо старых выводов и, если
+     * понадобится, вызовет инструмент заново. */
+    const bool prune =
+        setting_get(cb_, "wp_coder.compaction_prune", "false") == "true";
+
+    /* И11.9: цены за 1M токенов — панель стоимости. Читаются здесь, а не
+     * по месту показа, по той же причине, что лимиты выше: у хоста цену
+     * модели взять нечем (`settings_get` отдаёт только custom-настройки
+     * плагина), а читать настройку во время рисования — значит показать
+     * человеку цифру, посчитанную по значению, которое он уже успел
+     * изменить.
+     *
+     * Разбор СТРОГИЙ, как у лимитов, и по той же причине: мусор и
+     * отрицательное значение → 0 → «цена не задана». Стойко неверная цена
+     * хуже отсутствующей, потому что отсутствие видно, а неверное число
+     * принимается за правду и умножается на все токены сессии. */
+    const auto read_price = [this](const char* key) -> double {
+        const std::string t = setting_get(cb_, key, "");
+        if (t.empty()) return 0.0;
+        try {
+            const double v = std::stod(t);
+            return v > 0.0 ? v : 0.0;
+        } catch (...) {
+            return 0.0;
+        }
+    };
+    double price_input = read_price("wp_coder.price_input_per_1m");
+    double price_output = read_price("wp_coder.price_output_per_1m");
+    /* Каталог — только если настройка не задана; явная цена человека
+     * важнее ориентировочной из справочника. */
+    if (price_input == 0.0 && catalog_price_in > 0.0) price_input = catalog_price_in;
+    if (price_output == 0.0 && catalog_price_out > 0.0) {
+        price_output = catalog_price_out;
+    }
+
+    /* Публикуем снимок одним захватом. */
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    state_.host_model_id = std::move(host_model_id);
+    state_.host_model_family = std::move(host_model_family);
+    state_.host_model_kind = std::move(host_model_kind);
+    state_.host_model_reasoning = host_model_reasoning;
+    state_.catalog_tools_supported = catalog_tools_supported;
+    state_.catalog_tools_unsupported = catalog_tools_unsupported;
+
+    /* И14.7: ОБЛАЧНЫЙ дефолт профиля инструментов — "basic".
+     *
+     * 55 схем в каждом запросе (≈18 КБ) — шум и паралич выбора для сильной
+     * модели; базовый набор из ~15 покрывает обычную работу, а прямой вызов
+     * по имени работает и в basic (скрытие ≠ запрет). Локальную модель не
+     * трогаем: там профиль остаётся "extended", пока над локальным путём
+     * идёт работа. Явный выбор человека (has_tool_profile_setting) важнее
+     * дефолта — иначе «wp_coder.tool_profile = extended» при облаке молча
+     * стало бы basic.
+     *
+     * При смене модели (refresh_model_info) дефолт пересчитывается: иначе
+     * облако, выбранное после локальной модели, осталось бы с extended, а
+     * локальная после облака — с basic. */
+    if (!state_.has_tool_profile_setting) {
+        state_.tool_profile =
+            state_.host_model_kind == "cloud" ? "basic" : "extended";
+    }
+
+    state_.model_limits.context = limit_context;
+    state_.model_limits.input = limit_input;
+    state_.model_limits.max_output = limit_max_output;
+    state_.compaction_config.auto_compact = compaction_auto;
+    state_.compaction_config.reserved = reserved > 0 ? reserved : 0;
+    state_.compaction_config.tail_turns = tail_turns < 0 ? -1 : tail_turns;
+    state_.compaction_config.preserve_recent_tokens = keep > 0 ? keep : 0;
+    state_.compaction_config.prune = prune;
+    state_.price_input_per_1m = price_input;
+    state_.price_output_per_1m = price_output;
+}
+
+void Engine::refresh_model_info() {
+    /* Запоминаем, что видит промпт, ДО перечитывания: смена модели меняет
+     * акцент семейства и режим инструментов, и кэш промпта обязан
+     * сброситься только тогда, когда это действительно произошло. Иначе
+     * каждый ход пересобирал бы системный промпт зря. */
+    std::string before_id;
+    std::string before_family;
+    std::string before_kind;
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        before_id = state_.host_model_id;
+        before_family = state_.host_model_family;
+        before_kind = state_.host_model_kind;
+    }
+    load_model_settings();
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        if (state_.host_model_id == before_id &&
+            state_.host_model_family == before_family &&
+            state_.host_model_kind == before_kind) {
+            return;
+        }
+    }
+    invalidate_prompt_cache();
 }
 
 void Engine::load_settings() {
@@ -1556,7 +1901,9 @@ void Engine::load_settings() {
  * Читается здесь, вместе с остальными настройками, и по той же причине:
  * это единственное место, где плагин ходит к хосту за настройками. */
     {
-        std::string tp = setting_get(cb_, "wp_coder.tool_profile", "extended");
+        const std::string raw = setting_get(cb_, "wp_coder.tool_profile", "");
+        state_.has_tool_profile_setting = !raw.empty();
+        std::string tp = raw.empty() ? "extended" : raw;
         for (char& c : tp) {
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
         }
@@ -1598,148 +1945,10 @@ void Engine::load_settings() {
         state_.session_budget = budget > 0 ? static_cast<size_t>(budget) : 120000;
     }
 
-    /* Шаг 3: фактическая модель хоста из справочника models.dev.
-     *
-     * Порядок источников: явная настройка плагина важнее каталога (человек
-     * выставил число осознанно), каталог — важнее «не задано». Модель
-     * называется настоящим id: frontmatter агента — это роль, а не модель,
-     * и семейство по нему угадывалось мимо.
-     *
-     * Каталог спрашивается здесь, в load_settings, а не при рисовании: тот
-     * же принцип, что у цен выше, — цифра не должна меняться под рукой. */
-    long long catalog_context = 0;
-    long long catalog_max_output = 0;
-    double catalog_price_in = 0.0;
-    double catalog_price_out = 0.0;
-    state_.host_model_id.clear();
-    state_.host_model_family.clear();
-    state_.catalog_tools_unsupported = false;
-    if (cb_.model_current) {
-        json::JsonValue j;
-        const std::string raw = cb_.model_current();
-        if (!raw.empty() && json::JsonValue::parse(raw, j)) {
-            state_.host_model_id = j.get_string("model_id");
-            state_.host_model_family = j.get_string("family");
-            /* context/max_output читаем ВСЕГДА, а не только при found: хост
-             * отдаёт их и для модели вне каталога — фолбэком на профиль
-             * облачного провайдера (И14.6). Раньше модель вроде yenisei-max,
-             * которой нет в models.dev, выглядела как «окно неизвестно»:
-             * бюджеты оставались минимальными (И14.3, scale=1), и агент сам
-             * себе резал контекст длиннооконной модели. */
-            catalog_context = j.get_int("context");
-            catalog_max_output = j.get_int("max_output");
-            if (j.get_bool("found")) {
-                catalog_price_in = j.get_double("price_in");
-                catalog_price_out = j.get_double("price_out");
-                /* Только явное «знаю, что не умеет». Иначе — проба. */
-                state_.catalog_tools_unsupported =
-                    j.get_bool("tools_known") && !j.get_bool("tools_supported");
-            }
-        }
-    }
-    if (!state_.host_model_id.empty()) {
-        std::cout << "[wp_coder] модель хоста: " << state_.host_model_id
-                  << (state_.host_model_family.empty()
-                          ? std::string()
-                          : " (family " + state_.host_model_family + ")")
-                  << std::endl;
-    }
-
-    /* И7.2: лимиты модели и настройки компакшна.
-     *
-     * У хоста их взять нечем — в ABI нет ни окна, ни лимита ответа, — а
-     * без них сравнивать нечего, и переполнение не объявляется никогда
-     * (compaction::is_overflow). Поэтому это настройки плагина, и
-     * значение по умолчанию — «не задано» (0), а не догадка: выдуманное
-     * окно выглядело бы в панели как настоящее и молча ломало бы
-     * компакшн, выкидывая из истории то, что ещё помещалось.
-     *
-     * Мусор и отрицательные значения → 0 («не задано»), а не дефолт:
-     * стойкое неверное значение лимита хуже его отсутствия, потому что
-     * отсутствие видно, а неверное число принимается за правду. */
-    {
-        const auto read_num = [this](const char* key) -> long long {
-            const std::string t = setting_get(cb_, key, "");
-            if (t.empty()) return 0;
-            try { return std::stoll(t); } catch (...) { return 0; }
-        };
-        state_.model_limits.context = read_num("wp_coder.context_limit");
-        state_.model_limits.input = read_num("wp_coder.input_limit");
-        state_.model_limits.max_output = read_num("wp_coder.max_output_tokens");
-        /* Каталог — резерв, когда настройка не задана. Явный ноль/мусор
-         * настройки означает «не задано» (см. выше). */
-        if (state_.model_limits.context == 0 && catalog_context > 0) {
-            state_.model_limits.context = catalog_context;
-        }
-        if (state_.model_limits.max_output == 0 && catalog_max_output > 0) {
-            state_.model_limits.max_output = catalog_max_output;
-        }
-        if (state_.model_limits.context < 0) state_.model_limits.context = 0;
-        if (state_.model_limits.input < 0) state_.model_limits.input = 0;
-        if (state_.model_limits.max_output < 0) state_.model_limits.max_output = 0;
-        const std::string auto_key = setting_get(cb_, "wp_coder.compaction_auto", "true");
-        state_.compaction_config.auto_compact = auto_key != "false";
-        const long long reserved = read_num("wp_coder.compaction_reserved");
-        state_.compaction_config.reserved = reserved > 0 ? reserved : 0;
-        /* tail_turns: 0 = «хвоста нет» (сжимается всё) — поэтому
-         * «не задано» здесь -1, а не 0, и разбирать ключ надо ОТДЕЛЬНО:
-         * read_num отдаёт 0 и за отсутствие ключа, и за нечисловую мусор,
-         * и за честный ноль, а различать их обязательно. Иначе у любого,
-         * кто не трогал настройку, дефолтом было бы «сжимать всё» —
-         * то есть переполнение приводило бы к потере всей истории, и
-         * выглядело бы это как «компакшн не настроен». */
-        const auto read_or_unset = [this](const char* key) -> long long {
-            const std::string t = setting_get(cb_, key, "");
-            if (t.empty()) return -1;
-            try { return std::stoll(t); } catch (...) { return -1; }
-        };
-        const long long tail_turns =
-            read_or_unset("wp_coder.compaction_tail_turns");
-        state_.compaction_config.tail_turns = tail_turns < 0 ? -1 : tail_turns;
-        const long long keep = read_num("wp_coder.compaction_preserve_recent_tokens");
-        state_.compaction_config.preserve_recent_tokens = keep > 0 ? keep : 0;
-        /* Прореживание вывода инструментов (И7.9). Выключено по умолчанию,
-         * как и в порте, и по той же причине: оно меняет то, что видит
-         * модель, а не то, что видит пользователь. Включает его тот, кто
-         * готов, что модель увидит метки вместо старых выводов и, если
-         * понадобится, вызовет инструмент заново. */
-        state_.compaction_config.prune =
-            setting_get(cb_, "wp_coder.compaction_prune", "false") == "true";
-    }
-
-    /* И11.9: цены за 1M токенов — панель стоимости. Читаются здесь, а не
-     * по месту показа, по той же причине, что лимиты выше: у хоста цену
-     * модели взять нечем (`settings_get` отдаёт только custom-настройки
-     * плагина), а читать настройку во время рисования — значит показать
-     * человеку цифру, посчитанную по значению, которое он уже успел
-     * изменить.
-     *
-     * Разбор СТРОГИЙ, как у лимитов, и по той же причине: мусор и
-     * отрицательное значение → 0 → «цена не задана». Стойко неверная цена
-     * хуже отсутствующей, потому что отсутствие видно, а неверное число
-     * принимается за правду и умножается на все токены сессии. */
-    {
-        const auto read_price = [this](const char* key) -> double {
-            const std::string t = setting_get(cb_, key, "");
-            if (t.empty()) return 0.0;
-            try {
-                const double v = std::stod(t);
-                return v > 0.0 ? v : 0.0;
-            } catch (...) {
-                return 0.0;
-            }
-        };
-        state_.price_input_per_1m = read_price("wp_coder.price_input_per_1m");
-        state_.price_output_per_1m = read_price("wp_coder.price_output_per_1m");
-        /* Каталог — только если настройка не задана; явная цена человека
-         * важнее ориентировочной из справочника. */
-        if (state_.price_input_per_1m == 0.0 && catalog_price_in > 0.0) {
-            state_.price_input_per_1m = catalog_price_in;
-        }
-        if (state_.price_output_per_1m == 0.0 && catalog_price_out > 0.0) {
-            state_.price_output_per_1m = catalog_price_out;
-        }
-    }
+    /* Модель, лимиты, цены и настройки компакшна. Вынесено отдельно:
+     * те же данные обязаны перечитываться при смене модели, а не только
+     * при старте плагина (см. refresh_model_info). */
+    load_model_settings();
 
     state_.allowed_external_paths.clear();
     std::string paths_json = setting_get(cb_, "wp_coder.allowed_external_paths", "[]");
@@ -2380,10 +2589,13 @@ void Engine::trim_history_if_needed() {
         state_.max_steps > 0
             ? static_cast<size_t>(state_.max_steps) * 2 + 4
             : 44;
-    /* Бюджет сессии — И14.3: масштабируется от реального окна модели.
-     * Окно неизвестно (0) → прежнее значение (state_.session_budget). */
-    const size_t budget = limits::session_budget_for(
-        state_.model_limits.context, state_.session_budget);
+    /* Бюджет сессии — И14.3/И14.7: масштабируется от реального окна модели.
+     * Окно неизвестно (0) ИЛИ модель локальная → прежнее значение
+     * (state_.session_budget). У облачной модели с известным окном бюджет
+     * считается от токенов окна, а не от фиксированных 120000 символов. */
+    const size_t budget = limits::session_budget_chars_for(
+        state_.model_limits.context, state_.session_budget,
+        state_.host_model_kind == "cloud");
     compress_history(state_.session, budget, keep_recent);
 }
 

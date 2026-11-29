@@ -320,12 +320,18 @@ if(BUILD_PLUGINS)
     add_test(NAME MenuRestore COMMAND test_menu_restore)
 endif()
 
+# Парсер сайтов: структура/содержание/консоль без сети и браузера.
+add_executable(test_site_parser core/test_site_parser.cpp)
+target_link_libraries(test_site_parser PRIVATE site_parser)
+target_include_directories(test_site_parser PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME SiteParser COMMAND test_site_parser)
+
 # ============================================================================
 # Test target
 # ============================================================================
 
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j4
-    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor
+    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

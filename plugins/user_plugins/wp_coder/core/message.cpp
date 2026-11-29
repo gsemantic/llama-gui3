@@ -478,7 +478,9 @@ bool message_is_plan(const Message& m) {
     return m.is_assistant() && m.text().rfind("[ПЛАН]", 0) == 0;
 }
 
-std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history) {
+std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history,
+                                            bool include_reasoning,
+                                            bool structured_tools) {
     std::vector<ModelMessage> out;
     for (const Message& m : history) {
         /* План планировщика модели НЕ показывается. Он остаётся в сессии
@@ -489,6 +491,15 @@ std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history)
          * один план — с теми же пунктами, что и первый. */
         if (message_is_plan(m)) continue;
         std::string pending;      /* накопитель текущей реплики */
+        /* И14.7: «размышление» ассистента, накопленное для следующей
+         * реплики. Уходит в ModelMessage.reasoning ТОЛЬКО у ассистента и
+         * только при include_reasoning (облачный путь); у пользователя
+         * reasoning не бывает, и в локальном пути поле остаётся пустым. */
+        std::string pending_reasoning;
+        /* И14.7 (структурированная история): накопленные нативные вызовы
+         * ассистента. Уходят в ModelMessage.tool_calls при flush; у
+         * пользователя их не бывает. */
+        std::vector<ModelToolCall> pending_tool_calls;
         /* Изображения, НАКОПЛЕННЫЕ для следующей реплики.
          *
          * Прицепляются к реплике ПОЛЬЗОВАТЕЛЯ и только к ней: картинку
@@ -508,7 +519,9 @@ std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history)
              * реплику: это ровно случай «человек прислал одну картинку без
              * подписи». Отправить `"content": [{"type":"image_url",…}]` —
              * законный формат, и именно он и есть смысл мультимодальности. */
-            if (pending.empty() && pending_images.empty()) return;
+            if (pending.empty() && pending_images.empty() &&
+                pending_reasoning.empty() && pending_tool_calls.empty())
+                return;
             ModelMessage msg;
             msg.role = role;
             msg.content = pending;
@@ -516,9 +529,17 @@ std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history)
              * отправка изображения в его роли дала бы провайдеру реплику,
              * которой он не ждёт (ошибка разбора вместо ответа). */
             if (role == kRoleUser) msg.images = pending_images;
+            /* Reasoning — только ассистенту: это его собственная мысль,
+             * и в реплике пользователя она была бы выдумкой. */
+            if (role == kRoleAssistant) msg.reasoning = pending_reasoning;
+            /* Структурированные вызовы — только ассистенту. */
+            if (role == kRoleAssistant)
+                msg.tool_calls = std::move(pending_tool_calls);
             out.push_back(std::move(msg));
             pending.clear();
             pending_images.clear();
+            pending_reasoning.clear();
+            pending_tool_calls.clear();
         };
         const auto append = [&](const std::string& t) {
             if (t.empty()) return;
@@ -527,7 +548,43 @@ std::vector<ModelMessage> to_model_messages(const std::vector<Message>& history)
         };
 
         for (const MessagePart& p : m.parts) {
+            /* И14.7: размышление — отдельный канал, а не текст реплики.
+             * В транскрипт (content) оно НЕ попадает и раньше; теперь при
+             * include_reasoning оно уходит в ModelMessage.reasoning, откуда
+             * хост кладёт его в reasoning_content. continue, чтобы
+             * part_to_model_text (для Reasoning возвращающий "") не считался
+             * дважды. */
+            if (p.is(PartKind::Reasoning)) {
+                if (include_reasoning && !p.text().empty()) {
+                    if (!pending_reasoning.empty()) pending_reasoning += "\n\n";
+                    pending_reasoning += p.text();
+                }
+                continue;
+            }
             if (is_tool_part(p)) {
+                /* И14.7 (структурированная история): нативный вызов уходит
+                 * в ModelMessage.tool_calls, результат — отдельной репликой
+                 * role="tool" с tool_call_id. Текстовый путь (ниже) остаётся
+                 * для локали и для облака без подтверждённого нативного
+                 * вызова. */
+                if (structured_tools) {
+                    pending_tool_calls.push_back(
+                        {p.call_id(), p.tool_name(), p.args().dump()});
+                    if (is_tool_outcome(p)) {
+                        flush();
+                        ModelMessage r;
+                        r.role = "tool";
+                        r.tool_call_id = p.call_id();
+                        r.content =
+                            p.output_cleared()
+                                ? limits::kClearedToolOutput
+                                : (p.state() == ToolState::Error
+                                       ? p.error()
+                                       : p.output().output);
+                        out.push_back(std::move(r));
+                    }
+                    continue;
+                }
                 /* Вызов — реплика ассистента, исход — реплика
                  * пользователя. Одна часть хранит и то, и другое, потому
                  * что вызов у неё один; разнести их по репликам обязано

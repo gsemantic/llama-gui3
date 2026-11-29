@@ -226,8 +226,9 @@ TEST(basic_tool_set_is_a_subset_of_the_real_registry) {
     register_base_tools();
     const std::vector<std::string> basic = basic_tool_set();
     ASSERT_TRUE(!basic.empty());
-    /* Базовый набор — 15 инструментов, покрывающих обычную работу. */
-    ASSERT_EQ(basic.size(), (size_t)15);
+    /* Базовый набор — 16 инструментов, покрывающих обычную работу
+     * (И16 добавил ask_user). */
+    ASSERT_EQ(basic.size(), (size_t)16);
     for (const std::string& name : basic) {
         const ToolDef* d = ToolsRegistry::instance().find(name);
         if (d == nullptr) {

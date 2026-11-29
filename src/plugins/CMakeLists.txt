@@ -20,6 +20,7 @@ target_compile_definitions(plugin_core PRIVATE USE_IMGUI)
 target_link_libraries(plugin_core PRIVATE
     core
     ui
+    site_parser
 )
 
 # dl для динамической загрузки на Linux

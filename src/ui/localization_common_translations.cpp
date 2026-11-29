@@ -15,6 +15,8 @@ void LocalizationManager::initializeCommonTranslations() {
     addTranslation("chat.attach", "Прикрепить", "Attach");
     addTranslation("chat.select_model", "Выбрать модель", "Select Model");
     addTranslation("chat.clear", "Очистить", "Clear");
+    addTranslation("chat.prev_user", "↑ К прошлому сообщению", "↑ Previous User Message");
+    addTranslation("chat.prev_user_tip", "Перейти к предыдущему сообщению пользователя (Ctrl+Up / Alt+Up)", "Jump to previous user message (Ctrl+Up / Alt+Up)");
     addTranslation("chat.auto_scroll", "Автопрокрутка", "Auto-scroll");
     addTranslation("chat.generating", "Генерируется...", "Generating...");
     addTranslation("chat.processing_rag", "📄 Чтение документа...", "📄 Reading document...");

@@ -118,9 +118,23 @@ struct OpenRouterRequestParams {
     std::string tool_choice;
     
     // История диалога (для chat completion)
+    /* И14.7: нативный вызов инструмента в реплике ассистента (OpenAI
+     * tool_calls). arguments — СЫРАЯ строка. */
+    struct MessageToolCall {
+        std::string id;
+        std::string name;
+        std::string arguments;
+    };
     struct Message {
-        std::string role;  // "system", "user", "assistant"
+        std::string role;  // "system", "user", "assistant", "tool"
         std::string content;
+        /* И14.7: «размышление» ассистента (reasoning_content). Пусто —
+         * реплика без него, тело запроса собирается как прежде. Уходит
+         * только у ассистента и только на облачном пути. */
+        std::string reasoning;
+        /* И14.7: нативные вызовы ассистента и id для реплики-результата. */
+        std::vector<MessageToolCall> tool_calls;
+        std::string tool_call_id;
         /* Изображения реплики. Пустой список — реплика текстовая, и тело
          * запроса собирается как прежде. Непустой — content уходит
          * массивом частей OpenAI-формата (см. build_completion_body). */

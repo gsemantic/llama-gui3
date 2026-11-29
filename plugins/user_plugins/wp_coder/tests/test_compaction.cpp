@@ -147,6 +147,46 @@ TEST(budgets_never_shrink_below_the_base_constants) {
     ASSERT_EQ(limits::read_file_chars_for(4096), limits::kReadFileChars);
 }
 
+/* ======================================================================
+ * И14.7: бюджет истории от реального окна — только для ОБЛАЧНОЙ модели.
+ *
+ * Дефект: «агент видит контекстное окно любой модели одинаково, ~120K».
+ * Проверяются четыре свойства, которые ломаются молча:
+ *   1. локальная модель и неизвестное окно → ПРЕЖНЕЕ base (обратная совместимость);
+ *   2. облако с известным окном → бюджет от токенов окна, а не 120000;
+ *   3. потолок base*4 (окно 1M не раздувает историю до 4 МБ);
+ *   4. граница снизу — base (слабую модель не режем сильнее прежнего).
+ * ====================================================================== */
+TEST(session_budget_chars_depends_on_the_real_window_for_cloud_only) {
+    const size_t base = 120000;
+
+    /* (1) Локальная модель — прежнее значение, окно не трогаем. */
+    ASSERT_EQ(limits::session_budget_chars_for(4096, base, false), base);
+    ASSERT_EQ(limits::session_budget_chars_for(131072, base, false), base);
+    /* Неизвестное окно (0) — тоже прежнее, даже у облака. */
+    ASSERT_EQ(limits::session_budget_chars_for(0, base, true), base);
+
+    /* (2) Облако с известным окном: 128k токенов → 128000*4*3/4 = 384000. */
+    ASSERT_EQ(limits::session_budget_chars_for(128000, base, true),
+              size_t(384000));
+    /* 200k → 600000, но потолок base*4 = 480000 (пункт 3). */
+    ASSERT_EQ(limits::session_budget_chars_for(200000, base, true),
+              size_t(480000));
+    /* Окно 1M — тот же потолок. */
+    ASSERT_EQ(limits::session_budget_chars_for(1000000, base, true),
+              size_t(480000));
+
+    /* (4) Граница снизу: маленькое облачное окно не режет бюджет ниже base. */
+    ASSERT_EQ(limits::session_budget_chars_for(8192, base, true), base);
+    /* 32768*4*3/4 = 98304 < base → base. */
+    ASSERT_EQ(limits::session_budget_chars_for(32768, base, true), base);
+    /* Чуть выше порога, где chars*3/4 ещё меньше base, но потолок уже не
+     * даёт упасть: 40000*4*3/4 = 120000 == base. */
+    ASSERT_EQ(limits::session_budget_chars_for(40000, base, true), base);
+    /* 50000*4*3/4 = 150000 > base → уже больше. */
+    ASSERT_TRUE(limits::session_budget_chars_for(50000, base, true) > base);
+}
+
 TEST(reserve_is_the_buffer_capped_by_the_output_limit) {
     const CompactionConfig cfg;
     ModelLimits m;

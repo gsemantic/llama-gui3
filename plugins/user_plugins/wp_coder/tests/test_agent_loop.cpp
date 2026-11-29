@@ -251,6 +251,10 @@ struct LoopFixture {
         engine_state().shutting_down = false;
         engine_state().state = AgentState::Executing;
         engine_state().steps = 0;
+        /* И14.7: kind модели — тоже состояние синглона. Без сброса тест
+         * унаследовал бы «cloud» от чужой проверки и проверял бы облачный
+         * путь (ослабленное анти-исследование, basic-набор) вместо локального. */
+        engine_state().host_model_kind.clear();
         /* И10.1: счётчик снимков — тоже состояние синглона. Без сброса
          * проверка «цикл снимает снимок на каждом шаге» считала бы чужие
          * шаги и прошла бы на цикле, который не снимает ничего. */
@@ -1801,4 +1805,79 @@ TEST(agent_loop_stops_reading_the_same_file_over_and_over) {
     if (!stopped)
         std::cerr << "  чтение одного файла не остановлено\n";
     ASSERT_TRUE(stopped);
+}
+
+/* И14.7: у ОБЛАЧНОЙ модели лимит чтений одного файла ослаблен (12 вместо 4).
+ * Пять чтений с разными offset НЕ должны срабатывать «[хватит-читать]», и цикл
+ * доходит до настоящего финала. Локальный путь (выше) по-прежнему
+ * останавливает на 4-м — поведение локали сохранено. */
+TEST(cloud_relaxes_the_reads_per_file_cap) {
+    LoopFixture fx;
+    {
+        std::ofstream f(fx.project / "big.py");
+        for (int i = 0; i < 200; ++i) f << "line " << i << "\n";
+    }
+    std::vector<std::string> replies;
+    for (int i = 0; i < 5; ++i) {
+        const std::string a =
+            ",\n \"path\": \"big.py\", \"offset\": " + std::to_string(1 + i * 20) +
+            ", \"limit\": 5";
+        replies.push_back(call_block("read_file", a.c_str()));
+    }
+    replies.push_back(long_answer("Готово."));
+    fx.host.replies = replies;
+    HostCallbacks cb = fx.callbacks();
+    engine().init(cb);
+    fx.prepare(10);
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        engine_state().host_model_kind = "cloud";
+    }
+
+    std::string response;
+    AgentLoop loop(engine_state(), cb, [&](AgentEvent::Kind, const std::string&) {});
+    ASSERT_TRUE(fx.run(loop, response));
+
+    bool stopped = false;
+    for (size_t i = 0; i < fx.host.requests.size(); ++i)
+        if (fx.host.transcript(i).find("[хватит-читать]") != std::string::npos)
+            stopped = true;
+    if (stopped)
+        std::cerr << "  облачный лимит чтений сработал на 5-м чтении\n";
+    ASSERT_FALSE(stopped);
+    /* Дошли до настоящего финала, а не до форсированного отчёта. */
+    ASSERT_TRUE(response.find("Готово.") != std::string::npos);
+}
+
+/* И14.7: у ОБЛАЧНОЙ модели verification-gate отключён: код записан, но
+ * тесты не запускались — финал принимается сразу, без принудительного
+ * python_lint. Локальный путь (выше) гейт сохраняет. */
+TEST(cloud_skips_the_verification_gate) {
+    LoopFixture fx;
+    fx.host.replies = {
+        call_block("write_file",
+                   ",\n \"path\": \"a.py\", \"content\": \"x = 1\\n\""),
+        long_answer("Готово, файл записан."),
+    };
+    HostCallbacks cb = fx.callbacks();
+    engine().init(cb);
+    fx.prepare(6);
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        engine_state().host_model_kind = "cloud";
+    }
+
+    std::string response;
+    AgentLoop loop(engine_state(), cb, [&](AgentEvent::Kind, const std::string&) {});
+    ASSERT_TRUE(fx.run(loop, response));
+
+    bool saw_lint = false;
+    for (const Message& m : fx.history())
+        for (const MessagePart& p : m.parts)
+            if (p.is(PartKind::Tool) && p.tool_name() == "python_lint")
+                saw_lint = true;
+    if (saw_lint)
+        std::cerr << "  облачный гейт проверки всё ещё форсировал python_lint\n";
+    ASSERT_FALSE(saw_lint);
+    ASSERT_TRUE(response.find("Готово") != std::string::npos);
 }

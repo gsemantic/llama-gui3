@@ -80,6 +80,13 @@ bool is_path_allowed(const std::string& abs_path,
 std::string normalize_project_dir(const std::string& project_dir) {
     /* Хвостовые «/» срезаем только лишние: «/» сам по себе остаётся «/». */
     std::string in = project_dir;
+    /* Настройки профиля wp_coder хранятся в обрамляющих кавычках (см.
+     * setting_set в engine.cpp), а setting_get их снимает. Если путь попал
+     * сюда напрямую (старый профиль, иной вызов) — снимаем кавычки сами,
+     * иначе корень станет путём с «"» внутри и агент промахнётся мимо
+     * проекта. Операция идемпотентна: для уже чистого пути ничего не делает. */
+    if (in.size() >= 2 && in.front() == '"' && in.back() == '"')
+        in = in.substr(1, in.size() - 2);
     while (in.size() > 1 && in.back() == '/') in.pop_back();
     if (in.empty()) return {};
 

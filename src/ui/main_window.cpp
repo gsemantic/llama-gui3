@@ -22,6 +22,7 @@
 #include "agents/code_agent.h"
 #include "agents/summarization_agent.h"
 #include "agents/web_render_agent.h"
+#include "agents/site_parser_agent.h"
 // New tools (Phase 1)
 #include "agents/edit_agent.h"
 #include "agents/glob_agent.h"
@@ -1708,6 +1709,7 @@ void MainWindow::initialize_agent_system() {
     agent_registry_.register_agent(std::make_unique<agents::CodeAgent>(), true);
     agent_registry_.register_agent(std::make_unique<agents::SummarizationAgent>(), true);
     agent_registry_.register_agent(std::make_unique<agents::WebRenderAgent>(), true);
+    agent_registry_.register_agent(std::make_unique<agents::SiteParserAgent>(), true);
     // New tools (Phase 1)
     agent_registry_.register_agent(std::make_unique<agents::EditAgent>(), true);
     agent_registry_.register_agent(std::make_unique<agents::GlobAgent>(), true);

@@ -40,6 +40,7 @@
 #include "../core/base_tools.h"
 #include "../core/engine.h"
 #include "../core/git_tools.h"
+#include "../core/github_tools.h"
 #include "../core/json.h"
 #include "../core/limits.h"
 #include "../core/message.h"
@@ -75,6 +76,7 @@ void register_all_tools() {
     register_base_tools();
     register_rag_tools();
     register_git_tools();
+    register_github_tools();
     wp::register_wp_tools();
     python::register_python_tools();
     devops::register_devops_tools();
@@ -317,13 +319,14 @@ TEST(the_display_kinds_are_counted_exactly) {
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::List)], (size_t)3);
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Task)], (size_t)1);
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Checklist)], (size_t)1);
-    ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Text)], (size_t)49);
-    /* 60 живых инструментов: 11 со своим видом и 49 откатом. */
+    ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Text)], (size_t)54);
+    /* 65 живых инструментов: 11 со своим видом и 54 откатом (И16 добавил
+     * ask_user, GitHub — четыре инструмента: все показываются текстом). */
     ASSERT_EQ(tool_display::classified_tool_count(), (size_t)11);
-    ASSERT_EQ(tool_display::text_kind_tools().size(), (size_t)49);
+    ASSERT_EQ(tool_display::text_kind_tools().size(), (size_t)54);
     ASSERT_EQ(tool_display::classified_tool_count() +
                   tool_display::text_kind_tools().size(),
-              (size_t)60);
+              (size_t)65);
 }
 
 TEST(an_instrument_nobody_classified_still_shows_its_output) {
@@ -348,7 +351,7 @@ TEST(the_kinds_line_reports_the_same_counts_as_the_table) {
     register_all_tools();
     const std::string line = tool_display::kinds_line();
     ASSERT_TRUE(line.find("свой вид у 11 инструментов") != std::string::npos);
-    ASSERT_TRUE(line.find("текстом вывода — 49") != std::string::npos);
+    ASSERT_TRUE(line.find("текстом вывода — 54") != std::string::npos);
     const std::string head = tool_display::panel_head(3, 2);
     ASSERT_TRUE(head.find("раскрыто 3") != std::string::npos);
     ASSERT_TRUE(head.find("за кадром 2") != std::string::npos);

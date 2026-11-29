@@ -29,7 +29,10 @@ using json = nlohmann::json;
 enum class MessageRole {
     User,
     Assistant,
-    System
+    System,
+    /* И14.7: реплика-результат инструмента (OpenAI role="tool"). Нужна для
+     * структурированной истории вызовов; на текстовом пути не используется. */
+    Tool
 };
 
 /**
@@ -52,11 +55,18 @@ struct ToolCall {
 struct ChatMessage {
     MessageRole role;
     std::string content;
+    /* И14.7: «размышление» ассистента (reasoning_content). Заполняется из
+     * messages_json плагина; на локальном пути игнорируется, на облачном
+     * уходит в тело запроса. Пусто — реплика без размышления. */
+    std::string reasoning;
     /*
      * Нативный вызов инструмента (И6.2). Пусто, пока провайдер не умеет
      * tools; тогда вызов приходит текстом и разбирает плагин.
      */
     std::vector<ToolCall> tool_calls;
+    /* И14.7: id вызова для реплики-результата (role="tool"). Пусто — у
+     * остальных реплик. */
+    std::string tool_call_id;
     /*
      * Изображения реплики (OpenAI-формат `image_url`).
      *

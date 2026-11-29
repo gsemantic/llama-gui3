@@ -81,8 +81,15 @@ json build_chat_body(const ChatCompletionRequest& request, bool stream)
             case MessageRole::User:      m["role"] = "user"; break;
             case MessageRole::Assistant: m["role"] = "assistant"; break;
             case MessageRole::System:    m["role"] = "system"; break;
+            /* И14.7: реплика-результат инструмента. На локальном пути не
+             * используется (структурированная история только у облака), но
+             * обрабатывается, чтобы тело запроса было корректным. */
+            case MessageRole::Tool:      m["role"] = "tool"; break;
         }
         m["content"] = msg.content;
+        if (msg.role == MessageRole::Tool && !msg.tool_call_id.empty()) {
+            m["tool_call_id"] = msg.tool_call_id;
+        }
         /* И6.2/мультимодальность: изображения превращают content из строки
          * в МАССИВ частей OpenAI-формата:
          *

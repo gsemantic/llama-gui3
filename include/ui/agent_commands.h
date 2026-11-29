@@ -123,6 +123,19 @@ public:
     AgentCommandResult handle_connect_command(const std::vector<std::string>& args);
 
     /**
+     * @brief Обработка команды /site (парсер сайтов)
+     *
+     * /site parse <url>   — разобрать страницу (headless-браузер)
+     * /site get <id|url>  — получить сохранённый результат
+     * /site latest        — последний результат
+     * /site list          — список разобранных страниц
+     * /site content <key> — видимый текст
+     * /site structure <key> — структура страницы
+     * /site console <key> — консоль браузера
+     */
+    AgentCommandResult handle_site_command(const std::vector<std::string>& args);
+
+    /**
      * @brief Разбор строки команды на аргументы
      */
     static std::vector<std::string> parse_arguments(const std::string& command);

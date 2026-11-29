@@ -110,6 +110,24 @@ typedef struct LlamaPluginAgentMode {
      */
     void (*render_extras)(LlamaPluginHost* host, void* user_data);
     void* user_data;
+    /*
+     * Остановить текущую работу агента.
+     * Зовётся кнопкой «Остановить» в поле ввода чата, когда этот режим
+     * активен. Позволяет оставить ОДНУ кнопку остановки на весь чат: в
+     * обычном режиме она рвёт стриминг хоста, в режиме агента — работу
+     * плагина. Может вызываться из UI-потока; не рисовать ImGui внутри.
+     * Поле добавлено в КОНЕЦ ABI (append-only): старый плагин оставляет
+     * указатель нулевым, и кнопка просто не трогает агента.
+     */
+    void (*on_stop)(LlamaPluginHost* host, void* user_data);
+    /*
+     * Идёт ли работа агента прямо сейчас (1 — идёт, 0 — нет).
+     * Нужна той же кнопке «Остановить», чтобы быть активной тогда, когда
+     * есть что останавливать: у агента нет хостового стриминга, и без
+     * этого признака кнопка была бы вечно неактивной в режиме кодера.
+     * nullptr — считать, что агент не занят.
+     */
+    int (*is_busy)(LlamaPluginHost* host, void* user_data);
 } LlamaPluginAgentMode;
 
 /*
@@ -425,6 +443,49 @@ struct LlamaHostApi {
     void* (*rag_index_start)(LlamaPluginHost* host, const char* scope,
                              const char* path, const char* opts_json);
     char* (*rag_index_wait)(LlamaPluginHost* host, void* handle, int timeout_ms);
+
+    /* --- Парсер сайтов (append-only, проверка offsetof) ---
+     *
+     * Общий на процесс парсер страниц. Загружает URL через headless-браузер
+     * (Chromium, libs/headless_browser), извлекает структуру и содержание,
+     * читает консоль страницы (console.log/warn/error) и сохраняет результат
+     * в общее хранилище site_parser::Store. Тот же Store видят приложение,
+     * встроенный агент site_parser_agent и все остальные плагины — поэтому
+     * результат можно разобрать один раз и прочитать по id/URL отовсюду.
+     *
+     * site_parse(host, url, opts_json):
+     *   opts_json (все поля необязательны):
+     *     {"keep_html":false,"include_text":false,"include_structure":false,
+     *      "include_console":true,"timeout_ms":30000,
+     *      "virtual_time_budget_ms":15000,"browser_path":"chromium",
+     *      "user_agent":"","max_tree_depth":10,"max_text_chars":0,
+     *      "window_width":1280,"window_height":2400}
+     *   Возвращает malloc'd JSON:
+     *     {"ok":true,"id":"sp-...","url":...,"title":...,"description":...,
+     *      "text_length":N,"console_count":N,"headings_count":N,...,
+     *      ["text":...,]["structure":...,]["console":[...]]}
+     *   При ошибке: {"ok":false,"error":"..."}.
+     *
+     * site_get(host, key, opts_json):
+     *   key — id из site_parse ИЛИ URL (вернётся последний разбор этого URL).
+     *   opts_json: {"include_text":true,"include_structure":false,
+     *               "include_console":true,"include_html":false}.
+     *   Возвращает сохранённый результат или {"ok":false,"error":"not found"}.
+     *
+     * site_list(host, limit): JSON {"ok":true,"count":N,"items":[сводки]}.
+     *   limit<=0 — все (до ёмкости Store, по умолчанию 100).
+     * site_latest(host): последний результат или {"ok":false,"error":"empty"}.
+     * site_parser_clear(host): 1 при успехе, 0 при неверном host.
+     *
+     * Строки освобождаются free_string, как у остальных char*.
+     */
+    char* (*site_parse)(LlamaPluginHost* host, const char* url,
+                        const char* opts_json);
+    char* (*site_get)(LlamaPluginHost* host, const char* key,
+                      const char* opts_json);
+    char* (*site_list)(LlamaPluginHost* host, int limit);
+    char* (*site_latest)(LlamaPluginHost* host);
+    int   (*site_parser_clear)(LlamaPluginHost* host);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

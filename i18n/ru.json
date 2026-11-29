@@ -307,6 +307,8 @@
     "chat.attach": "Прикрепить",
     "chat.select_model": "Выбрать модель",
     "chat.clear": "Очистить",
+    "chat.prev_user": "↑ К прошлому сообщению",
+    "chat.prev_user_tip": "Перейти к предыдущему сообщению пользователя (Ctrl+Up / Alt+Up)",
     "chat.auto_scroll": "Автопрокрутка",
     "chat.generating": "Генерируется...",
     "chat.processing_rag": "📄 Чтение документа...",

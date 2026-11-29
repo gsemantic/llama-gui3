@@ -80,6 +80,8 @@ AgentCommandResult AgentCommands::execute(const std::string& command) {
         return handle_terminal_command(args);
     } else if (cmd == "agents") {
         return handle_agents_command(args);
+    } else if (cmd == "site") {
+        return handle_site_command(args);
     } else if (cmd == "connect") {
         return handle_connect_command(args);
     }
@@ -419,6 +421,81 @@ AgentCommandResult AgentCommands::handle_agents_command(
     result.agent_name = "system";
     result.action = "agents " + subcommand;
     
+    return result;
+}
+
+AgentCommandResult AgentCommands::handle_site_command(
+        const std::vector<std::string>& args) {
+    AgentCommandResult result;
+
+    if (!registry_) {
+        result.success = false;
+        result.message = "Agent registry not available";
+        return result;
+    }
+    if (args.empty()) {
+        result.success = false;
+        result.message =
+            "Usage: /site <parse|get|latest|list|content|structure|console> "
+            "[key|url] [--text] [--structure] [--no-console]";
+        return result;
+    }
+
+    const std::string sub = args[0];
+    std::string action = sub;
+    agents::AgentRequest request("site_parser_agent", action);
+
+    if (sub == "parse") {
+        if (args.size() < 2) {
+            result.success = false;
+            result.message = "Usage: /site parse <url>";
+            return result;
+        }
+        request.with_param("url", args[1]);
+        request.with_param("include_console", true);
+        for (std::size_t i = 2; i < args.size(); ++i) {
+            if (args[i] == "--text") request.with_param("include_text", true);
+            else if (args[i] == "--structure") request.with_param("include_structure", true);
+            else if (args[i] == "--no-console") request.with_param("include_console", false);
+            else if (args[i] == "--html") request.with_param("keep_html", true);
+        }
+    } else if (sub == "get" || sub == "content" || sub == "structure" ||
+               sub == "console") {
+        if (args.size() >= 2) request.with_param("key", args[1]);
+        if (sub == "get") {
+            for (std::size_t i = 2; i < args.size(); ++i) {
+                if (args[i] == "--structure") request.with_param("include_structure", true);
+                else if (args[i] == "--no-console") request.with_param("include_console", false);
+                else if (args[i] == "--html") request.with_param("include_html", true);
+            }
+        }
+    } else if (sub == "list") {
+        if (args.size() >= 2) {
+            try { request.with_param("limit", std::stoi(args[1])); } catch (...) {}
+        }
+    } else if (sub != "latest") {
+        result.success = false;
+        result.message = "Unknown /site subcommand: " + sub;
+        return result;
+    }
+
+    const auto agent_result = registry_->execute(request);
+    result.agent_name = "site_parser_agent";
+    result.action = sub;
+    if (agent_result.is_ok()) {
+        result.success = true;
+        result.data = agent_result.data();
+        if (sub == "parse") {
+            result.message = "Parsed " +
+                agent_result.get<std::string>("url", "") +
+                " (id=" + agent_result.get<std::string>("id", "") + ")";
+        } else {
+            result.message = "OK";
+        }
+    } else {
+        result.success = false;
+        result.message = agent_result.message();
+    }
     return result;
 }
 

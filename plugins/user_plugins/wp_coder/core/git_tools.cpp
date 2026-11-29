@@ -87,6 +87,28 @@ std::string git_checkout(const std::string& branch, const std::string& dir) {
     return "[git checkout]: " + (result.empty() ? branch : shell::cap(result, 4000));
 }
 
+/* GitHub: отправка и получение изменений. Remote и ветка необязательны —
+ * по умолчанию origin и текущая ветка. */
+std::string git_push(const std::string& remote, const std::string& branch,
+                     const std::string& dir) {
+    const std::string r = remote.empty() ? std::string("origin") : remote;
+    std::string args = "push -u " + shell::shell_quote(r);
+    if (!branch.empty()) args += " " + shell::shell_quote(branch);
+    std::string result = git_run(args, dir, 120);
+    return "[git push]: " + (result.empty() ? "готово" : shell::cap(result, 4000));
+}
+
+std::string git_pull(const std::string& remote, const std::string& branch,
+                     const std::string& dir) {
+    const std::string r = remote.empty() ? std::string("origin") : remote;
+    /* --ff-only: pull не должен молча создавать merge-коммит. Если ветки
+     * разошлись — это видно модели, а не «само разрешилось». */
+    std::string args = "pull --ff-only " + shell::shell_quote(r);
+    if (!branch.empty()) args += " " + shell::shell_quote(branch);
+    std::string result = git_run(args, dir, 120);
+    return "[git pull]: " + (result.empty() ? "готово" : shell::cap(result, 4000));
+}
+
 std::string git_commit(const std::string& message, const std::string& path,
                        const std::string& dir) {
     if (message.empty()) return "[ошибка] пустое сообщение коммита";
@@ -221,6 +243,48 @@ void register_git_tools() {
         def.parameters = b.build();
         def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
             return out("git checkout", git_checkout(arg_str(a, "query"), ctx.project_dir()));
+        };
+        reg.register_def(std::move(def));
+    }
+
+    {
+        ToolDef def;
+        def.name = "git_push";
+        def.description =
+            "Отправить коммиты в удалённый репозиторий (по умолчанию origin,"
+            " текущая ветка)";
+        /* Меняет общий репозиторий и сеть; откатить инструментом нельзя. */
+        def.flags = TF_EXECUTES | TF_NETWORK | TF_DESTRUCTIVE |
+                    TF_CONFIRM_EVERY_CALL;
+        def.permission_key = "git";
+        SchemaBuilder b;
+        b.str("remote", "удалённый репозиторий; пусто = origin")
+         .str("branch", "ветка; пусто = текущая");
+        def.parameters = b.build();
+        def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
+            return out("git push", git_push(arg_str(a, "remote"),
+                                            arg_str(a, "branch"),
+                                            ctx.project_dir()));
+        };
+        reg.register_def(std::move(def));
+    }
+
+    {
+        ToolDef def;
+        def.name = "git_pull";
+        def.description =
+            "Забрать изменения из удалённого репозитория (только fast-forward)";
+        def.flags = TF_EXECUTES | TF_NETWORK | TF_DESTRUCTIVE |
+                    TF_CONFIRM_EVERY_CALL;
+        def.permission_key = "git";
+        SchemaBuilder b;
+        b.str("remote", "удалённый репозиторий; пусто = origin")
+         .str("branch", "ветка; пусто = текущая");
+        def.parameters = b.build();
+        def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
+            return out("git pull", git_pull(arg_str(a, "remote"),
+                                            arg_str(a, "branch"),
+                                            ctx.project_dir()));
         };
         reg.register_def(std::move(def));
     }

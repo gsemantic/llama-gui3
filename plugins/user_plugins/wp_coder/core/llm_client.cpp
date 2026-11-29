@@ -295,6 +295,14 @@ std::string build_request_json()
         os.imbue(std::locale::classic());
         os << p.temperature;
         j += "\"temperature\":" + os.str();
+    } else if (engine().is_cloud_model()) {
+        /* И14.7: облачный дефолт — temperature 0. Хост по умолчанию берёт
+         * chat.temperature (0.6 из settings.ini), и на сильной модели это
+         * лишняя случайность в коде. Профиль важнее (ветка выше), а без
+         * профиля у облака ставим 0 — детерминированно, как у opencode.
+         * Локальную модель не трогаем: там остаётся хостовый дефолт. */
+        sep();
+        j += "\"temperature\":0";
     }
     /* И12.2: инструменты для нативного вызова.
      *

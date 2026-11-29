@@ -425,6 +425,63 @@ TEST(to_model_messages_splits_a_tool_turn_in_two) {
     ASSERT_TRUE(msgs[0].content.find("RESULT") == std::string::npos);
 }
 
+TEST(to_model_messages_include_reasoning_is_opt_in) {
+    Message m;
+    m.role = kRoleAssistant;
+    m.parts.push_back(MessagePart::reasoning("думаю так"));
+    m.parts.push_back(MessagePart::text("ответ"));
+
+    /* По умолчанию (локальный путь) reasoning в реплику НЕ попадает. */
+    const std::vector<ModelMessage> off = to_model_messages({m});
+    ASSERT_EQ(off.size(), size_t(1));
+    ASSERT_TRUE(off[0].reasoning.empty());
+    ASSERT_TRUE(off[0].content.find("думаю") == std::string::npos);
+    ASSERT_TRUE(off[0].content.find("ответ") != std::string::npos);
+
+    /* include_reasoning=true (облачный путь): reasoning уходит в
+     * ModelMessage.reasoning, но НЕ в content (это разные каналы). */
+    const std::vector<ModelMessage> on = to_model_messages({m}, true);
+    ASSERT_EQ(on.size(), size_t(1));
+    ASSERT_EQ(on[0].reasoning, std::string("думаю так"));
+    ASSERT_TRUE(on[0].content.find("думаю") == std::string::npos);
+    ASSERT_TRUE(on[0].content.find("ответ") != std::string::npos);
+}
+
+TEST(to_model_messages_structured_tools_uses_tool_calls_and_tool_role) {
+    /* Структурированный путь (structured_tools=true): вызов — в
+     * ModelMessage.tool_calls, результат — реплика role="tool" с
+     * tool_call_id, а не текст «RESULT [x]:». */
+    ToolOutput out;
+    out.output = "содержимое файла";
+    MessagePart call = MessagePart::tool("call_1", "read_file", read_args());
+    call.set_result(out);
+    Message m;
+    m.role = kRoleAssistant;
+    m.parts.push_back(call);
+
+    const std::vector<ModelMessage> msgs = to_model_messages({m}, false, true);
+    ASSERT_EQ(msgs.size(), size_t(2));
+    /* Вызов — у ассистента, структурой. */
+    ASSERT_EQ(msgs[0].role, std::string(kRoleAssistant));
+    ASSERT_EQ(msgs[0].tool_calls.size(), size_t(1));
+    ASSERT_EQ(msgs[0].tool_calls[0].id, std::string("call_1"));
+    ASSERT_EQ(msgs[0].tool_calls[0].name, std::string("read_file"));
+    /* Текстового «RESULT» в структурированном пути нет. */
+    ASSERT_TRUE(msgs[0].content.find("RESULT") == std::string::npos);
+    /* Результат — отдельной репликой tool с привязкой по id. */
+    ASSERT_EQ(msgs[1].role, std::string("tool"));
+    ASSERT_EQ(msgs[1].tool_call_id, std::string("call_1"));
+    ASSERT_TRUE(msgs[1].content.find("содержимое файла") != std::string::npos);
+    ASSERT_TRUE(msgs[1].content.find("RESULT") == std::string::npos);
+
+    /* Текстовый путь (structured_tools=false) — прежний формат. */
+    const std::vector<ModelMessage> text = to_model_messages({m});
+    ASSERT_EQ(text.size(), size_t(2));
+    ASSERT_TRUE(text[0].tool_calls.empty());
+    ASSERT_EQ(text[1].role, std::string(kRoleUser));
+    ASSERT_TRUE(text[1].content.rfind("RESULT [read_file]:", 0) == 0);
+}
+
 TEST(to_model_messages_leaves_a_call_whose_result_is_pending) {
     Message m;
     m.role = kRoleAssistant;

@@ -46,7 +46,7 @@ const Entry kEntries[] = {
     {"list",          Kind::List},
     {"task",          Kind::Task},
     {"todowrite",     Kind::Checklist},
-    /* --- Откат «текст вывода» (49 инструментов) ---
+    /* --- Откат «текст вывода» (50 инструментов) ---
      *
      * Ни у одного из них в метаданных НИЧЕГО нет: `core/git_tools.cpp`,
      * `modules/python`, `modules/devops` и `modules/wordpress` не пишут ни
@@ -64,6 +64,10 @@ const Entry kEntries[] = {
      * хотя это план на сейчас. */
     {"repo_map",        Kind::Text},
     {"todoread",        Kind::Text},
+    /* И16: развилка решений. Показывается текстом: ответ на вопрос — это
+     * подпись выбранного варианта, которую поставил сам ask_user, и
+     * разбирать её в отдельный виджет нечего. */
+    {"ask_user",        Kind::Text},
     {"list_skills",     Kind::Text},
     {"skill_detail",    Kind::Text},
     {"web_fetch",       Kind::Text},
@@ -86,6 +90,11 @@ const Entry kEntries[] = {
     {"git_add",         Kind::Text},
     {"git_branch",      Kind::Text},
     {"git_checkout",    Kind::Text},
+    {"git_push",        Kind::Text},
+    {"git_pull",        Kind::Text},
+    /* github (через gh): списки и JSON показываются текстом */
+    {"github",          Kind::Text},
+    {"github_write",    Kind::Text},
     /* python */
     {"python_run",      Kind::Text},
     {"pip_install",     Kind::Text},

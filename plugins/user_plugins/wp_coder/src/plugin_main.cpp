@@ -18,8 +18,10 @@
 #include "core/skills_manager.h"
 #include "core/base_tools.h"
 #include "core/git_tools.h"
+#include "core/github_tools.h"
 #include "core/module_api.h"
 #include "core/json_utils.h"
+#include "core/cancel.h"
 #include "ui/coder_window.h"
 #include "host_bridge/llm_slots.h"
 #include "host_bridge/llm_stream_probe.h"
@@ -162,6 +164,33 @@ static char* agent_mode_on_message_ex(LlamaPluginHost* host,
 static void agent_mode_render_extras(LlamaPluginHost* host, void* user_data) {
     if (!g_api || !g_host) return;
     coder::ui::render_extras();
+}
+
+/* Одна кнопка «Остановить» на весь чат (см. plugin_api.h, on_stop).
+ *
+ * Запрос отмены идёт тем же путём, что и кнопка в окне сессии:
+ * Engine::request_abort гасит токен хода, рвёт ожидание провайдера,
+ * закрывает вопросы разрешений и ожидающий ввод. Ждать здесь нельзя —
+ * кнопка рисуется в UI-потоке, а работа идёт в worker-потоке. */
+static void agent_mode_on_stop(LlamaPluginHost* host, void* user_data) {
+    (void)host;
+    (void)user_data;
+    coder::engine().request_abort();
+}
+
+/* Занят ли агент — для активности кнопки «Остановить».
+ *
+ * Считается по тому же признаку, что и панель отмены (cancel::phase_of):
+ * «есть что отменять». Иначе кнопка была бы активна на уже законченном
+ * ходе (Done/Error/Aborted) и обещала бы отмену того, что не идёт. */
+static int agent_mode_is_busy(LlamaPluginHost* host, void* user_data) {
+    (void)host;
+    (void)user_data;
+    auto& st = coder::engine().state();
+    std::lock_guard<std::mutex> lk(st.mtx);
+    const coder::cancel::Phase phase = coder::cancel::phase_of(st.state);
+    return (phase == coder::cancel::Phase::Working ||
+            phase == coder::cancel::Phase::Waiting) ? 1 : 0;
 }
 
 /* --- Экспортируемые функции плагина --- */
@@ -352,6 +381,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     /* 4. Регистрируем базовые инструменты. */
     coder::register_base_tools();
     coder::register_git_tools();
+    coder::register_github_tools();
     coder::register_rag_tools();
 
     /* 5. Загружаем навыки (из модулей + .md файлов). */
@@ -367,6 +397,10 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     /* Каталог плагина (рядом с .so) — WP-навыки. */
     coder::SkillsManager::instance().load_from_directory(
         std::string(WP_CODER_SKILLS_DIR), "wordpress");
+    /* Базовые навыки, не привязанные к стеку (github): активны в любом
+     * проекте, а не только в WordPress. */
+    coder::SkillsManager::instance().load_from_directory(
+        std::string(WP_CODER_COMMON_SKILLS_DIR));
     /* P2: навыки ПРОЕКТА, без привязки к типу проекта. Тот же формат, что
      * у OpenCode: `<project>/.wpcode/skills/<id>/SKILL.md`; плоские
      * `<id>.md` тоже поддерживаются. Проект известен из настроек, потому
@@ -429,6 +463,8 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     agent_mode.on_message_ex = agent_mode_on_message_ex;
     agent_mode.render_extras = agent_mode_render_extras;
     agent_mode.user_data = nullptr;
+    agent_mode.on_stop = agent_mode_on_stop;
+    agent_mode.is_busy = agent_mode_is_busy;
     std::cerr << "[wp_coder] registering agent_mode: api=" << (void*)api
               << " agent_mode_register=" << (void*)(api ? api->agent_mode_register : nullptr)
               << " host=" << (void*)host << std::endl;

@@ -294,6 +294,29 @@ std::string build_completion_body(const OpenRouterRequestParams& params) {
                 if (!parts.empty()) message["content"] = std::move(parts);
                 else message["content"] = sanitize_utf8(msg.content);
             }
+            /* И14.7: «размышление» ассистента уходит в reasoning_content.
+             * Только у ассистента (у пользователя/системы его не бывает) и
+             * только непустое: провайдеры reasoning-моделей (DeepSeek, GLM,
+             * Qwen) ждут его в истории, и без него модель на следующем шаге
+             * теряет нить. На локальном пути это поле не собирается вовсе. */
+            if (msg.role == "assistant" && !msg.reasoning.empty()) {
+                message["reasoning_content"] = sanitize_utf8(msg.reasoning);
+            }
+            /* И14.7 (структурированная история): нативные вызовы ассистента
+             * и привязка результата (role="tool") по tool_call_id. */
+            if (!msg.tool_calls.empty()) {
+                nlohmann::json calls = nlohmann::json::array();
+                for (const auto& c : msg.tool_calls) {
+                    calls.push_back({{"id", c.id},
+                                     {"type", "function"},
+                                     {"function", {{"name", c.name},
+                                                   {"arguments", c.arguments}}}});
+                }
+                message["tool_calls"] = std::move(calls);
+            }
+            if (msg.role == "tool" && !msg.tool_call_id.empty()) {
+                message["tool_call_id"] = msg.tool_call_id;
+            }
             request_body["messages"].push_back(message);
         }
     } else if (!params.prompt.empty()) {

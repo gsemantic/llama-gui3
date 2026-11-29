@@ -21,6 +21,7 @@
 #include "../core/tools_registry.h"
 #include "../core/base_tools.h"
 #include "../core/git_tools.h"
+#include "../core/github_tools.h"
 #include "../modules/wordpress/wp_tools.h"
 #include "../modules/python/python_tools.h"
 #include "../modules/devops/devops_tools.h"
@@ -796,6 +797,7 @@ void register_every_tool() {
     register_base_tools();
     register_rag_tools();
     register_git_tools();
+    register_github_tools();
     wp::register_wp_tools();
     python::register_python_tools();
     devops::register_devops_tools();
@@ -819,7 +821,11 @@ const char* kKnownKeys[] = {"read", "write", "bash", "git", "wp-cli", "db",
                              * ключ, а не `bash`: «всегда разрешить
                              * делегирование» и «всегда разрешить запуск
                              * команд» — разные решения пользователя. */
-                            "task"};
+                            "task",
+                            /* И16: развилка решений. Правил не требует —
+                             * вопрос ничего не меняет, и `* -> allow`
+                             * покрывает его по умолчанию. */
+                            "question"};
 
 } // anonymous namespace
 
@@ -838,10 +844,11 @@ TEST(every_tool_has_permission_key) {
     defs = real;
     /* И10.4 добавил undo и redo (55 → 57); A0.1 добавил archive_write
      * (57 → 58); A0.2 — archive_search (58 → 59); A3.2 —
-     * archive_clear (59 → 60). Число, а не «≥»: молчаливое добавление
-     * инструмента мимо счётчика означало бы, что проверка перестала быть
-     * проверкой. */
-    ASSERT_EQ(defs.size(), (size_t)60);
+     * archive_clear (59 → 60); И16 — ask_user (60 → 61). GitHub:
+     * git_push, git_pull, github, github_write (61 → 65). Число, а не
+     * «≥»: молчаливое добавление инструмента мимо счётчика означало бы,
+     * что проверка перестала быть проверкой. */
+    ASSERT_EQ(defs.size(), (size_t)65);
     for (const auto& d : defs) {
         if (d.permission_key.empty()) {
             std::cerr << "  инструмент " << d.name << " без ключа разрешения"
@@ -883,8 +890,9 @@ TEST(every_destructive_tool_asks_by_default) {
      * undo и redo (20 → 22); они деструктивны по существу, а не по
      * привычке: перезаписывают файлы проекта. A0.1 добавил archive_write
      * (22 → 23): пишет во внешний индекс RAG, откатить инструментом
-     * нельзя — тот же класс необратимости, что у rag_index. */
-    ASSERT_EQ(destructive, 24);
+     * нельзя — тот же класс необратимости, что у rag_index.
+     * GitHub: git_push, git_pull и github_write (24 → 27). */
+    ASSERT_EQ(destructive, 27);
 }
 
 /* Ключ и значение вызова — из одного ToolDef, иначе правило «read *.env»
@@ -1427,7 +1435,7 @@ TEST(the_flag_is_exactly_on_the_final_security_tools) {
     std::sort(marked.begin(), marked.end());
     const std::vector<std::string> expected = {
         "deploy", "git_add", "git_branch", "git_checkout", "git_commit",
-        "ssh_exec", "systemd_restart",
+        "git_pull", "git_push", "github_write", "ssh_exec", "systemd_restart",
     };
     if (marked != expected) {
         std::cerr << "  флаг обязательного подтверждения стоит не там: [";

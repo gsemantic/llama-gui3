@@ -1909,6 +1909,310 @@ TEST(agent_settings_defaults_on_missing) {
 }
 
 /* ======================================================================
+ * И14.7: различение локальной и облачной модели.
+ *
+ * Хост отдаёт kind в model_current (plugin_manager.cpp:1704), но плагин его
+ * не читал: «120K на любую модель» и одинаковое поведение. Проверяется, что
+ * load_settings кладёт kind в host_model_kind, а is_cloud_model() его отражает.
+ * ====================================================================== */
+TEST(host_model_kind_is_read_from_model_current) {
+    /* Облачная модель: kind=cloud, окно известно. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","model_id":"x","context":131072})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        {
+            std::lock_guard<std::mutex> lk(eng.state().mtx);
+            ASSERT_EQ(eng.state().host_model_kind, std::string("cloud"));
+            ASSERT_EQ(eng.state().model_limits.context, 131072);
+        }
+        ASSERT_TRUE(eng.is_cloud_model());
+    }
+
+    /* Локальная модель: kind=local → is_cloud_model() == false. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"local","model_id":"local","context":4096})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        {
+            std::lock_guard<std::mutex> lk(eng.state().mtx);
+            ASSERT_EQ(eng.state().host_model_kind, std::string("local"));
+        }
+        ASSERT_FALSE(eng.is_cloud_model());
+    }
+
+    /* Старый хост без kind: поле пусто → НЕ облако (консервативно). */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        /* model_current не задан вовсе. */
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        {
+            std::lock_guard<std::mutex> lk(eng.state().mtx);
+            ASSERT_TRUE(eng.state().host_model_kind.empty());
+        }
+        ASSERT_FALSE(eng.is_cloud_model());
+    }
+}
+
+/* ======================================================================
+ * Смена модели без перезапуска плагина.
+ *
+ * Раньше model_current читался только в init: пользователь переключал
+ * модель в хосте, а плагин продолжал жить со старым окном (наблюдение
+ * «у любой модели 128k»). refresh_model_info обязан перечитать каталог на
+ * ближайшем ходе и обновить окно, лимит ответа, kind и семейство.
+ * ====================================================================== */
+TEST(refresh_model_info_picks_up_a_model_switch) {
+    std::map<std::string, std::string> settings;
+    HostCallbacks cb;
+    cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+        auto it = settings.find(k);
+        return it != settings.end() ? it->second : d;
+    };
+    cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+    cb.chat_event = [](const std::string&) {};
+
+    std::string current =
+        R"({"ok":1,"kind":"local","model_id":"local-a","context":4096})";
+    cb.model_current = [&]() -> std::string { return current; };
+
+    auto& eng = Engine::instance();
+    eng.init(cb);
+    {
+        std::lock_guard<std::mutex> lk(eng.state().mtx);
+        ASSERT_EQ(eng.state().model_limits.context, 4096LL);
+        ASSERT_EQ(eng.state().host_model_id, std::string("local-a"));
+    }
+    ASSERT_FALSE(eng.is_cloud_model());
+
+    /* Хост переключился на длиннооконную облачную модель. */
+    current =
+        R"({"ok":1,"found":true,"kind":"cloud","model_id":"big-cloud",)"
+        R"("family":"qwen","context":262144,"max_output":32768})";
+    eng.refresh_model_info();
+    {
+        std::lock_guard<std::mutex> lk(eng.state().mtx);
+        ASSERT_EQ(eng.state().model_limits.context, 262144LL);
+        ASSERT_EQ(eng.state().model_limits.max_output, 32768LL);
+        ASSERT_EQ(eng.state().host_model_id, std::string("big-cloud"));
+        ASSERT_EQ(eng.state().host_model_family, std::string("qwen"));
+        ASSERT_EQ(eng.state().tool_profile, std::string("basic"));
+    }
+    ASSERT_TRUE(eng.is_cloud_model());
+}
+
+/* ======================================================================
+ * И14.7: облачный дефолт профиля инструментов — "basic".
+ *
+ * 55 схем в каждом запросе — шум для сильной модели. Облако без явной
+ * настройки получает "basic"; локаль остаётся "extended"; явный выбор
+ * человека важнее дефолта.
+ * ====================================================================== */
+TEST(cloud_defaults_to_basic_tool_profile) {
+    std::map<std::string, std::string> settings;  // tool_profile не задан
+    HostCallbacks cb;
+    cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+        auto it = settings.find(k);
+        return it != settings.end() ? it->second : d;
+    };
+    cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+    cb.chat_event = [](const std::string&) {};
+    cb.model_current = []() -> std::string {
+        return R"({"ok":1,"kind":"cloud","model_id":"x","context":131072})";
+    };
+    auto& eng = Engine::instance();
+    eng.init(cb);
+    {
+        std::lock_guard<std::mutex> lk(eng.state().mtx);
+        ASSERT_EQ(eng.state().tool_profile, std::string("basic"));
+        ASSERT_TRUE(eng.state().has_tool_profile_setting == false);
+    }
+}
+
+TEST(local_keeps_extended_tool_profile) {
+    std::map<std::string, std::string> settings;
+    HostCallbacks cb;
+    cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+        auto it = settings.find(k);
+        return it != settings.end() ? it->second : d;
+    };
+    cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+    cb.chat_event = [](const std::string&) {};
+    cb.model_current = []() -> std::string {
+        return R"({"ok":1,"kind":"local","model_id":"local","context":4096})";
+    };
+    auto& eng = Engine::instance();
+    eng.init(cb);
+    {
+        std::lock_guard<std::mutex> lk(eng.state().mtx);
+        ASSERT_EQ(eng.state().tool_profile, std::string("extended"));
+    }
+}
+
+TEST(explicit_tool_profile_setting_wins_over_cloud_default) {
+    std::map<std::string, std::string> settings;
+    settings["wp_coder.tool_profile"] = "extended";  // человек выбрал явно
+    HostCallbacks cb;
+    cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+        auto it = settings.find(k);
+        return it != settings.end() ? it->second : d;
+    };
+    cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+    cb.chat_event = [](const std::string&) {};
+    cb.model_current = []() -> std::string {
+        return R"({"ok":1,"kind":"cloud","model_id":"x","context":131072})";
+    };
+    auto& eng = Engine::instance();
+    eng.init(cb);
+    {
+        std::lock_guard<std::mutex> lk(eng.state().mtx);
+        ASSERT_EQ(eng.state().tool_profile, std::string("extended"));
+        ASSERT_TRUE(eng.state().has_tool_profile_setting);
+    }
+}
+
+/* И14.7: структурированная история — только при ПОЛОЖИТЕЛЬНОМ подтверждении
+ * каталога (tools_known && tools_supported). «Неизвестно» → false. */
+TEST(catalog_supports_tools_requires_positive_evidence) {
+    /* tools_known=true, tools_supported=true → true. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","found":true,"tools_known":true,"tools_supported":true})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_TRUE(eng.catalog_supports_tools());
+    }
+    /* tools_known=false (модель вне каталога) → false, даже если native
+     * когда-то подтвердится: структурированная история остаётся выключенной. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","found":true,"tools_known":false,"tools_supported":false})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_FALSE(eng.catalog_supports_tools());
+    }
+    /* Модель не найдена в каталоге вовсе → false. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","found":false})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_FALSE(eng.catalog_supports_tools());
+    }
+}
+
+/* И14.7: reasoning_content шлём только reasoning-модели. Каталог (reasoning)
+ * или семейство deepseek/particle. Неизвестно → false. */
+TEST(model_is_reasoning_follows_the_catalog_and_family) {
+    /* reasoning=true из каталога. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","model_id":"x","reasoning":true})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_TRUE(eng.model_is_reasoning());
+    }
+    /* reasoning=false, но семейство deepseek — всё равно reasoning. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","model_id":"deepseek-x","family":"deepseek","reasoning":false})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_TRUE(eng.model_is_reasoning());
+    }
+    /* Обычная модель без reasoning — false. */
+    {
+        std::map<std::string, std::string> settings;
+        HostCallbacks cb;
+        cb.settings_get = [&](const std::string& k, const std::string& d) -> std::string {
+            auto it = settings.find(k);
+            return it != settings.end() ? it->second : d;
+        };
+        cb.settings_set = [&](const std::string& k, const std::string& v) { settings[k] = v; };
+        cb.chat_event = [](const std::string&) {};
+        cb.model_current = []() -> std::string {
+            return R"({"ok":1,"kind":"cloud","model_id":"gpt-4o","reasoning":false})";
+        };
+        auto& eng = Engine::instance();
+        eng.init(cb);
+        ASSERT_FALSE(eng.model_is_reasoning());
+    }
+}
+
+/* ======================================================================
  * И13.9: живые места, до которых не доходил ни один тест
  * ====================================================================== */
 

@@ -72,12 +72,18 @@ void ChatInterface::render(bool* visible) {
         render_cache_stats(&show_cache_stats);
     }
 
+    /* Сбрасываем признак «лента нарисована»: если беседы нет,
+     * render_message_list выйдет раньше, а ручка изменения высоты не
+     * должна рисоваться над пустым окном. */
+    chat_content_avail_y_ = 0.0f;
     render_message_list();
 
     // Agent mode selector (if plugin modes are registered)
     render_agent_mode_selector();
 
     // Agent mode extras (plan mode, skills, etc.)
+    const float extras_start_y = ImGui::GetCursorPosY();
+    bool drew_extras = false;
     if (active_agent_mode_index_ >= 0 && plugin_manager_) {
         auto modes = plugin_manager_->get_agent_modes();
         if (active_agent_mode_index_ < (int)modes.size()) {
@@ -85,9 +91,17 @@ void ChatInterface::render(bool* visible) {
             if (m.mode->render_extras) {
                 ImGui::Separator();
                 m.mode->render_extras(m.host, m.mode->user_data);
+                drew_extras = true;
             }
         }
     }
+    /* Запоминаем, сколько заняли extras: их высота входит в нижнюю
+     * область, которой управляет перетаскиваемая граница. Значение
+     * прошлого кадра достаточно — extras меняются не каждый кадр, а
+     * ошибка на кадр незаметна. */
+    measured_extras_height_ = drew_extras
+        ? (ImGui::GetCursorPosY() - extras_start_y)
+        : 0.0f;
 
     render_input_area();
 
@@ -107,8 +121,34 @@ void ChatInterface::render_message_list() {
                             + ImGui::GetStyle().FramePadding.y
                             + ImGui::GetStyle().WindowPadding.y * 2
                             + ImGui::GetStyle().FrameBorderSize * 2;
-    float available_height = ImGui::GetContentRegionAvail().y - input_area_height;
-    if (available_height < 150.0f) available_height = 150.0f;
+    /* Перетаскиваемая граница между лентой и нижней областью (extras +
+     * ввод). Общий размер окна не меняется: сколько отнято у ленты —
+     * столько отдано вводу, и наоборот. Когда пользователь ещё не тянул
+     * границу (input_region_height_ == 0), нижняя область считается
+     * автоматически по содержимому, как раньше. */
+    const float kSplitterHeight = 8.0f;
+    const float total_avail = ImGui::GetContentRegionAvail().y;
+    chat_content_avail_y_ = total_avail;
+
+    float bottom_region = (input_region_height_ > 0.0f)
+        ? input_region_height_
+        : (input_area_height + measured_extras_height_ + kSplitterHeight);
+
+    // Не отдаём нижней области всё окно: лента должна остаться видимой,
+    // и наоборот — поле ввода не должно схлопнуться в ноль.
+    const float min_messages = ImGui::GetTextLineHeight() * 3;
+    const float min_bottom = ImGui::GetTextLineHeight() * 3;
+    const float max_bottom = total_avail - min_messages;
+    if (max_bottom > min_bottom) {
+        if (bottom_region > max_bottom) bottom_region = max_bottom;
+        if (bottom_region < min_bottom) bottom_region = min_bottom;
+    } else {
+        bottom_region = total_avail * 0.5f;
+    }
+    bottom_region_height_current_ = bottom_region;
+
+    float available_height = total_avail - bottom_region;
+    if (available_height < 50.0f) available_height = 50.0f;
 
     ImGui::BeginChild("MessagesScroll", ImVec2(0, available_height), true);
 
@@ -137,6 +177,8 @@ void ChatInterface::render_message_list() {
             scroll_restore_pending_ = false;
         }
     }
+
+    messages_scroll_y_ = ImGui::GetScrollY();
 
     /* Home / End внутри ленты — «в начало / в конец беседы».
      * Работает, когда фокус в дочернем окне MessagesScroll (клик по
@@ -212,8 +254,21 @@ void ChatInterface::render_message_list() {
     static std::string cached_user_role, cached_assistant_role, cached_system_role;
     static bool roles_cached = false;
 
+    message_offsets_.clear();
+    if (pending_scroll_message_index_ >=
+        static_cast<int>(active_conversation->messages.size())) {
+        pending_scroll_message_index_ = -1;
+    }
+
     for (size_t i = 0; i < active_conversation->messages.size(); ++i) {
         const auto& message = active_conversation->messages[i];
+
+        /* Позиция сообщения в документе ленты. Пишется ДО BeginGroup:
+         * курсор стоит на верхней границе сообщения, и ScrollTarget,
+         * выставленный SetScrollHereY ниже, целится именно сюда. */
+        message_offsets_.push_back(
+            ImGui::GetCursorScreenPos().y - ImGui::GetWindowPos().y +
+            ImGui::GetScrollY());
 
         /* У каждого сообщения свой ID-скоуп. MarkdownRenderer сбрасывает
          * счётчик блоков на каждый render(), поэтому code-блоки разных
@@ -404,6 +459,17 @@ void ChatInterface::render_message_list() {
 
         ImGui::EndGroup();
         ImGui::PopID();
+
+        /* Заказанный переход к сообщению (кнопка/хоткей «предыдущее
+         * сообщение пользователя»). После EndGroup CursorPosPrevLine —
+         * верхняя граница именно этого сообщения, поэтому 0.0f даёт
+         * выравнивание по верху, а не по концу текста. */
+        if (pending_scroll_message_index_ == static_cast<int>(i)) {
+            ImGui::SetScrollHereY(0.0f);
+            pending_scroll_message_index_ = -1;
+            auto_scroll_ = false;
+        }
+
         ImGui::Spacing();
         ImGui::Spacing();
     }
@@ -663,6 +729,35 @@ void ChatInterface::scroll_to_top() {
     auto_scroll_ = false;
     /* Пока пользователь читает начало, автопрокрутка не должна его
      * возвращать вниз на следующем же кадре. */
+}
+
+void ChatInterface::scroll_to_previous_user_message() {
+    /* Предыдущее сообщение пользователя — последнее, чья верхняя граница
+     * уже выше текущего вида. Строгое «<» нужно, чтобы повторное нажатие
+     * на сообщении, стоящем ровно у верхнего края, уходило к ещё более
+     * раннему, а не оставалось на месте. */
+    const llama_gui::core::Conversation* conv =
+        state_manager_.get_active_conversation();
+    if (!conv) return;
+
+    const float threshold = messages_scroll_y_ - 2.0f;
+    int target = -1;
+    for (int i = static_cast<int>(conv->messages.size()) - 1; i >= 0; --i) {
+        if (conv->messages[i].role != "user") continue;
+        if (i < static_cast<int>(message_offsets_.size()) &&
+            message_offsets_[i] < threshold) {
+            target = i;
+            break;
+        }
+    }
+
+    if (target >= 0) {
+        /* Запрос, а не прямой вызов: кнопка/хоткей рисуются в InputArea,
+         * а SetScrollHereY там прокрутил бы поле ввода. Забирает запрос
+         * render_message_list(), когда дойдёт до нужного сообщения. */
+        pending_scroll_message_index_ = target;
+        auto_scroll_ = false;
+    }
 }
 
 } // namespace ui

@@ -22,6 +22,7 @@
 #include "core/openrouter_client.h"
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
+#include "site_parser/site_parser.h"
 
 #include <nlohmann/json.hpp>
 
@@ -438,6 +439,156 @@ int host_state_set(LlamaPluginHost* host, const char* key, const char* json_valu
     return 1;
 }
 
+// ============================================================================
+// Парсер сайтов: общий Store + headless-браузер (см. plugin_api.h).
+// ============================================================================
+
+namespace {
+
+char* json_to_cstr(const nlohmann::json& j) {
+    return strdup(j.dump().c_str());
+}
+
+template <typename T>
+void read_opt(const nlohmann::json& j, const char* key, T& out) {
+    if (j.contains(key) && !j[key].is_null()) {
+        try {
+            out = j[key].get<T>();
+        } catch (...) {
+            // Неверный тип не должен ронять вызов: оставляем значение по умолчанию.
+        }
+    }
+}
+
+nlohmann::json filter_stored(const nlohmann::json& full, bool text,
+                             bool structure, bool console, bool html) {
+    nlohmann::json out = nlohmann::json::object();
+    for (const char* k : {"ok", "id", "url", "final_url", "title", "description",
+                          "lang", "created_at_ms", "used_headless", "text_length",
+                          "console_count", "headings_count", "links_count",
+                          "images_count", "error"}) {
+        if (full.contains(k)) out[k] = full[k];
+    }
+    if (text && full.contains("text")) out["text"] = full["text"];
+    if (structure && full.contains("structure")) out["structure"] = full["structure"];
+    if (console && full.contains("console")) out["console"] = full["console"];
+    if (html && full.contains("html")) out["html"] = full["html"];
+    return out;
+}
+
+} // namespace
+
+char* host_site_parse(LlamaPluginHost* host, const char* url,
+                      const char* opts_json) {
+    // host нужен только для единой проверки валидности (to_pd), сам Store
+    // живёт на процесс и не принадлежит конкретному плагину.
+    if (!to_pd(host)) return json_to_cstr({{"ok", false}, {"error", "bad host"}});
+    if (!url || !*url) return json_to_cstr({{"ok", false}, {"error", "url is empty"}});
+
+    site_parser::ParseOptions opts;
+    nlohmann::json o = nlohmann::json::object();
+    if (opts_json && *opts_json) {
+        try {
+            o = nlohmann::json::parse(opts_json);
+            if (!o.is_object()) o = nlohmann::json::object();
+        } catch (const std::exception& e) {
+            return json_to_cstr({{"ok", false}, {"error",
+                std::string("bad opts_json: ") + e.what()}});
+        }
+    }
+
+    read_opt(o, "browser_path", opts.render.browser_path);
+    read_opt(o, "user_agent", opts.render.user_agent);
+    read_opt(o, "timeout_ms", opts.render.timeout_ms);
+    read_opt(o, "virtual_time_budget_ms", opts.render.virtual_time_budget_ms);
+    read_opt(o, "window_width", opts.render.window_width);
+    read_opt(o, "window_height", opts.render.window_height);
+    read_opt(o, "max_tree_depth", opts.max_tree_depth);
+    read_opt(o, "max_text_chars", opts.max_text_chars);
+    read_opt(o, "keep_html", opts.keep_raw_html);
+
+    site_parser::ParseResult parsed = site_parser::parse_url(url, opts);
+    if (!parsed.ok) {
+        return json_to_cstr({{"ok", false}, {"url", url}, {"error", parsed.error}});
+    }
+    const std::string id = site_parser::Store::instance().put(parsed);
+
+    bool include_text = false, include_structure = false, include_console = true;
+    read_opt(o, "include_text", include_text);
+    read_opt(o, "include_structure", include_structure);
+    read_opt(o, "include_console", include_console);
+
+    nlohmann::json out = parsed.summary_json();
+    out["id"] = id;
+    out["stored"] = true;
+    if (include_text) out["text"] = parsed.text;
+    if (include_structure) out["structure"] = parsed.structure;
+    if (include_console) {
+        out["console"] = nlohmann::json::array();
+        for (const auto& m : parsed.console) {
+            nlohmann::json c = {{"level", m.level}, {"text", m.text}};
+            if (!m.source.empty()) c["source"] = m.source;
+            if (m.line > 0) c["line"] = m.line;
+            out["console"].push_back(std::move(c));
+        }
+    }
+    return json_to_cstr(out);
+}
+
+char* host_site_get(LlamaPluginHost* host, const char* key,
+                    const char* opts_json) {
+    if (!to_pd(host)) return json_to_cstr({{"ok", false}, {"error", "bad host"}});
+    if (!key || !*key) return json_to_cstr({{"ok", false}, {"error", "key is empty"}});
+
+    nlohmann::json o = nlohmann::json::object();
+    if (opts_json && *opts_json) {
+        try {
+            o = nlohmann::json::parse(opts_json);
+            if (!o.is_object()) o = nlohmann::json::object();
+        } catch (...) {
+            // Битые опции — используем значения по умолчанию.
+        }
+    }
+    bool include_text = true, include_structure = false;
+    bool include_console = true, include_html = false;
+    read_opt(o, "include_text", include_text);
+    read_opt(o, "include_structure", include_structure);
+    read_opt(o, "include_console", include_console);
+    read_opt(o, "include_html", include_html);
+
+    nlohmann::json full = site_parser::Store::instance().get(key);
+    if (full.is_null() || !full.is_object()) {
+        return json_to_cstr({{"ok", false}, {"error", "not found"}, {"key", key}});
+    }
+    return json_to_cstr(filter_stored(full, include_text, include_structure,
+                                      include_console, include_html));
+}
+
+char* host_site_list(LlamaPluginHost* host, int limit) {
+    if (!to_pd(host)) return json_to_cstr({{"ok", false}, {"error", "bad host"}});
+    const int eff = limit <= 0 ? 100 : limit;
+    nlohmann::json items = site_parser::Store::instance().list(eff);
+    nlohmann::json out = {{"ok", true},
+                          {"count", static_cast<int>(items.size())},
+                          {"items", std::move(items)}};
+    return json_to_cstr(out);
+}
+
+char* host_site_latest(LlamaPluginHost* host) {
+    if (!to_pd(host)) return json_to_cstr({{"ok", false}, {"error", "bad host"}});
+    nlohmann::json latest = site_parser::Store::instance().latest();
+    if (latest.is_null()) {
+        return json_to_cstr({{"ok", false}, {"error", "no parsed pages yet"}});
+    }
+    return json_to_cstr(latest);
+}
+
+int host_site_parser_clear(LlamaPluginHost* host) {
+    if (!to_pd(host)) return 0;
+    site_parser::Store::instance().clear();
+    return 1;
+}
+
 int host_chat_send_message(LlamaPluginHost* host, const char* message) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager || !message) return 0;
@@ -585,9 +736,14 @@ bool parse_messages_json_impl(const char* messages_json,
             core::MessageRole mr;
             if (role == "assistant")      mr = core::MessageRole::Assistant;
             else if (role == "system")    mr = core::MessageRole::System;
+            else if (role == "tool")      mr = core::MessageRole::Tool;
             else                          mr = core::MessageRole::User;
 
             core::ChatMessage msg(mr, "");
+            /* И14.7: reasoning_content — «размышление» ассистента. На
+             * локальном пути поле игнорируется, на облачном уходит провайдеру
+             * (build_completion_body). Отсутствие ключа — пустая строка. */
+            msg.reasoning = m.value("reasoning_content", "");
             const json& content = m.contains("content") ? m["content"] : json();
 
             /* Строка — исторический формат и сегодняшний для всего, кроме
@@ -608,6 +764,23 @@ bool parse_messages_json_impl(const char* messages_json,
             } else if (!content.is_null()) {
                 error = "content is neither a string nor an array";
                 return false;
+            }
+            /* И14.7: tool_call_id (role="tool") и tool_calls (assistant) —
+             * структурированная история вызовов. */
+            msg.tool_call_id = m.value("tool_call_id", "");
+            if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
+                for (const auto& c : m["tool_calls"]) {
+                    if (!c.is_object()) continue;
+                    core::ToolCall call;
+                    call.id = c.value("id", "");
+                    call.type = c.value("type", "function");
+                    if (c.contains("function") && c["function"].is_object()) {
+                        call.name = c["function"].value("name", "");
+                        call.arguments = c["function"].value("arguments", "");
+                    }
+                    if (!call.name.empty())
+                        msg.tool_calls.push_back(std::move(call));
+                }
             }
             out.push_back(std::move(msg));
         }
@@ -1061,9 +1234,17 @@ char* host_llm_chat_messages(LlamaPluginHost* host, const char* system_prompt,
                     switch (m.role) {
                         case core::MessageRole::Assistant: out.role = "assistant"; break;
                         case core::MessageRole::System:   out.role = "system";   break;
+                        case core::MessageRole::Tool:     out.role = "tool";     break;
                         default:                          out.role = "user";     break;
                     }
                     out.content = m.content;
+                    /* И14.7: размышление ассистента — в облачный запрос. */
+                    out.reasoning = m.reasoning;
+                    /* И14.7: структурированные вызовы и привязка результата. */
+                    out.tool_call_id = m.tool_call_id;
+                    for (const auto& c : m.tool_calls) {
+                        out.tool_calls.push_back({c.id, c.name, c.arguments});
+                    }
                     /* Изображения переезжают вместе с репликой: без них
                      * облачный путь молча терял бы то, что локальный уже
                      * умеет, — и один и тот же ход агента выглядел бы
@@ -1253,17 +1434,28 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
      * числу. Смотрим исходный JSON верхнего уровня, а не подстроку: слово
      * max_tokens может встретиться в описании инструмента. */
     bool agent_max_tokens_sent = false;
+    /* И14.7: прислал ли плагин temperature (облачный дефолт 0). По тому же
+     * признаку, что и max_tokens: смотрим исходный JSON, а не значение
+     * local_req.temperature (у него дефолт, неотличимый от присланного). */
+    bool agent_temperature_sent = false;
+    float agent_temperature = local_req.temperature;
     if (request_json && request_json[0]) {
         const nlohmann::json req = nlohmann::json::parse(
             request_json, nullptr, /*allow_exceptions=*/false);
-        agent_max_tokens_sent =
-            !req.is_discarded() && req.is_object() && req.contains("max_tokens");
+        if (!req.is_discarded() && req.is_object()) {
+            agent_max_tokens_sent = req.contains("max_tokens");
+            if (req.contains("temperature") && req["temperature"].is_number()) {
+                agent_temperature_sent = true;
+                agent_temperature = req["temperature"].get<float>();
+            }
+        }
     }
 
     std::thread([bridge, finish, msgs, api_key, settings, system_prompt,
                  cloud_tools, cloud_tool_choice, user_data,
                  agent_max_tokens = local_req.max_tokens,
-                 agent_max_tokens_sent]() {
+                 agent_max_tokens_sent,
+                 agent_temperature, agent_temperature_sent]() {
         auto client = std::make_shared<core::OpenRouterClient>(api_key);
         const auto& cp = settings->cloud_provider();
         client->set_timeout(cp.timeout_ms);
@@ -1284,7 +1476,12 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
          * OpenRouterRequestParams означает «не слать max_tokens» —
          * OpenRouterHttpClient добавляет поле только при max_tokens > 0. */
         params.max_tokens = agent_max_tokens_sent ? agent_max_tokens : 0;
-        params.temperature = settings->chat().temperature;
+        /* temperature: плагин важнее хостового дефолта. Без присланного
+         * значения остаётся chat.temperature (0.6), как было; облачный
+         * дефолт плагина (0) приходит именно этим ключом. */
+        params.temperature = agent_temperature_sent
+                                 ? agent_temperature
+                                 : settings->chat().temperature;
         params.top_p = settings->chat().top_p;
         params.stream = true;
 
@@ -1299,10 +1496,18 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
             switch (m.role) {
                 case core::MessageRole::Assistant: out.role = "assistant"; break;
                 case core::MessageRole::System:   out.role = "system";   break;
+                case core::MessageRole::Tool:     out.role = "tool";     break;
                 default:                          out.role = "user";     break;
             }
             out.content = m.content;
             out.images = m.images;
+            /* И14.7: размышление ассистента — в облачный запрос. */
+            out.reasoning = m.reasoning;
+            /* И14.7: структурированные вызовы и привязка результата. */
+            out.tool_call_id = m.tool_call_id;
+            for (const auto& c : m.tool_calls) {
+                out.tool_calls.push_back({c.id, c.name, c.arguments});
+            }
             params.messages.push_back(std::move(out));
         }
         params.tools = cloud_tools;
@@ -1830,6 +2035,14 @@ const LlamaHostApi& host_api_table() {
         a.rag_index_cancel = host_rag_index_cancel;
         a.rag_index_start = host_rag_index_start;
         a.rag_index_wait = host_rag_index_wait;
+
+        /* Парсер сайтов (append-only). Старые плагины не читают эти поля;
+         * новые проверяют offsetof(LlamaHostApi, site_parse) против size. */
+        a.site_parse = host_site_parse;
+        a.site_get = host_site_get;
+        a.site_list = host_site_list;
+        a.site_latest = host_site_latest;
+        a.site_parser_clear = host_site_parser_clear;
         return a;
     }();
     return api;

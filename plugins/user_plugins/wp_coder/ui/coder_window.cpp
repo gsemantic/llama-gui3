@@ -973,6 +973,238 @@ static void render_permission_dialogs() {
     ImGui::End();
 }
 
+/* --- И16: модал развилки решений ---
+ *
+ * Модель задала вопрос инструментом ask_user и ждёт (QuestionEngine).
+ * Здесь — ровно то, что просил opencode CLI: варианты списком, лучший
+ * помечен «рекомендуется», выбор ЦИФРОЙ 1–9 (или кликом), плюс свободный
+ * ответ. Решение «что показать и что значат кнопки» живёт в core
+ * (question_engine.h), здесь только отрисовка — тот же расклад, что у
+ * диалога разрешений.
+ *
+ * ПОЧЕМУ МОДАЛ, А НЕ СТРОКИ В ЧАТЕ. Ответ обязан дойти до СПЯЩЕГО на
+ * condvar рабочего потока; модал — окно верхнего уровня, его видно при
+ * любом составе окон, и «утащить» вопрос кликом мимо нельзя (см. шапку
+ * render_permission_dialog). Текст в чате хоста потребовал бы, чтобы
+ * плагин читал поле ввода хоста, — а он его не видит.
+ *
+ * ЦИФРЫ И ПОЛЕ ВВОДА. Когда активно текстовое поле, цифры идут в него
+ * (иначе «1» в ответе не напечатать). Проверка `IsAnyItemActive`
+ * делается ДО отрисовки поля — то есть отражает прошлый кадр, — и этого
+ * достаточно: в кадре, где поле только появилось, оно ещё не активно. */
+static void render_question_dialog() {
+    static const char* kPopup = "Вопрос агента##wp_question";
+    /* Локальное состояние выбора — ПО id вопроса: когда первый вопрос
+     * отвечен и появляется следующий, чекбоксы и поле должны быть пустыми,
+     * а не нести выбор от прошлого. */
+    static uint64_t s_q_id = 0;
+    static std::vector<char> s_q_sel;
+    static char s_q_free[1024] = "";
+
+    std::vector<QuestionRequest> pend = engine().question_pending();
+    const QuestionRequest* first = nullptr;
+    for (const QuestionRequest& r : pend) {
+        if (r.decided) continue;
+        if (!first) first = &r;
+    }
+    if (!first) {
+        /* Вопрос ушёл между кадрами — закрыть попап самим: модал сам по
+         * себе не закрывается, и мёртвое окно висело бы над чатом. */
+        if (ImGui::BeginPopupModal(kPopup, nullptr,
+                                   ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        return;
+    }
+
+    ImGui::OpenPopup(kPopup);
+    if (!ImGui::BeginPopupModal(kPopup, nullptr,
+                                ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+
+    const QuestionRequest& r = *first;
+    if (r.id != s_q_id) {
+        s_q_id = r.id;
+        s_q_sel.assign(r.options.size(), 0);
+        s_q_free[0] = '\0';
+    }
+
+    /* Заголовок и текст — как есть: их собрала модель, окно не решает. */
+    if (!r.header.empty()) ImGui::TextUnformatted(r.header.c_str());
+    ImGui::TextWrapped("%s", r.question.c_str());
+    ImGui::Separator();
+
+    /* Цифровой выбор — только когда поле ввода НЕ активно. */
+    int key_choice = 0;
+    if (!ImGui::IsAnyItemActive()) {
+        const int n = static_cast<int>(r.options.size()) < 9
+                          ? static_cast<int>(r.options.size())
+                          : 9;
+        for (int i = 0; i < n; ++i) {
+            if (ImGui::IsKeyPressed(
+                    static_cast<ImGuiKey>(ImGuiKey_1 + i))) {
+                key_choice = i + 1;
+                break;
+            }
+        }
+    }
+
+    bool answered = false;
+    std::vector<size_t> chosen;
+    std::string custom;
+
+    for (size_t i = 0; i < r.options.size() && i < 9; ++i) {
+        ImGui::PushID(static_cast<int>(i));
+        const QuestionOption& opt = r.options[i];
+        /* Подпись с номером: «1. …» — цифра слева и есть подсказка, что
+         * нажать можно её. Рекомендация — словом, а не цветом: цвет
+         * слепнет на части экранов, а слово читается. */
+        std::string line = std::to_string(i + 1) + ". " + opt.label;
+        if (static_cast<int>(i) == r.recommended)
+            line += "  (рекомендуется)";
+        if (r.multiple) {
+            /* bool-ом по значению, а не reinterpret_cast<char*>: приведение
+             * char* к bool* — UB, а ImGui::Checkbox пишет bool. */
+            bool on = s_q_sel[i] != 0;
+            if (ImGui::Checkbox(line.c_str(), &on)) s_q_sel[i] = on ? 1 : 0;
+        } else {
+            if (ImGui::SmallButton(line.c_str())) {
+                chosen.push_back(i);
+                answered = true;
+            }
+        }
+        if (!opt.description.empty()) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", opt.description.c_str());
+        }
+        ImGui::PopID();
+    }
+
+    /* Цифра при multiple — ПЕРЕКЛЮЧАЕТ вариант, а не отвечает сразу:
+     * «можно несколько» иначе нельзя было бы набрать. */
+    if (r.multiple && key_choice > 0) {
+        size_t idx = static_cast<size_t>(key_choice - 1);
+        if (idx < s_q_sel.size()) s_q_sel[idx] = s_q_sel[idx] ? 0 : 1;
+    } else if (!r.multiple && key_choice > 0) {
+        chosen.push_back(static_cast<size_t>(key_choice - 1));
+        answered = true;
+    }
+
+    /* Свободный ответ — всегда доступен (как в opencode). */
+    ImGui::SetNextItemWidth(-90);
+    ImGui::InputText("##qfree", s_q_free, sizeof(s_q_free));
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Ответить##qfree_ok")) {
+        if (s_q_free[0] != '\0') {
+            custom = s_q_free;
+            answered = true;
+        }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Свой вариант ответа (перекрывает выбор из списка).");
+
+    if (r.multiple) {
+        if (ImGui::SmallButton("Готово##qmulti_ok")) {
+            for (size_t i = 0; i < s_q_sel.size(); ++i)
+                if (s_q_sel[i]) chosen.push_back(i);
+            /* Пустой выбор при multiple — это «не ответил», а не «выбрал
+             * ноль вариантов»: отвечать пустотой значило бы соврать
+             * модели, что человек что-то выбрал. */
+            answered = !chosen.empty() || !custom.empty();
+        }
+    }
+
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Отмена##qcancel")) {
+        engine().question_cancel(r.id);
+        ImGui::CloseCurrentPopup();
+        return;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Закрыть вопрос без ответа.");
+
+    if (answered) {
+        engine().question_reply(r.id, chosen, custom);
+        ImGui::CloseCurrentPopup();
+    }
+
+    ImGui::EndPopup();
+}
+
+/* --- И16: список последних сессий (до трёх) ---
+ *
+ * Загрузка прошлой сессии — ДЕШЁВНАЯ подпись кэша плюс разбор только при
+ * смене списка: recent_session_ids делает stat (без чтения файлов), и
+ * labels перечитываются, лишь когда набор id изменился. Иначе окно
+ * парсило бы по 500 КБ на кадр.
+ *
+ * Кнопка «Загрузить» доступна, только когда агент НЕ работает: замена
+ * истории под идущим ходом сбила бы цикл (он читает state_.session на
+ * каждом шаге). */
+static void render_recent_sessions() {
+    static std::vector<SessionInfo> s_recent;
+    static std::string s_sig;
+
+    const std::vector<std::string> ids = engine().recent_session_ids(3);
+    std::string sig;
+    for (const std::string& id : ids) sig += id + ";";
+    if (sig != s_sig) {
+        s_sig = sig;
+        s_recent = engine().recent_sessions(3);
+    }
+
+    /* Текущий id — чтобы не предлагать загрузить ту же сессию. */
+    std::string cur_id;
+    {
+        auto& st = engine_state();
+        std::lock_guard<std::mutex> lk(st.mtx);
+        cur_id = st.session_id;
+    }
+
+    if (!ImGui::TreeNodeEx("Последние сессии (до 3)",
+                           ImGuiTreeNodeFlags_DefaultOpen)) {
+        return;
+    }
+    bool any = false;
+    for (const SessionInfo& info : s_recent) {
+        if (info.id == cur_id) continue;   /* текущую не предлагаем */
+        any = true;
+        ImGui::PushID(info.id.c_str());
+        std::string label = info.label.empty() ? "(пустая сессия)" : info.label;
+        ImGui::Text("%s", label.c_str());
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", info.id.c_str());
+        ImGui::SameLine();
+        /* Кнопка гаснет, если агент занят: подпись «загрузить» без
+         * действия хуже отсутствия кнопки. */
+        auto& st = engine_state();
+        AgentState phase;
+        {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            phase = st.state;
+        }
+        const bool busy = cancel::phase_of(phase) == cancel::Phase::Working ||
+                          cancel::phase_of(phase) == cancel::Phase::Waiting;
+        if (busy) ImGui::BeginDisabled();
+        if (ImGui::SmallButton("Загрузить")) {
+            std::string err;
+            if (!engine().load_session_from(info.id, &err) && !err.empty()) {
+                engine().push_event(AgentEvent::Error, err);
+            }
+        }
+        if (busy) ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(busy
+                ? "Дождитесь, пока агент закончит (или нажмите «Стоп»)."
+                : "Сохранить текущую и открыть эту сессию.");
+        ImGui::PopID();
+    }
+    if (!any) ImGui::TextDisabled("прошлых сессий нет");
+    ImGui::TreePop();
+}
+
 /* --- И11.3: дерево вызовов инструментов по ходам ---
  *
  * Задача — «таймлайн/дерево вызовов по ходам, сворачиваемое, с длительностью
@@ -1425,8 +1657,13 @@ static void draw_cancel_status(const coder::cancel::Panel& panel) {
     ImGui::TextUnformatted(panel.head_line.c_str());
 }
 
-static void draw_cancel_stop(const coder::cancel::Panel& panel) {
-    if (!panel.visible) return;
+/* Пояснение «что именно остановит кнопка». Сама кнопка живёт ОДНА — в поле
+ * ввода чата (у агента это on_stop, у хоста — стриминг). Здесь остаётся
+ * только строка, чтобы рядом с работой было видно, оборвётся ли вызов
+ * мгновенно или после возврата: два экземпляра кнопки (чат и окно сессии)
+ * были одним действием в двух местах и путали, какая из них «настоящая». */
+static void draw_cancel_hint(const coder::cancel::Panel& panel) {
+    if (!panel.visible || panel.stop_line.empty()) return;
     /* Акцентом — только то, что срабатывает сейчас: отличать «остановит
      * мгновенно» от «дождётся конца вызова» иначе пришлось бы читать
      * мелкий шрифт. */
@@ -1435,9 +1672,6 @@ static void draw_cancel_stop(const coder::cancel::Panel& panel) {
                            panel.stop_line.c_str());
     } else {
         ImGui::TextDisabled("%s", panel.stop_line.c_str());
-    }
-    if (ImGui::Button("Стоп", {-1, 0})) {
-        engine().request_abort();
     }
 }
 
@@ -1827,7 +2061,7 @@ static void render_session() {
     {
         const coder::cancel::Panel panel = take_cancel_panel();
         draw_cancel_status(panel);
-        draw_cancel_stop(panel);
+        draw_cancel_hint(panel);
     }
 
     /* И11.11: сочетания названы на экране. Клавиша, о которой не сказано,
@@ -1836,6 +2070,9 @@ static void render_session() {
      * которым пользуется `action_for`, — перечень один, поэтому подсказка
      * не может перечислить сочетание, которого нет. */
     ImGui::TextDisabled("%s", coder::hotkeys::help_line().c_str());
+
+    /* И16: последние сессии (до трёх) — загрузка прошлого диалога. */
+    render_recent_sessions();
 
     render_snapshot_diff();
     render_tool_diffs();
@@ -1957,6 +2194,9 @@ void render_all_windows() {
      * чата на него не влияет; раньше их звали и отсюда, и из чата, и на
      * двух ждущих вопросах попапы стреляли друг в друга (мерцание). */
     render_permission_dialogs();
+    /* И16: модал развилки — тем же способом и по той же причине, что
+     * разрешения: окно верхнего уровня, независимо от видимости окон. */
+    render_question_dialog();
 }
 
 void render_extras() {
@@ -1993,7 +2233,7 @@ void render_extras() {
             int idx = (int)(t * 4.0f) % 4;
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "%c %s",
                                spinner[idx], panel.head_line.c_str());
-            draw_cancel_stop(panel);
+            draw_cancel_hint(panel);
         }
         /* И11.9: строка «N tok | X tok/s | …» из этой ветки убрана. Панель
          * токенов ниже показывает те же числа плюс стоимость, кэш и долю
@@ -2004,10 +2244,21 @@ void render_extras() {
 
     /* И11.9: панель токенов — в главном окне агента тоже, из того же
      * снимка, что и в окне сессии. Показывается, когда задача что-то
-     * измерила; решение «показывать ли» — в core. */
+     * измерила; решение «показывать ли» — в core.
+     *
+     * Метрики сворачиваемые: это справка, а не орган управления, и в
+     * режиме кодера они занимали место над полем ввода, отбирая его у
+     * ответа. Заголовок помнит состояние между кадрами (ID постоянный),
+     * поэтому свёрнутыми они остаются и после перерисовки. */
     {
         const coder::token_panel::Panel tokens = take_token_panel();
-        if (tokens.visible) draw_token_lines(tokens);
+        if (tokens.visible) {
+            if (ImGui::TreeNodeEx("Метрики (за задачу)",
+                                  ImGuiTreeNodeFlags_DefaultOpen)) {
+                draw_token_lines(tokens);
+                ImGui::TreePop();
+            }
+        }
     }
 
     /* План-режим.

@@ -47,6 +47,19 @@ inline constexpr int kSessionFileVersion = 1;
  * читателе каталога. */
 inline constexpr const char* kSubagentSessionDir = "sub";
 
+/* Краткая запись о сессии на диске — для списка «последние сессии».
+ *
+ * id — идентификатор (имя файла без расширения), path — полный путь,
+ * label — первая реплика человека, обрезанная (чтобы список читался
+ * глазами, а не показывал «ses_000000001110»). label собирается
+ * разбором файла, поэтому список N сессий — это N чтений; вызывающий
+ * (окно) кэширует его по идентификаторам, а не парсит каждый кадр. */
+struct SessionInfo {
+    std::string id;
+    std::string path;
+    std::string label;
+};
+
 /* Содержимое файла сессии. */
 struct SessionFile {
     int version = kSessionFileVersion;
@@ -125,6 +138,17 @@ public:
      * секунду, и две сессии подряд получают равные времена, а имя
      * ses_000000000009 «новее» ses_000000000010 при сравнении строк. */
     static std::string current_file(const std::string& data_dir);
+
+    /* N самых свежих файлов сессий, САМЫЙ СВЕЖИЙ ПЕРВЫМ (И16: выбор
+     * прошлых сессий, до трёх последних).
+     *
+     * Тот же нерекурсивный обход и тот же порядок, что у current_file
+     * (время изменения, при равном — номер идентификатора), и по той же
+     * причине: current_file — это recent_files(dir, 1), и два разных
+     * правила выбора «самого свежего» разошлись бы при первой правке.
+     * Возвращает ПУТИ; пустой вектор — сессий нет. */
+    static std::vector<std::string> recent_files(const std::string& data_dir,
+                                                 size_t limit);
 
     /* Запись (атомарная) и чтение. Обе возвращают false с причиной. */
     static bool save(const std::string& path, const SessionFile& session,

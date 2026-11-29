@@ -98,6 +98,39 @@ inline constexpr long long kCompactionBuffer = 20000;
  * одно. */
 inline constexpr long long kCharsPerToken = 4;
 
+/* И14.7 (local/cloud): бюджет истории в СИМВОЛАХ от реального окна модели.
+ *
+ * Зачем отдельная функция, а не session_budget_for. Та масштабирует ФИКСИРОВАННУЮ
+ * базу (120000 символов) вверх от 32768 токенов, но ниже 32768 не меняет НИЧЕГО:
+ * и локальная модель с окном 4096, и облачная с 32768 получали ровно 120000
+ * символов (≈30000 токенов). Для 4096-окна это в семь раз больше, чем влезает, —
+ * «агент видит контекстное окно любой модели одинаково, ~120K». Это и есть дефект.
+ *
+ * Что стало. При ИЗВЕСТНОМ окне у ОБЛАЧНОЙ модели бюджет считается от токенов:
+ *
+ *     chars = context * kCharsPerToken, минус четверть под ответ/сводку,
+ *     в границах [base, base*4].
+ *
+ * Границы — те же, что у scale_for_context: снизу base (не режем слабую модель
+ * сильнее прежнего), сверху base*4 (одно окно в 1M не раздувает историю до
+ * 4 МБ символов, ради экономии которых всё и делалось).
+ *
+ * ЛОКАЛЬНАЯ модель и неизвестное окно (context<=0) получают ПРЕЖНЕЕ base:
+ * поведение локального пути сохранено намеренно (для дальнейшей работы над ним),
+ * а не потому, что «так задумано». Флаг cloud приходит от хоста (model_current.kind).
+ */
+inline size_t session_budget_chars_for(long long context, size_t base,
+                                       bool cloud) noexcept {
+    if (!cloud || context <= 0) return base;
+    long long chars = context * kCharsPerToken;
+    chars -= chars / 4;                       /* резерв под ответ/сводку */
+    const long long lo = static_cast<long long>(base);
+    const long long hi = lo * 4;              /* тот же потолок, что у scale */
+    if (chars < lo) chars = lo;
+    if (chars > hi) chars = hi;
+    return static_cast<size_t>(chars);
+}
+
 /* Результат инструмента в сводке (И7.4, порт
  * compaction.ts: TOOL_OUTPUT_MAX_CHARS). Сводка не должна раздуваться тем
  * же выводом, ради устранения которого её и затеяли. */

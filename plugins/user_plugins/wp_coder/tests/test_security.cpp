@@ -103,6 +103,18 @@ TEST(security_normalize_trailing_slash_trimmed) {
     ASSERT_EQ(normalize_project_dir("/tmp/"), std::string("/tmp"));
 }
 
+TEST(security_normalize_strips_surrounding_quotes) {
+    /* Профиль wp_coder хранит значения в обрамляющих кавычках (setting_set),
+     * setting_get их снимает. Но если путь пришёл напрямую (старый профиль,
+     * иной вызов) — normalize обязан снять кавычки сам, иначе корень станет
+     * путём с «"» внутри и агент промахнётся мимо проекта. */
+    ASSERT_EQ(normalize_project_dir("\"/opt/wp-norm-check\""),
+              std::string("/opt/wp-norm-check"));
+    /* Идемпотентность: чистый путь не меняется. */
+    ASSERT_EQ(normalize_project_dir("/opt/wp-norm-check"),
+              std::string("/opt/wp-norm-check"));
+}
+
 TEST(security_normalize_missing_slash_restored) {
     /* ВВЕДЁННЫЙ без слэша «tmp/x» обязан найти каталог «/tmp/x» кандидатом
      * №2: ровно этот случай дал «Корень: home/alex/projects/calc/» в промпте

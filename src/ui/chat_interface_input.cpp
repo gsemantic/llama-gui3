@@ -51,7 +51,61 @@ void ChatInterface::render_input_area() {
                             + ImGui::GetTextLineHeight()       // кнопки
                             + ImGui::GetStyle().ItemSpacing.y * 3
                             + ImGui::GetStyle().FramePadding.y;
-    ImGui::BeginChild("InputArea", ImVec2(0, input_area_height), false);
+
+    /* Перетаскиваемая граница «вывод / ввод».
+     *
+     * Стоит прямо над полем ввода — там, где человек и ждёт границу.
+     * Тянем вверх — поле ввода растёт, лента ответа ужимается; вниз —
+     * наоборот. Общий размер окна чата не меняется. */
+    if (chat_content_avail_y_ > 0.0f) {
+        const float split_h = 8.0f;
+        ImGui::InvisibleButton("##chat_splitter", ImVec2(-1, split_h));
+        const bool split_active = ImGui::IsItemActive();
+        const bool split_hovered = ImGui::IsItemHovered();
+        if (split_active || split_hovered) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+        }
+        const ImVec2 r_min = ImGui::GetItemRectMin();
+        const ImVec2 r_max = ImGui::GetItemRectMax();
+        const float y = (r_min.y + r_max.y) * 0.5f;
+        const ImU32 col = ImGui::GetColorU32(
+            split_active ? ImGuiCol_SeparatorActive
+                         : (split_hovered ? ImGuiCol_SeparatorHovered
+                                          : ImGuiCol_Separator));
+        ImGui::GetWindowDrawList()->AddLine(ImVec2(r_min.x, y),
+                                            ImVec2(r_max.x, y), col,
+                                            split_active ? 2.0f : 1.0f);
+        /* Ручка: три короткие линии по центру, чтобы границу было видно
+         * без наведения. */
+        const float cx = (r_min.x + r_max.x) * 0.5f;
+        for (int i = -1; i <= 1; ++i) {
+            const float gy = y + static_cast<float>(i) * 2.0f;
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(cx - 12.0f, gy),
+                                                ImVec2(cx + 12.0f, gy), col, 1.0f);
+        }
+        if (split_hovered && !split_active) {
+            ImGui::SetTooltip("Потяните, чтобы изменить высоту поля ввода");
+        }
+        if (split_active) {
+            const float min_messages = ImGui::GetTextLineHeight() * 3;
+            const float min_bottom = ImGui::GetTextLineHeight() * 3;
+            const float max_bottom = chat_content_avail_y_ - min_messages;
+            float cur_bottom = bottom_region_height_current_;
+            if (cur_bottom <= 0.0f) cur_bottom = input_area_height;
+            float new_bottom = cur_bottom - ImGui::GetIO().MouseDelta.y;
+            if (max_bottom > min_bottom) {
+                if (new_bottom < min_bottom) new_bottom = min_bottom;
+                if (new_bottom > max_bottom) new_bottom = max_bottom;
+            }
+            input_region_height_ = new_bottom;
+        }
+    }
+
+    /* Если границу тянули мышью, поле ввода занимает ВСЮ оставшуюся
+     * высоту (0 = «до конца окна»), а не ровно 5 строк: иначе
+     * перетаскивание не меняло бы пропорции, а лишь сдвигало блок. */
+    const bool user_resized = input_region_height_ > 0.0f;
+    ImGui::BeginChild("InputArea", ImVec2(0, user_resized ? 0.0f : input_area_height), false);
 
     render_attachments();
 
@@ -67,11 +121,31 @@ void ChatInterface::render_input_area() {
         content_height = min_height;
     }
 
+    const bool show_metrics_line =
+        streaming_active_ || processing_rag_document_ ||
+        current_metrics_.is_measuring || current_metrics_.response_time_seconds > 0;
+
+    float field_height = content_height;
+    if (user_resized) {
+        /* Резервируем строку кнопок и (если будет) строку метрик ниже
+         * поля: поле заполняет всё остальное. Это и есть смысл
+         * перетаскивания — больше ввода / меньше ответа и наоборот. */
+        float reserved = ImGui::GetTextLineHeightWithSpacing()
+                       + ImGui::GetStyle().ItemSpacing.y * 2;
+        if (show_metrics_line) {
+            reserved += ImGui::GetTextLineHeightWithSpacing()
+                      + ImGui::GetStyle().ItemSpacing.y;
+        }
+        const float avail = ImGui::GetContentRegionAvail().y;
+        const float fill = avail - reserved;
+        field_height = (fill > min_height) ? fill : min_height;
+    }
+
     ImGui::InputTextMultiline(
         "##chat_input",
         input_buffer_,
         sizeof(input_buffer_),
-        ImVec2(input_width, content_height),  // Высота ТОЧНО по контенту
+        ImVec2(input_width, field_height),  // Высота ТОЧНО по контенту (или заполняет область)
         ImGuiInputTextFlags_AllowTabInput |
         // Убрали CtrlEnterForNewLine — теперь Enter добавляет строку, а Ctrl+Enter отправляет
         ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_WordWrap |
@@ -145,6 +219,18 @@ void ChatInterface::render_input_area() {
     bool ctrl_enter_pressed = ImGui::IsKeyPressed(ImGuiKey_Enter) && ImGui::GetIO().KeyCtrl;
     bool numpad_enter_pressed = ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) && ImGui::GetIO().KeyCtrl;
 
+    /* Переход к предыдущему сообщению пользователя — как в терминальном
+     * opencode (session.message.user.previous). Читается здесь, а не в
+     * ленте: поле ввода тоже должно уметь прыгать по беседе, а Home/End
+     * в MessagesScroll для этого не годятся (фокус у поля). */
+    const bool prev_user_hotkey =
+        (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) &&
+         (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt)) ||
+        (ImGui::IsKeyPressed(ImGuiKey_PageUp, true) && ImGui::GetIO().KeyCtrl);
+    if (prev_user_hotkey && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow)) {
+        scroll_to_previous_user_message();
+    }
+
     ImGui::Spacing();
 
     bool model_loading = is_model_loading_ && is_model_loading_->load();
@@ -181,13 +267,39 @@ void ChatInterface::render_input_area() {
 
     ImGui::SameLine();
 
-    // Кнопка "Остановить" — всегда видима, активна только во время генерации
-    bool stop_active = streaming_active_ || processing_rag_document_;
+    // Кнопка "Остановить" — всегда видима, активна только во время работы.
+    //
+    // Одна на весь чат: в обычном режиме рвёт стриминг хоста, в режиме
+    // агента (кодера) — работу плагина. Признак занятости агента приходит
+    // из его режима (is_busy): у агента нет хостового стриминга, и по
+    // одному streaming_active_ кнопка оставалась бы неактивной ровно там,
+    // где нужна.
+    const LlamaPluginAgentMode* agent_mode = nullptr;
+    LlamaPluginHost* agent_host = nullptr;
+    bool agent_busy = false;
+    if (plugin_manager_ && active_agent_mode_index_ >= 0) {
+        auto modes = plugin_manager_->get_agent_modes();
+        if (active_agent_mode_index_ < static_cast<int>(modes.size())) {
+            agent_mode = modes[active_agent_mode_index_].mode;
+            agent_host = modes[active_agent_mode_index_].host;
+            if (agent_mode && agent_mode->is_busy) {
+                agent_busy = agent_mode->is_busy(agent_host, agent_mode->user_data) != 0;
+            }
+        }
+    }
+    bool stop_active = streaming_active_ || processing_rag_document_ || agent_busy;
     if (!stop_active) {
         ImGui::BeginDisabled();
     }
     if (ImGui::Button(TRF("chat.stop", "Остановить"), ImVec2(100, 0))) {
         stop_streaming();
+        /* Остановка агента — отдельно от стриминга: агент живёт в своём
+         * worker-потоке, и stop_streaming() его не видит. on_stop
+         * запрашивает отмену у плагина (он сам решает, что именно
+         * прервать). */
+        if (agent_mode && agent_mode->on_stop) {
+            agent_mode->on_stop(agent_host, agent_mode->user_data);
+        }
     }
     if (!stop_active) {
         ImGui::EndDisabled();
@@ -195,9 +307,6 @@ void ChatInterface::render_input_area() {
             ImGui::SetTooltip("Остановить генерацию (активно во время ответа модели)");
         }
     }
-
-    ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "(Ctrl+Enter)");
 
     ImGui::SameLine();
 
@@ -217,12 +326,6 @@ void ChatInterface::render_input_area() {
 
     ImGui::SameLine();
 
-    if (ImGui::Button(TRF("chat.select_model", "Select Model"), ImVec2(120, 0))) {
-        open_model_selection_dialog();
-    }
-
-    ImGui::SameLine();
-
     if (ImGui::Button(TRF("chat.clear", "Clear"), ImVec2(100, 0))) {
         clear_input();
     }
@@ -232,6 +335,14 @@ void ChatInterface::render_input_area() {
     /* Навигация по беседе. Кнопки ставят ЗАПРОС (pending_scroll_), а
      * выполняет его render_message_list() внутри MessagesScroll: прямой
      * SetScrollY() здесь прокрутил бы поле ввода, а не ленту. */
+    if (ImGui::SmallButton(TRF("chat.prev_user", "↑ К прошлому сообщению"))) {
+        scroll_to_previous_user_message();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", TRF("chat.prev_user_tip", "Jump to previous user message (Ctrl+Up / Alt+Up)"));
+
+    ImGui::SameLine();
+
     if (ImGui::SmallButton(TRF("chat.scroll_top", "↑ В начало"))) {
         scroll_to_top();
     }

@@ -23,6 +23,7 @@ set(CORE_SOURCES
     core/module_api.cpp
     core/base_tools.cpp
     core/git_tools.cpp
+    core/github_tools.cpp
     core/project.cpp
     core/security.cpp
     core/command_policy.cpp
@@ -30,6 +31,7 @@ set(CORE_SOURCES
     core/tool.cpp
     core/permission.cpp
     core/permission_engine.cpp
+    core/question_engine.cpp
     core/sudo_auth.cpp
     core/tool_protocol.cpp
     core/tool_repair.cpp
@@ -143,6 +145,9 @@ message(STATUS "wp_coder: version ${WP_CODER_VERSION} (plugin.json)")
 
 target_compile_definitions(wp_coder PRIVATE
     WP_CODER_SKILLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skills"
+    # Базовые навыки, не привязанные к стеку (github и т.п.): активны в
+    # любом проекте, независимо от выбранного модуля.
+    WP_CODER_COMMON_SKILLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/common_skills"
     # И9.7: каталог ПОСТАВЛЕННЫХ профилей harness. Тот же приём, что с
     # навыками: дерево плагина знает только этот файл (src/), а ядро
     # получает готовую строку и о своём расположении не знает.
@@ -223,6 +228,10 @@ if(WP_CODER_BUILD_TESTS)
         tests/test_tool.cpp
         tests/test_permission.cpp
         tests/test_permission_engine.cpp
+        # И16: развилка решений — вопрос с вариантами. Проверяет живой
+        # QuestionEngine (вопрос с потока, ответ по id, отмена), поэтому
+        # стоит после файлов, поднимающих движок.
+        tests/test_question_engine.cpp
         tests/test_sudo_auth.cpp
         tests/test_tools_registry.cpp
         tests/test_tool_repair.cpp

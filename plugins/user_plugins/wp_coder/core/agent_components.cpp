@@ -45,6 +45,17 @@ constexpr int kExploreRemindAt = 8;
  * перейти к делу. В ses_000000000006 модель читала library.py шесть раз
  * с разными offset/limit, и каждый раз это был шаг, а не работа. */
 constexpr int kMaxReadsPerFile = 4;
+/* И14.7: те же пороги для ОБЛАЧНОЙ модели — ослабленные.
+ *
+ * Сильная модель исследует проект осмысленно, и жёсткий лимит 4 чтения
+ * одного файла/напоминание на 8-м read-only её сбивают: она получает
+ * «хватит читать», когда ещё разбирается. Локальный путь (слабые модели)
+ * сохраняет прежние значения — там анти-перебор реально нужен. Числа
+ * выше локальных, но не бесконечные: точный повтор вызова всё равно
+ * ловит doom-loop (три одинаковых подряд), а серия read-only всё равно
+ * напомнит, просто позже. */
+constexpr int kMaxReadsPerFileCloud = 12;
+constexpr int kExploreRemindAtCloud = 16;
 
 namespace {
 
@@ -909,6 +920,26 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
      * Ключ — канонический путь, значение — число чтений. Сбрасывается
      * записью в этот же файл: после правки перечитать его законно. */
     std::map<std::string, int> reads_per_file;
+    /* И14.7: облачная модель — ослабленное анти-исследование и без
+     * verification-gate. Читается ОДИН раз до цикла: is_cloud_model()
+     * берёт state_.mtx, а цикл держит его часто — повторный вызов на
+     * каждом шаге был бы лишним захватом. Локальная модель (и старый хост
+     * без kind) → false, поведение прежнее. */
+    const bool cloud = engine().is_cloud_model();
+    /* Reasoning возвращаем только облачной reasoning-модели: иначе провайдер
+     * может отвергнуть reasoning_content в истории (400). */
+    const bool include_reasoning = cloud && engine().model_is_reasoning();
+    /* И14.7: структурированная история вызовов — только когда провайдер уже
+     * подтвердил нативный вызов И каталог положительно знает поддержку
+     * инструментов (не все шлюзы принимают role:tool/tool_calls; «неизвестно»
+     * → текстовый путь). Локальный путь остаётся на текстовом протоколе. */
+    const bool structured_tools =
+        cloud && engine().native_tool_support() == NativeToolSupport::Confirmed &&
+        engine().catalog_supports_tools();
+    const int max_reads_per_file =
+        cloud ? kMaxReadsPerFileCloud : kMaxReadsPerFile;
+    const int explore_remind_at =
+        cloud ? kExploreRemindAtCloud : kExploreRemindAt;
     /* Системный промпт пересобирается на каждом шаге: note_tools_rejected
      * меняет протокол вызова, и старый снимок заставил бы модель писать
      * блок, которого приложение уже не ждёт. */
@@ -1053,7 +1084,9 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
             std::lock_guard<std::mutex> lk(state_.mtx);
             history = state_.session;
         }
-        const std::vector<ModelMessage> model_msgs = to_model_messages(history);
+        const std::vector<ModelMessage> model_msgs =
+            to_model_messages(history, /*include_reasoning=*/include_reasoning,
+                              /*structured_tools=*/structured_tools);
 
         /* Родитель хода — последняя реплика пользователя. Именно на неё
          * отвечает ход, и именно её сравнивает условие завершения
@@ -1544,7 +1577,7 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
             }
             if (!read_path.empty()) {
                 const int seen = reads_per_file[read_path];
-                if (seen >= kMaxReadsPerFile) {
+                if (seen >= max_reads_per_file) {
                     ToolOutput dup;
                     dup.title = "хватит читать " + read_path;
                     dup.output =
@@ -1747,8 +1780,8 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
  * продления бюджета важен именно факт, что задача продвигается, а не
  * тип. `turn_mutated` ставится и на bash, поэтому этого достаточно. */
         if (turn_mutated) made_write = true;
-        if (read_only_streak >= kExploreRemindAt &&
-            (read_only_streak == kExploreRemindAt || read_only_streak % 4 == 0)) {
+        if (read_only_streak >= explore_remind_at &&
+            (read_only_streak == explore_remind_at || read_only_streak % 4 == 0)) {
             this->push_event_(AgentEvent::Status,
                 "Серия read-only вызовов: " + std::to_string(read_only_streak) +
                 " — напоминаю перейти к действию.");
@@ -1821,7 +1854,12 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
                         }
                     }
                 }
-                if (has_write && !has_verify && !verification_reminded) {
+                /* И14.7: у ОБЛАЧНОЙ модели гейта проверки нет — сильная
+                 * модель сама решает, нужен ли запуск тестов, а принуждение
+                 * «сначала python_lint» сбивает её на задачах, где тестов
+                 * нет. Локальный путь сохраняет гейт (там он реально
+                 * спасает от «обе проблемы исправлены» без единого запуска). */
+                if (!cloud && has_write && !has_verify && !verification_reminded) {
                     verification_reminded = true;
                     this->push_event_(AgentEvent::Status,
                         "Изменения есть, но проверки не было — прошу запустить тесты.");
