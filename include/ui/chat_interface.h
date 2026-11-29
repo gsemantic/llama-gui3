@@ -215,7 +215,9 @@ private:
     void clear_input();
     void scroll_to_bottom();
     void scroll_to_top();
-    void scroll_to_previous_user_message();
+    /* Восстановить в поле ввода предыдущее сообщение пользователя и так
+     * листать назад по всей беседе. */
+    void recall_previous_user_message();
     void process_pending_responses();
 
 public:
@@ -233,6 +235,13 @@ private:
     // UI state
     char input_buffer_[4096];
     bool input_focused_ = false;
+    /* Какое сообщение пользователя сейчас восстановлено в поле ввода
+     * (индекс в messages активной беседы). -1 — поле не из истории.
+     * Вместе с id беседы нужно, чтобы повторное нажатие шло к более
+     * раннему сообщению, а смена беседы начинала листание заново. */
+    int recalled_user_message_index_ = -1;
+    std::string recalled_conversation_id_;
+    bool recall_focus_requested_ = false;
     bool streaming_active_ = false;
     bool generation_stopped_ = false;       // Генерация прервана пользователем
     bool processing_rag_document_ = false;  // Флаг обработки RAG документа

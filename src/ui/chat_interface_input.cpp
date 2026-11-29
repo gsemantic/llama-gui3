@@ -141,6 +141,11 @@ void ChatInterface::render_input_area() {
         field_height = (fill > min_height) ? fill : min_height;
     }
 
+    if (recall_focus_requested_) {
+        ImGui::SetKeyboardFocusHere();
+        recall_focus_requested_ = false;
+    }
+
     ImGui::InputTextMultiline(
         "##chat_input",
         input_buffer_,
@@ -228,7 +233,7 @@ void ChatInterface::render_input_area() {
          (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt)) ||
         (ImGui::IsKeyPressed(ImGuiKey_PageUp, true) && ImGui::GetIO().KeyCtrl);
     if (prev_user_hotkey && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootWindow)) {
-        scroll_to_previous_user_message();
+        recall_previous_user_message();
     }
 
     ImGui::Spacing();
@@ -332,14 +337,14 @@ void ChatInterface::render_input_area() {
 
     ImGui::SameLine();
 
-    /* Навигация по беседе. Кнопки ставят ЗАПРОС (pending_scroll_), а
-     * выполняет его render_message_list() внутри MessagesScroll: прямой
-     * SetScrollY() здесь прокрутил бы поле ввода, а не ленту. */
+    /* Навигация по беседе. «К прошлому сообщению» восстанавливает текст
+     * в поле ввода (а не прокручивает ленту): повторное нажатие листает
+     * всё более ранние сообщения пользователя. */
     if (ImGui::SmallButton(TRF("chat.prev_user", "↑ К прошлому сообщению"))) {
-        scroll_to_previous_user_message();
+        recall_previous_user_message();
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("%s", TRF("chat.prev_user_tip", "Jump to previous user message (Ctrl+Up / Alt+Up)"));
+        ImGui::SetTooltip("%s", TRF("chat.prev_user_tip", "Restore previous user message into the input (Ctrl+Up / Alt+Up)"));
 
     ImGui::SameLine();
 

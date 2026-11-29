@@ -574,6 +574,10 @@ void ChatInterface::send_message() {
 
 void ChatInterface::clear_input() {
     input_buffer_[0] = '\0';
+    /* Поле очищено — листание истории начинается заново с самого
+     * свежего сообщения. */
+    recalled_user_message_index_ = -1;
+    recalled_conversation_id_.clear();
     ImGui::SetKeyboardFocusHere();
 }
 

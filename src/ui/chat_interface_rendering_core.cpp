@@ -731,33 +731,56 @@ void ChatInterface::scroll_to_top() {
      * возвращать вниз на следующем же кадре. */
 }
 
-void ChatInterface::scroll_to_previous_user_message() {
-    /* Предыдущее сообщение пользователя — последнее, чья верхняя граница
-     * уже выше текущего вида. Строгое «<» нужно, чтобы повторное нажатие
-     * на сообщении, стоящем ровно у верхнего края, уходило к ещё более
-     * раннему, а не оставалось на месте. */
+void ChatInterface::recall_previous_user_message() {
+    /* Восстановление отправленного сообщения в поле ввода.
+     *
+     * Первое нажатие — самое свежее сообщение пользователя, каждое
+     * следующее — на одно более раннее, так листается вся беседа.
+     * Раньше эта кнопка прокручивала ленту: то же действие, но человек
+     * чаще хочет ПОВТОРИТЬ/поправить текст, а не перечитать его.
+     *
+     * Индекс запоминается в recalled_user_message_index_: иначе
+     * «предыдущее» пришлось бы угадывать по содержимому поля, а
+     * отредактированный текст уже не совпал бы с сообщением в истории. */
     const llama_gui::core::Conversation* conv =
         state_manager_.get_active_conversation();
     if (!conv) return;
 
-    const float threshold = messages_scroll_y_ - 2.0f;
-    int target = -1;
+    /* Смена беседы начинает листание заново. */
+    if (recalled_conversation_id_ != conv->id) {
+        recalled_conversation_id_ = conv->id;
+        recalled_user_message_index_ = -1;
+    }
+
+    /* Индексы пользовательских сообщений, от новых к старым. */
+    std::vector<int> user_indices;
     for (int i = static_cast<int>(conv->messages.size()) - 1; i >= 0; --i) {
-        if (conv->messages[i].role != "user") continue;
-        if (i < static_cast<int>(message_offsets_.size()) &&
-            message_offsets_[i] < threshold) {
-            target = i;
-            break;
+        if (conv->messages[i].role == "user") user_indices.push_back(i);
+    }
+    if (user_indices.empty()) return;
+
+    int pos = -1;
+    if (recalled_user_message_index_ >= 0) {
+        for (size_t k = 0; k < user_indices.size(); ++k) {
+            if (user_indices[k] == recalled_user_message_index_) {
+                pos = static_cast<int>(k);
+                break;
+            }
         }
     }
 
-    if (target >= 0) {
-        /* Запрос, а не прямой вызов: кнопка/хоткей рисуются в InputArea,
-         * а SetScrollHereY там прокрутил бы поле ввода. Забирает запрос
-         * render_message_list(), когда дойдёт до нужного сообщения. */
-        pending_scroll_message_index_ = target;
-        auto_scroll_ = false;
+    /* pos < 0 — ещё ничего не восстановлено: начинаем с самого свежего.
+     * Иначе — на одно сообщение раньше; на первом остаёмся (без
+     * зацикливания, чтобы было видно, что дошли до начала). */
+    int next = (pos < 0) ? 0 : pos + 1;
+    if (next >= static_cast<int>(user_indices.size())) {
+        next = static_cast<int>(user_indices.size()) - 1;
     }
+
+    const int message_index = user_indices[static_cast<size_t>(next)];
+    recalled_user_message_index_ = message_index;
+    set_input_text(conv->messages[message_index].content);
+    recall_focus_requested_ = true;
 }
 
 } // namespace ui
