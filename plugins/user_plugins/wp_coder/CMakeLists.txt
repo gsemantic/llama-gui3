@@ -43,6 +43,7 @@ set(CORE_SOURCES
     core/llm_event.cpp
     core/llm_error.cpp
     core/retry.cpp
+    core/model_retry.cpp
     core/gbnf.cpp
     core/llm_source.cpp
     core/llm_client.cpp
@@ -237,6 +238,7 @@ if(WP_CODER_BUILD_TESTS)
         tests/test_tool_repair.cpp
         tests/test_llm_error.cpp
         tests/test_retry.cpp
+        tests/test_model_retry.cpp
         tests/test_gbnf.cpp
         tests/test_iter12.cpp
         tests/test_skills_manager.cpp

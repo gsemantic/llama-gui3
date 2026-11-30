@@ -30,6 +30,11 @@ struct Script {
     std::vector<std::pair<std::string, int>> deltas;  /* (текст, вид) */
     std::vector<std::string> tool_frags;       /* "call_id|имя|фрагмент" */
     std::string done_json;
+    /* Сценарий по ВЫЗОВАМ: индекс — номер вызова LlmClient::fetch к фикстуре.
+     * Нужен для проверки повторов: первая попытка обязана упасть, вторая —
+     * ответить. Если индекс выходит за пределы, берётся обычный сценарий. */
+    std::vector<std::vector<std::pair<std::string, int>>> deltas_by_call;
+    std::vector<std::string> done_json_by_call;
     bool never_finishes = false;              /* хост не зовёт on_done */
     /* Колбэки сохраняются, чтобы тест мог доиграть поток ПОСЛЕ возврата:
      * без этого флаг «ход брошен» нечем было бы проверить — хост, который
@@ -45,6 +50,9 @@ using ToolFn = std::function<void(const char*, const char*, const char*)>;
 using DoneFn = std::function<void(const std::string&)>;
 
 Script* g_script = nullptr;
+
+/* Сколько раз фикстура уже ответила в текущем тесте. */
+int g_stream_calls = 0;
 
 /* Фиктивный handle: хост сообщает его через on_started до входа в запрос. */
 int g_fake_handle = 0;
@@ -65,6 +73,7 @@ bool fake_stream(const std::string&, const std::vector<ModelMessage>&,
                  DeltaFn on_delta, ToolFn on_tool_delta, DoneFn on_done)
 {
     if (!g_script || !g_script->start) return false;
+    const size_t call = static_cast<size_t>(g_stream_calls++);
     g_last_request_json = request_json;
     if (on_started) on_started(&g_fake_handle);
     if (g_script->capture_callbacks) {
@@ -73,7 +82,10 @@ bool fake_stream(const std::string&, const std::vector<ModelMessage>&,
         g_late_done = on_done;
         g_script->captured.store(true, std::memory_order_release);
     }
-    for (const auto& d : g_script->deltas) on_delta(d.first.c_str(), d.second);
+    const auto& deltas = call < g_script->deltas_by_call.size()
+                              ? g_script->deltas_by_call[call]
+                              : g_script->deltas;
+    for (const auto& d : deltas) on_delta(d.first.c_str(), d.second);
     for (const auto& t : g_script->tool_frags) {
         const size_t a = t.find('|');
         const size_t b = t.find('|', a + 1);
@@ -81,7 +93,10 @@ bool fake_stream(const std::string&, const std::vector<ModelMessage>&,
                       t.substr(b + 1).c_str());
     }
     if (g_script->never_finishes) return true;
-    on_done(g_script->done_json);
+    const std::string& done = call < g_script->done_json_by_call.size()
+                                  ? g_script->done_json_by_call[call]
+                                  : g_script->done_json;
+    on_done(done);
     return true;
 }
 
@@ -421,6 +436,81 @@ TEST(provider_error_becomes_a_provider_error_event) {
     const LlmResponse response = llm_source::fold(events);
     ASSERT_FALSE(response.error().empty());
     ASSERT_TRUE(response.error().find("429") != std::string::npos);
+}
+
+/* Порт opencode ModelRetry на стриминговом пути: транзиентный отказ БЕЗ
+ * вывода повторяется, и следующий ответ доходит до вызывающего. До этой
+ * правки стриминговый путь не повторял вовсе — первый же 429 закрывал
+ * задачу, хотя хост уже сделал три быстрые попытки и провайдер просил
+ * подождать. */
+TEST(streaming_provider_error_without_output_is_retried) {
+    Script script;
+    script.done_json_by_call = {
+        "{\"ok\":0,\"error\":\"HTTP 429: rate limit exceeded\"}",
+        ok_json("готово"),
+    };
+    g_script = &script;
+    g_stream_calls = 0;
+
+    /* Ожидание отключается, чтобы проверка не спала секунды: политика
+     * проверяется отдельно, а здесь — что повтор вообще происходит. */
+    const double saved_scale = engine().state().llm_retry_delay_scale;
+    engine().state().llm_retry_delay_scale = 0.0;
+
+    std::vector<LlmEvent> events;
+    const bool ok = LlmClient::fetch(callbacks_with_stream(), "sys",
+                                     {{"user", "x"}}, events,
+                                     [](const LlmEvent&) {}, 1000);
+
+    engine().state().llm_retry_delay_scale = saved_scale;
+    g_script = nullptr;
+
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(g_stream_calls, 2);
+    ASSERT_EQ(llm_source::fold(events).text(), std::string("готово"));
+}
+
+/* Обратная сторона: уже показанный текст повторять нельзя — зритель увидел
+ * бы два ответа вперемешку. Ход заканчивается отказом, как и раньше. */
+TEST(streaming_provider_error_after_output_is_not_retried) {
+    Script script;
+    script.deltas = {{"част", 0}};
+    script.done_json = "{\"ok\":0,\"error\":\"HTTP 500\"}";
+    g_script = &script;
+    g_stream_calls = 0;
+
+    const double saved_scale = engine().state().llm_retry_delay_scale;
+    engine().state().llm_retry_delay_scale = 0.0;
+
+    std::vector<LlmEvent> events;
+    const bool ok = LlmClient::fetch(callbacks_with_stream(), "sys",
+                                     {{"user", "x"}}, events,
+                                     [](const LlmEvent&) {}, 1000);
+
+    engine().state().llm_retry_delay_scale = saved_scale;
+    g_script = nullptr;
+
+    ASSERT_FALSE(ok);
+    ASSERT_EQ(g_stream_calls, 1);
+}
+
+/* Детерминированный отказ (ключ) не повторяется даже без вывода: ключ сам
+ * собой не станет действительным, и ожидание только удлинило бы путь к
+ * настоящей причине. */
+TEST(non_retryable_provider_error_is_not_retried) {
+    Script script;
+    script.done_json = "{\"ok\":0,\"error\":\"HTTP 401 unauthorized\"}";
+    g_script = &script;
+    g_stream_calls = 0;
+
+    std::vector<LlmEvent> events;
+    const bool ok = LlmClient::fetch(callbacks_with_stream(), "sys",
+                                     {{"user", "x"}}, events,
+                                     [](const LlmEvent&) {}, 1000);
+    g_script = nullptr;
+
+    ASSERT_FALSE(ok);
+    ASSERT_EQ(g_stream_calls, 1);
 }
 
 /* Хост отказался запускать поток: ход не теряется, а уходит на блокирующий
@@ -767,12 +857,18 @@ TEST(provider_error_is_not_mistaken_for_an_abort) {
     script.done_json = "{\"ok\":0,\"error\":\"HTTP 500\"}";
     g_script = &script;
 
+    /* 500 повторяем по новой политике; здесь проверяется ВИД события, а не
+     * повторы, поэтому бюджет выключен — иначе фикстура ждала бы ~84 с. */
+    const int saved_retries = engine().state().llm_retry_max_retries;
+    engine().state().llm_retry_max_retries = 0;
+
     AbortToken token;   /* токен есть, но не отменён */
     std::vector<LlmEvent> events;
     const bool ok = LlmClient::fetch(callbacks_with_stream(), "sys",
                                      {{"user", "x"}}, events,
                                      [](const LlmEvent&) {}, 1000, &token);
     g_script = nullptr;
+    engine().state().llm_retry_max_retries = saved_retries;
 
     ASSERT_FALSE(ok);
     ASSERT_EQ(static_cast<int>(llm_source::fold(events).failure()),

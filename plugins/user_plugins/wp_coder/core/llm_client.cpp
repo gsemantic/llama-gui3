@@ -2,6 +2,9 @@
 
 #include "llm_client.h"
 
+#include "llm_error.h"
+#include "model_retry.h"
+#include "retry.h"
 #include "llm_source.h"
 #include "json_utils.h"
 
@@ -13,10 +16,35 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <random>
 #include <sstream>
+#include <thread>
 
 namespace coder {
 namespace {
+
+/* Есть ли в строке что-то, кроме пробельных символов.
+ *
+ * Нужно, чтобы отличить настоящий ответ от вырожденного: провайдер может
+ * прислать «\n\n» и закрыть поток. Повторять такой ход безопасно (показывать
+ * нечего), а вот повторять ход, где уже напечатан текст, нельзя — зритель
+ * увидит два ответа вперемешку. */
+bool has_non_space(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' &&
+            c != '\v') {
+            return true;
+        }
+    }
+    return false;
+}
+
+int64_t monotonic_now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch())
+        .count();
+}
+
 
 /*
  * Живое состояние одного хода.
@@ -55,6 +83,10 @@ struct LiveTurn {
      * другая причина, а доказательство нативного вызова обязано читаться
      * там, где видны именно его дельты. */
     bool saw_native_tool = false;
+    /* Был ли в этом ходу ЗНАЧИМЫЙ вывод: текст с непробельным символом,
+     * размышление или фрагмент вызова. По нему решается, можно ли повторять:
+     * ход, о котором зритель уже что-то увидел, повторять нельзя. */
+    bool saw_meaningful = false;
     /* Накопленные НАТИВНЫЕ вызовы: id, имя и склеенные аргументы.
      *
      * Без этого накопления вызов существовал только в предпросмотре:
@@ -98,6 +130,7 @@ void on_text_delta(LiveTurn& turn, const std::string& text)
 {
     if (turn.abandoned.load() || text.empty()) return;
     turn.last_activity = std::chrono::steady_clock::now();
+    if (has_non_space(text)) turn.saw_meaningful = true;
     if (!turn.text_open) {
         turn.text_open = true;
         emit(turn, LlmEvent::text_start());
@@ -109,6 +142,7 @@ void on_reasoning_delta(LiveTurn& turn, const std::string& text)
 {
     if (turn.abandoned.load() || text.empty()) return;
     turn.last_activity = std::chrono::steady_clock::now();
+    if (has_non_space(text)) turn.saw_meaningful = true;
     if (!turn.reasoning_open) {
         turn.reasoning_open = true;
         emit(turn, LlmEvent::reasoning_start());
@@ -127,6 +161,9 @@ void on_tool_delta(LiveTurn& turn, const char* call_id, const char* tool_name,
     turn.last_activity = std::chrono::steady_clock::now();
     const std::string id(call_id);
     const std::string name = has_name ? std::string(tool_name) : std::string();
+    if (has_name || has_non_space(fragment ? fragment : "")) {
+        turn.saw_meaningful = true;
+    }
     /* Имя приходит в первом фрагменте; позже оно не повторяется. Сохраняем
      * его в накопителе рядом с аргументами — именно эта пара станет
      * авторитетным ToolCall. */
@@ -374,173 +411,243 @@ int timeout_ms,
     std::function<void(const LlmEvent&)> deliver = on_event;
     if (!deliver) deliver = [](const LlmEvent&) {};
 
-    auto turn = std::make_shared<LiveTurn>();
-    turn->on_event = deliver;
-    /*
-     * Лок берут ТОЛЬКО колбэки, а ожидание — только для wait_for. Держать
-     * лок на время вызова хоста нельзя: хост зовёт on_done синхронно из
-     * этого вызова, и on_done, берущий лок, повесил бы ход на себе же.
-     * Гонку «on_done успел между вызовом и ожиданием» снимает предикат
-     * wait_for, а не удержание лока.
-     */
-    const bool started = cb.llm_chat_stream(
-        sys_prompt, history,
-        /* И11.14: параметры генерации активного профиля harness. Раньше
-         * здесь была пустая строка, и поля профиля, о которых И9.7
-         * писал «применяется на стриминговом пути», не применялись
-         * нигде. */
-        build_request_json(),
-        /* handle приходит до входа в хоста: отменять можно только живой
-         * поток, и узнать его handle иначе неоткуда. */
-        [turn](void* handle) { turn->host_handle = handle; },
-        /* Захват turn ПО ЗНАЧЕНИЮ (копия разделяемого указателя), а не по
-         * ссылке. Колбэки живут дольше вызова — это и есть смысл
-         * разделяемого владения, и захват по ссылке свёл бы его на нет:
-         * после таймаута «поздняя» дельта писала бы в локальную переменную
-         * ушедшего кадра. */
-        [turn](const char* text, int kind) {
-            const std::string s = text ? text : "";
-            std::lock_guard<std::mutex> lk(turn->mtx);
-            if (kind == 1) on_reasoning_delta(*turn, s);
-            else on_text_delta(*turn, s);
-        },
-        [turn](const char* call_id, const char* tool, const char* fragment) {
-            std::lock_guard<std::mutex> lk(turn->mtx);
-            on_tool_delta(*turn, call_id, tool, fragment);
-        },
-        [turn](const std::string& json_text) {
-            std::lock_guard<std::mutex> lk(turn->mtx);
-            turn->result_json = json_text;
-            close_open_blocks(*turn);
-            turn->done = true;
-            turn->done_cv.notify_all();
-        });
-
+    /* Политика повторов вызова модели (порт opencode ModelRetry).
+     *
+     * ЗАЧЕМ ЗДЕСЬ, А НЕ В ХОСТЕ. Хост уже повторяет запрос до трёх раз,
+     * но останавливается через несколько секунд, а бесплатный тариф
+     * отвечает 429 на минуты. opencode на этом месте держит долгий цикл:
+     * 10 повторов с потолком 10 с на промежуток, `retry-after` сервера и
+     * отдельный часовой бюджет для недоступной сети. Без него первый же
+     * 429 после трёх быстрых попыток хоста закрывал задачу, и пользователь
+     * видел «провайдер не ответил» там, где opencode дожидался и отвечал.
+     *
+     * Повторяем ТОЛЬКО ход без значимого вывода: если текст уже напечатан,
+     * второй ответ наложился бы на первый в панели стриминга (у
+     * авторитетной истории дубля не будет, но зритель увидит мешанину).
+     * Это осознанное сужение: opencode умеет переигрывать ход с сохранённым
+     * частичным выводом, а у нас для этого нет отмены уже показанного. */
+    ModelRetryConfig retry_config;
     {
-        if (!started) {
-            /* Хост не запустил поток: on_done не будет. Откатываемся на
-             * блокирующий путь, чтобы ход не потерялся из-за того, что
-             * хост отказал. */
-            std::vector<LlmEvent> blocking;
-            const bool ok = llm_source::fetch(cb, sys_prompt, history, blocking);
-            for (const LlmEvent& e : blocking) deliver(e);
-            out_events = std::move(blocking);
-            return ok;
+        const auto& st = engine().state();
+        if (st.llm_retry_max_retries >= 0) {
+            retry_config.max_retries = st.llm_retry_max_retries;
+        }
+    }
+    ModelRetryPolicy retry_policy(retry_config);
+    const double retry_delay_scale = engine().state().llm_retry_delay_scale;
+
+    LlmReply reply;
+    std::shared_ptr<LiveTurn> turn;
+    for (;;) {
+        turn = std::make_shared<LiveTurn>();
+        turn->on_event = deliver;
+        /*
+         * Лок берут ТОЛЬКО колбэки, а ожидание — только для wait_for. Держать
+         * лок на время вызова хоста нельзя: хост зовёт on_done синхронно из
+         * этого вызова, и on_done, берущий лок, повесил бы ход на себе же.
+         * Гонку «on_done успел между вызовом и ожиданием» снимает предикат
+         * wait_for, а не удержание лока.
+         */
+        const bool started = cb.llm_chat_stream(
+            sys_prompt, history,
+            /* И11.14: параметры генерации активного профиля harness. Раньше
+             * здесь была пустая строка, и поля профиля, о которых И9.7
+             * писал «применяется на стриминговом пути», не применялись
+             * нигде. */
+            build_request_json(),
+            /* handle приходит до входа в хоста: отменять можно только живой
+             * поток, и узнать его handle иначе неоткуда. */
+            [turn](void* handle) { turn->host_handle = handle; },
+            /* Захват turn ПО ЗНАЧЕНИЮ (копия разделяемого указателя), а не по
+             * ссылке. Колбэки живут дольше вызова — это и есть смысл
+             * разделяемого владения, и захват по ссылке свёл бы его на нет:
+             * после таймаута «поздняя» дельта писала бы в локальную переменную
+             * ушедшего кадра. */
+            [turn](const char* text, int kind) {
+                const std::string s = text ? text : "";
+                std::lock_guard<std::mutex> lk(turn->mtx);
+                if (kind == 1) on_reasoning_delta(*turn, s);
+                else on_text_delta(*turn, s);
+            },
+            [turn](const char* call_id, const char* tool, const char* fragment) {
+                std::lock_guard<std::mutex> lk(turn->mtx);
+                on_tool_delta(*turn, call_id, tool, fragment);
+            },
+            [turn](const std::string& json_text) {
+                std::lock_guard<std::mutex> lk(turn->mtx);
+                turn->result_json = json_text;
+                close_open_blocks(*turn);
+                turn->done = true;
+                turn->done_cv.notify_all();
+            });
+
+        {
+            if (!started) {
+                /* Хост не запустил поток: on_done не будет. Откатываемся на
+                 * блокирующий путь, чтобы ход не потерялся из-за того, что
+                 * хост отказал. */
+                std::vector<LlmEvent> blocking;
+                const bool ok = llm_source::fetch(cb, sys_prompt, history, blocking);
+                for (const LlmEvent& e : blocking) deliver(e);
+                out_events = std::move(blocking);
+                return ok;
+            }
+
+            const int wait_ms = timeout_ms > 0 ? timeout_ms : engine().state().llm_timeout_ms;
+            std::unique_lock<std::mutex> guard(turn->mtx);
+            /* И11.14: ждём ТРИ условия, а не одно.
+             *
+             * Прежде здесь был `wait_for(..., предикат done)`, а параметр
+             * `abort` принимался и не читался нигде: отмена, описанная в
+             * шапке llm_client.h, не существовала. «Стоп» посреди хода ждал
+             * ответа провайдера до конца — то есть выглядел как «он думает».
+             *
+             * Почему срез, а не предикат с abort->aborted(): у токена СВОЙ
+             * condition_variable, и разбудить чужое ожидание из него нельзя
+             * — а ждать приходится именно на done_cv. Поэтому ожидание
+             * нарезается срезами и между ними спрашивается токен.
+             *
+             * Срез — 50 мс: отмена ощущается мгновенно, а ложных
+             * пробуждений за минуту ожидания около тысячи, и каждая —
+             * lock/unlock на мьютексе токена. Обратная сторона названа прямо:
+             * это опрос, и его НЕЛЬЗЯ применять там, где отмена должна
+             * будить работу (инструмент ждёт kill по токену — И6.7). Здесь
+             * ждать и нечего: ход уже идёт, его прерывание делает хост.
+             *
+             * Таймаут — по БЕЗДЕЙСТВИЮ, а не по общему времени: любая дельта
+             * (текст, reasoning, фрагмент вызова) сбрасывает счётчик. Общий
+             * лимит рвал живой поток reasoning-модели на 120-й секунде, и
+             * пользователь видел «таймаут LLM-потока», хотя провайдер
+             * продолжал отвечать. */
+            constexpr int kSliceMs = 50;
+            bool finished = false;
+            bool aborted = false;
+            int idle_ms = 0;
+            auto last_activity = turn->last_activity;
+            while (idle_ms < wait_ms) {
+                const int slice = (wait_ms - idle_ms) < kSliceMs
+                                      ? (wait_ms - idle_ms) : kSliceMs;
+                /* Без предиката: done будит notify, дельты — нет, но 50-мс
+                 * срез и так проверяет last_activity. */
+                turn->done_cv.wait_for(guard, std::chrono::milliseconds(slice));
+                if (turn->done) {
+                    finished = true;
+                    break;
+                }
+                if (abort && abort->aborted()) {
+                    aborted = true;
+                    break;
+                }
+                if (turn->last_activity != last_activity) {
+                    last_activity = turn->last_activity;
+                    idle_ms = 0;
+                } else {
+                    idle_ms += slice;
+                }
+            }
+
+            if (aborted) {
+                /* Порядок «done важнее отмены» — не из вежливости, а из
+                 * безопасности хоста. `aborted` выставляется только в ветке,
+                 * где `done` ложно: если on_done уже пришёл, поток ЗАКРЫТ и
+                 * handle освобождён host'ом, а `llm_chat_cancel` по нему
+                 * обратился бы к освобождённому объекту. Поэтому отменяется
+                 * только живой поток — ровно то, что значит «отменять
+                 * запрос», и ровно то, чего нельзя сделать с уже пришедшим
+                 * ответом.
+                 *
+                 * Плата названа: если ответ успел прийти в то же окно, что и
+                 * «стоп», ход будет обработан как успешный. Это безопасно —
+                 * цикл всё равно проверяет abort_requested между шагами и
+                 * остановится, то есть лишнего действия агента не будет. */
+                /* Ход рвётся НАСТОЯЩИМ отменением запроса, а не «перестаём
+                 * ждать»: иначе провайдер продолжал бы жечь деньги и держать
+                 * слот, а пользователь — смотреть на «печать», которой уже
+                 * никто не слушает.
+                 *
+                 * handle берётся ПОД локом и обнуляется: хост зовёт on_done
+                 * уже после отмены, и второй отменяющий вызов по тому же
+                 * handle был бы вызовом освобождённого объекта.
+                 *
+                 * Порядок «сначала флаг, потом unlock» обязателен: пока
+                 * ждёт on_done, он берёт тот же лок, и отмена, сделанная
+                 * после unlock, оставила бы колбэк дописывать в UI. */
+                void* handle = turn->host_handle;
+                turn->host_handle = nullptr;
+                turn->abandoned.store(true);
+                guard.unlock();
+                if (handle && cb.llm_chat_cancel) cb.llm_chat_cancel(handle);
+                /* Вид сбоя — Aborted, а не Provider: «стоп» не повторяют, а
+                 * «провайдер не ответил» повторяют (И6.8). */
+                out_events.push_back(LlmEvent::aborted("Прервано пользователем"));
+                return false;
+            }
+
+            if (!finished) {
+                /* Хост не закрыл поток и данных не было wait_ms подряд.
+                 * Поток может прийти и позже, поэтому он помечается
+                 * брошенным: иначе «печать» продолжилась бы в UI после того,
+                 * как цикл ушёл дальше. */
+                turn->abandoned.store(true);
+                out_events.push_back(LlmEvent::provider_error(
+                    "таймаут LLM-потока: нет данных от провайдера за " +
+                    std::to_string(wait_ms) + " мс"));
+                return false;
+            }
         }
 
-        const int wait_ms = timeout_ms > 0 ? timeout_ms : engine().state().llm_timeout_ms;
-        std::unique_lock<std::mutex> guard(turn->mtx);
-        /* И11.14: ждём ТРИ условия, а не одно.
-         *
-         * Прежде здесь был `wait_for(..., предикат done)`, а параметр
-         * `abort` принимался и не читался нигде: отмена, описанная в
-         * шапке llm_client.h, не существовала. «Стоп» посреди хода ждал
-         * ответа провайдера до конца — то есть выглядел как «он думает».
-         *
-         * Почему срез, а не предикат с abort->aborted(): у токена СВОЙ
-         * condition_variable, и разбудить чужое ожидание из него нельзя
-         * — а ждать приходится именно на done_cv. Поэтому ожидание
-         * нарезается срезами и между ними спрашивается токен.
-         *
-         * Срез — 50 мс: отмена ощущается мгновенно, а ложных
-         * пробуждений за минуту ожидания около тысячи, и каждая —
-         * lock/unlock на мьютексе токена. Обратная сторона названа прямо:
-         * это опрос, и его НЕЛЬЗЯ применять там, где отмена должна
-         * будить работу (инструмент ждёт kill по токену — И6.7). Здесь
-         * ждать и нечего: ход уже идёт, его прерывание делает хост.
-         *
-         * Таймаут — по БЕЗДЕЙСТВИЮ, а не по общему времени: любая дельта
-         * (текст, reasoning, фрагмент вызова) сбрасывает счётчик. Общий
-         * лимит рвал живой поток reasoning-модели на 120-й секунде, и
-         * пользователь видел «таймаут LLM-потока», хотя провайдер
-         * продолжал отвечать. */
-        constexpr int kSliceMs = 50;
-        bool finished = false;
-        bool aborted = false;
-        int idle_ms = 0;
-        auto last_activity = turn->last_activity;
-        while (idle_ms < wait_ms) {
-            const int slice = (wait_ms - idle_ms) < kSliceMs
-                                  ? (wait_ms - idle_ms) : kSliceMs;
-            /* Без предиката: done будит notify, дельты — нет, но 50-мс
-             * срез и так проверяет last_activity. */
-            turn->done_cv.wait_for(guard, std::chrono::milliseconds(slice));
-            if (turn->done) {
-                finished = true;
-                break;
+        /* Отказ провайдера разбирается ЗДЕСЬ, а не через reply_to_events: тот
+         * про поле error не знает вовсе — он раскладывает успешный ответ. На
+         * блокирующем пути это делает llm_source::fetch, и если бы стриминг
+         * молчал, провайдерская ошибка превратилась бы в пустой успешный ход:
+         * ровно тот дефект, из-за которого И6.1 ввёл ok в on_done. */
+        reply = reply_from_result(turn->result_json);
+        if (!reply.error.empty()) {
+            const ProviderFailure failure = classify_provider_failure(reply.error);
+            /* Значимый вывод уже ушёл зрителю — повтор наложил бы второй ответ
+             * на первый. Отказ по контексту, ключу и фильтру не повторяется
+             * по построению (это решает классификатор, не этот цикл). */
+            const bool may_retry = failure.retryable && !turn->saw_meaningful;
+            /* `retry-after` через ABI сегодня не приходит, но поле читается:
+             * хост, который его отдаст, начнёт управлять паузами без правок
+             * здесь (то же соглашение, что у blocking-пути в llm_slots.cpp). */
+            const int server_ms = json::int_(turn->result_json, "retry_after_ms");
+            thread_local std::mt19937 retry_rng(std::random_device{}());
+            std::uniform_real_distribution<double> roll(0.0, 1.0);
+            const std::optional<ModelRetryDecision> decision = retry_policy.next(
+                may_retry, reply.error, server_ms > 0 ? server_ms : -1,
+                monotonic_now_ms(), roll(retry_rng));
+            if (!decision) {
+                out_events.push_back(LlmEvent::provider_error(reply.error));
+                return false;
+            }
+            /* Уведомление — в ленту событий: повтор, о котором не сказано,
+             * выглядит как зависание. */
+            engine().push_event(
+                AgentEvent::Retry,
+                retry_notice(reply.error, failure.kind, decision->attempt - 2,
+                             retry_config.max_retries + 1, decision->delay_ms));
+            /* Неудавшаяся попытка бросается до сна: хост может прислать
+             * позднюю дельту уже после того, как мы ушли на следующую, и она
+             * дописала бы текст чужого хода. */
+            turn->abandoned.store(true);
+            const int total_ms = static_cast<int>(
+                static_cast<double>(decision->delay_ms) *
+                (retry_delay_scale < 0.0 ? 0.0 : retry_delay_scale));
+            for (int waited = 0; waited < total_ms; waited += 100) {
+                if (abort && abort->aborted()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(
+                    std::min(100, total_ms - waited)));
             }
             if (abort && abort->aborted()) {
-                aborted = true;
-                break;
+                out_events.push_back(LlmEvent::aborted("Прервано пользователем"));
+                return false;
             }
-            if (turn->last_activity != last_activity) {
-                last_activity = turn->last_activity;
-                idle_ms = 0;
-            } else {
-                idle_ms += slice;
-            }
+            continue;
         }
+        break;
+    } // for (;;) — попытки вызова модели
 
-        if (aborted) {
-            /* Порядок «done важнее отмены» — не из вежливости, а из
-             * безопасности хоста. `aborted` выставляется только в ветке,
-             * где `done` ложно: если on_done уже пришёл, поток ЗАКРЫТ и
-             * handle освобождён host'ом, а `llm_chat_cancel` по нему
-             * обратился бы к освобождённому объекту. Поэтому отменяется
-             * только живой поток — ровно то, что значит «отменять
-             * запрос», и ровно то, чего нельзя сделать с уже пришедшим
-             * ответом.
-             *
-             * Плата названа: если ответ успел прийти в то же окно, что и
-             * «стоп», ход будет обработан как успешный. Это безопасно —
-             * цикл всё равно проверяет abort_requested между шагами и
-             * остановится, то есть лишнего действия агента не будет. */
-            /* Ход рвётся НАСТОЯЩИМ отменением запроса, а не «перестаём
-             * ждать»: иначе провайдер продолжал бы жечь деньги и держать
-             * слот, а пользователь — смотреть на «печать», которой уже
-             * никто не слушает.
-             *
-             * handle берётся ПОД локом и обнуляется: хост зовёт on_done
-             * уже после отмены, и второй отменяющий вызов по тому же
-             * handle был бы вызовом освобождённого объекта.
-             *
-             * Порядок «сначала флаг, потом unlock» обязателен: пока
-             * ждёт on_done, он берёт тот же лок, и отмена, сделанная
-             * после unlock, оставила бы колбэк дописывать в UI. */
-            void* handle = turn->host_handle;
-            turn->host_handle = nullptr;
-            turn->abandoned.store(true);
-            guard.unlock();
-            if (handle && cb.llm_chat_cancel) cb.llm_chat_cancel(handle);
-            /* Вид сбоя — Aborted, а не Provider: «стоп» не повторяют, а
-             * «провайдер не ответил» повторяют (И6.8). */
-            out_events.push_back(LlmEvent::aborted("Прервано пользователем"));
-            return false;
-        }
-
-        if (!finished) {
-            /* Хост не закрыл поток и данных не было wait_ms подряд.
-             * Поток может прийти и позже, поэтому он помечается
-             * брошенным: иначе «печать» продолжилась бы в UI после того,
-             * как цикл ушёл дальше. */
-            turn->abandoned.store(true);
-            out_events.push_back(LlmEvent::provider_error(
-                "таймаут LLM-потока: нет данных от провайдера за " +
-                std::to_string(wait_ms) + " мс"));
-            return false;
-        }
-    }
-
-    /* Отказ провайдера разбирается ЗДЕСЬ, а не через reply_to_events: тот
-     * про поле error не знает вовсе — он раскладывает успешный ответ. На
-     * блокирующем пути это делает llm_source::fetch, и если бы стриминг
-     * молчал, провайдерская ошибка превратилась бы в пустой успешный ход:
-     * ровно тот дефект, из-за которого И6.1 ввёл ok в on_done. */
-    LlmReply reply = reply_from_result(turn->result_json);
-    if (!reply.error.empty()) {
-        out_events.push_back(LlmEvent::provider_error(reply.error));
-        return false;
-    }
     /* Нативные вызовы собраны из дельт. Копия под локом: колбэк хоста
      * мог ещё дописывать, а читать чужой вектор без лока — гонка. */
     std::vector<LiveTurn::NativeCall> native_calls;

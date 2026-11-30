@@ -135,6 +135,12 @@ struct Case {
 void check_same(const Case& c) {
     g_answer = const_cast<Answer*>(&c.answer);
 
+    /* Повторы модели здесь выключены: сверяются два пути, а не политика.
+     * Иначе сценарий отказа ждал бы реальные ~84 с, пока исчерпается
+     * бюджет ModelRetry. */
+    const int saved_retries = engine().state().llm_retry_max_retries;
+    engine().state().llm_retry_max_retries = 0;
+
     std::vector<LlmEvent> via_streaming;
     const bool ok_stream =
         LlmClient::fetch(streaming_callbacks(), "sys", {{"user", "x"}},
@@ -145,6 +151,7 @@ void check_same(const Case& c) {
         LlmClient::fetch(blocking_callbacks(), "sys", {{"user", "x"}},
                          via_blocking, nullptr, 1000);
     g_answer = nullptr;
+    engine().state().llm_retry_max_retries = saved_retries;
 
     /* ok обязан совпасть: иначе один путь сообщил бы об успехе там, где
      * другой честно сказал об отказе. */

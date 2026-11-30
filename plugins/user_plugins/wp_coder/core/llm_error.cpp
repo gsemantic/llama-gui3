@@ -117,11 +117,26 @@ const char* const kContextOverflowNeedles[] = {
 };
 
 /* Транзиентность сетевого отказа: повтор имеет смысл. Всё остальное
- * (400, 404, 422, пустое «ok=0») повторением не лечится. */
+ * (400, 404, 422, пустое «ok=0») повторением не лечится.
+ *
+ * Список сверен с тем, что opencode считает повторяемым
+ * (`packages/ai/src/provider-error.ts`, `packages/util/src/retry.ts`):
+ * не только коды, но и словесные маркеры провайдеров — «rate limit»,
+ * «overloaded», «at capacity», «service unavailable», а также имена
+ * сетевых кодов. Без них 429 от бесплатного тарифа, пришедший строкой
+ * «Rate limit exceeded» без цифры, попадал в «не повторять» и ход
+ * обрывался с первого раза. */
 const char* const kTransientNeedles[] = {
     "429", "500", "502", "503", "504", "5xx",
-    "timeout", "timed out", "connection", "temporarily", "reset by peer",
+    "timeout", "timed out", "etimedout", "connection", "temporarily",
+    "reset by peer", "socket hang up", "failed to fetch", "load failed",
+    "econnreset", "econnrefused", "enotfound", "eai_again",
+    "network is unreachable", "no route to host", "getaddrinfo",
+    "rate limit", "rate_limit", "too many requests", "overloaded",
+    "over capacity", "at capacity", "service unavailable",
+    "temporarily unavailable", "resource exhausted",
     "таймаут", "временно", "соединение", "сеть недоступна",
+    "превышен лимит запросов",
 };
 
 } // namespace
