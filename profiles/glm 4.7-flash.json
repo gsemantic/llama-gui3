@@ -66,28 +66,28 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 1048576,
+        "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://api.yenisei.ru/v1",
+        "endpoint_url": "https://api.kilo.ai/api/gateway",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "deepseek-flash",
+        "model_id": "particle-ai/particle-1:free",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "yenisei",
+        "provider_name": "kilo gateway",
         "reasoning_budget": 0,
         "reasoning_enabled": true,
         "recent_models": [
             {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-flash",
-                "provider_name": "yenisei"
-            },
-            {
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
                 "id": "particle-ai/particle-1:free",
                 "provider_name": "kilo gateway"
+            },
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "deepseek-flash",
+                "provider_name": "yenisei"
             },
             {
                 "endpoint_url": "https://gen.pollinations.ai/v1",
@@ -307,8 +307,8 @@
             "avg_response_time_ms": 514.17,
             "avg_tokens_generated": 64,
             "avg_tokens_per_second": 461.43,
-            "first_used": "Sun Nov 29 12:15:40 2026",
-            "last_used": "Sun Nov 29 12:15:40 2026",
+            "first_used": "Mon Nov 30 21:09:48 2026",
+            "last_used": "Mon Nov 30 21:09:48 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,

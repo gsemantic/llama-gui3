@@ -64,7 +64,7 @@ private:
     std::string browser_path_ = "chromium";
     std::string user_agent_;
     int timeout_ms_ = 30000;
-    int virtual_time_budget_ms_ = 15000;
+    int virtual_time_budget_ms_ = 0;  // 0 = обычная загрузка (см. ParseOptions)
     int max_tree_depth_ = 10;
     int max_text_chars_ = 0;
 };

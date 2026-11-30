@@ -8,6 +8,14 @@
 #include <sstream>
 
 namespace site_parser {
+
+ParseOptions::ParseOptions() {
+    // Для реальных сайтов виртуальное время часто вредно: страница с
+    // таймерами/аналитикой не «дозревает» и Chromium висит до таймаута.
+    // Разбору нужен обычный ход времени; ограничивает его --timeout.
+    render.virtual_time_budget_ms = 0;
+}
+
 namespace {
 
 using detail::Node;

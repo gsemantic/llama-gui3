@@ -15,7 +15,7 @@ struct RenderOptions {
     std::string user_agent;                 // пусто = дефолтный User-Agent Chromium
     std::string browser_path = "chromium"; // исполняемый файл (имя в PATH или путь)
     int timeout_ms = 30000;                 // предельное время работы браузера (wall-clock)
-    int virtual_time_budget_ms = 15000;     // бюджет виртуального времени для JS
+    int virtual_time_budget_ms = 15000;     // бюджет виртуального времени для JS (0 = выключить)
     int window_width = 1280;                // ширина окна (для скриншота)
     int window_height = 2400;               // высота окна (для скриншота)
     int max_output_bytes = 32 * 1024 * 1024;// защита от переполнения вывода рендера

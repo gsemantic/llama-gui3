@@ -27,6 +27,8 @@
 namespace site_parser {
 
 struct ParseOptions {
+    ParseOptions();
+
     // Параметры запуска Chromium: user-agent, таймауты, размер окна.
     headless_browser::RenderOptions render;
 

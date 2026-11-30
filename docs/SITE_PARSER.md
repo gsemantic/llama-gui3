@@ -112,7 +112,7 @@ int   site_parser_clear(host);            // очистить Store
 `opts_json` для `site_parse`:
 
 ```json
-{"browser_path":"chromium","timeout_ms":30000,"virtual_time_budget_ms":15000,
+{"browser_path":"chromium","timeout_ms":30000,"virtual_time_budget_ms":0,
  "max_tree_depth":10,"max_text_chars":0,"keep_html":false,
  "include_text":false,"include_structure":false,"include_console":true}
 ```

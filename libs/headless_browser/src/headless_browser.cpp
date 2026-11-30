@@ -266,7 +266,19 @@ namespace {
 std::vector<std::string> base_args(const RenderOptions& opts, const std::string& url) {
     const std::string ua =
         opts.user_agent.empty() ? std::string(kDefaultUserAgent) : opts.user_agent;
-    return {
+    // --timeout ограничивает ожидание загрузки страницы на стороне Chromium.
+    // Без него страницы, которые «висят» (DDoS-Guard, бесконечные редиректы,
+    // не закрывающие соединение сокеты), не отдают --dump-dom вообще, и
+    // процесс приходится убивать по внешнему wall-clock таймауту — тогда
+    // пользователь получает «истекло время», хотя DOM уже частично готов.
+    // Берём чуть меньше wall-clock лимита, чтобы Chromium успел сериализовать
+    // DOM и завершиться сам.
+    const int wall = opts.timeout_ms > 0 ? opts.timeout_ms : 30000;
+    // Запас 5 с: Chromium после --timeout ещё сериализует DOM и завершает
+    // дочерние процессы. Если поставить page_timeout == wall, внешний
+    // kill сработает раньше, чем браузер успеет отдать --dump-dom.
+    const int page_timeout_ms = wall > 6000 ? wall - 5000 : wall / 2;
+    std::vector<std::string> args = {
         "--headless",
         "--no-sandbox",
         "--disable-gpu",
@@ -277,10 +289,18 @@ std::vector<std::string> base_args(const RenderOptions& opts, const std::string&
         // stderr основного рендера (render_dom/screenshot) отбрасывается, а
         // render_page() его захватывает и разбирает.
         "--enable-logging=stderr",
+        "--timeout=" + std::to_string(page_timeout_ms),
         "--user-agent=" + ua,
-        "--virtual-time-budget=" + std::to_string(opts.virtual_time_budget_ms),
-        url,
     };
+    // Виртуальное время ускоряет JS, но на «живых» сайтах с таймерами и
+    // загрузкой может, наоборот, держать страницу в подвешенном состоянии.
+    // 0 = не передавать флаг и дать странице загрузиться обычным образом.
+    if (opts.virtual_time_budget_ms > 0) {
+        args.push_back("--virtual-time-budget=" +
+                       std::to_string(opts.virtual_time_budget_ms));
+    }
+    args.push_back(url);
+    return args;
 }
 
 } // namespace
