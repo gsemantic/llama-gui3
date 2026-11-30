@@ -252,6 +252,16 @@ TEST(command_policy_walks_every_stage_of_a_pipeline) {
            true);
 }
 
+TEST(mysql_admin_clis_are_allowlisted) {
+    /* mysqladmin/mariadb-admin — штатные утилиты проверки локального
+     * MariaDB. Без них агент мог подключаться через mysql/mariadb, но не
+     * мог посмотреть ping/status/processlist. Права БД при этом остаются
+     * ограничены пользователем из wp-config. */
+    expect("mysqladmin -u wp_user ping", true);
+    expect("mariadb-admin -u wp_user status", true);
+    expect("mysqladmin -u wp_user processlist", true);
+}
+
 TEST(command_policy_walks_command_substitutions) {
     /* Подстановка — это команда, а не текст: её содержимое проверяется
      * рекурсивно. Иначе «echo $(rm -rf ~)» прошло бы. */
