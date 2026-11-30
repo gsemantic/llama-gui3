@@ -8,6 +8,7 @@
 #include "ui/window_manager.h"
 #include "ui/advanced_menu_system.h"
 #include "ui/dialog_manager.h"
+#include "ui/file_dialog_manager.h"
 #include "ui/chat_interface.h"
 #include "ui/window_coordinator.h"
 #include "core/state_manager.h"
@@ -347,6 +348,16 @@ int host_window_is_visible(LlamaPluginHost* host, LlamaPluginWindow* window) {
     return wm->isWindowVisible(handle->name) ? 1 : 0;
 }
 
+void host_window_set_menu_group(LlamaPluginHost* host, LlamaPluginWindow* window,
+                                const char* group) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !window) return;
+    auto* wm = pd->manager->subsystems.window_manager;
+    if (!wm) return;
+    auto* handle = reinterpret_cast<PluginHandle*>(window);
+    wm->setWindowMenuGroup(handle->name, group ? group : "");
+}
+
 void host_dialog_info(LlamaPluginHost* host, const char* title, const char* message) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager) return;
@@ -383,6 +394,27 @@ void host_dialog_confirmation(LlamaPluginHost* host, const char* title,
         [callback, user_data](bool) {
             if (callback) callback(user_data);
         });
+}
+
+void host_dialog_pick_directory(LlamaPluginHost* host, const char* title,
+                                const char* start_dir,
+                                LlamaPluginPathCallback callback,
+                                void* user_data) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager) return;
+    auto* fdm = pd->manager->subsystems.file_dialog_manager;
+    if (!fdm) {
+        /* Хост без файлового браузера: честно сообщаем отмену, чтобы
+         * плагин не ждал выбора, который никогда не придёт. */
+        if (callback) callback(user_data, "");
+        return;
+    }
+    fdm->pick_directory(
+        title ? title : "",
+        [callback, user_data](const std::string& path) {
+            if (callback) callback(user_data, path.c_str());
+        },
+        start_dir ? start_dir : "");
 }
 
 char* host_settings_get(LlamaPluginHost* host, const char* key) {
@@ -1987,7 +2019,6 @@ const LlamaHostApi& host_api_table() {
         a.dialog_warning = host_dialog_warning;
         a.dialog_error = host_dialog_error;
         a.dialog_confirmation = host_dialog_confirmation;
-
         a.settings_get = host_settings_get;
         a.settings_set = host_settings_set;
 
@@ -2043,6 +2074,8 @@ const LlamaHostApi& host_api_table() {
         a.site_list = host_site_list;
         a.site_latest = host_site_latest;
         a.site_parser_clear = host_site_parser_clear;
+        a.dialog_pick_directory = host_dialog_pick_directory;
+        a.window_set_menu_group = host_window_set_menu_group;
         return a;
     }();
     return api;

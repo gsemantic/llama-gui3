@@ -20,6 +20,7 @@
 #include "plugins/plugin_api.h"
 
 #include <cstring>
+#include <cstddef>
 #include <map>
 #include <mutex>
 #include <algorithm>
@@ -122,6 +123,31 @@ static void cmd_open_session(void*) {
     if (g_api && g_win_session) g_api->window_set_visible(g_host, g_win_session, 1);
 }
 
+/* Выбор корневого каталога через штатный файловый браузер хоста.
+ * Колбэк приходит из UI-потока хоста вне текущего кадра, поэтому только
+ * копируем путь в буфер и сохраняем — если он безопасен. */
+static void on_project_dir_picked(void* /*user_data*/, const char* path) {
+    if (!path || path[0] == '\0') return;
+    std::snprintf(s_project_dir, sizeof(s_project_dir), "%s", path);
+    if (coder::security::is_project_dir_valid(s_project_dir)) {
+        apply_settings_from_buffers();
+    }
+}
+
+/* Доступен ли хостовый выбор каталога (поле добавлено в конец ABI). */
+static bool host_can_pick_directory() {
+    return g_api && g_api->size >= offsetof(LlamaHostApi, dialog_pick_directory) +
+                                      sizeof(g_api->dialog_pick_directory) &&
+           g_api->dialog_pick_directory != nullptr;
+}
+
+/* Доступна ли группировка окон в меню «Окно» (поле добавлено в конец ABI). */
+static bool host_can_group_windows() {
+    return g_api && g_api->size >= offsetof(LlamaHostApi, window_set_menu_group) +
+                                      sizeof(g_api->window_set_menu_group) &&
+           g_api->window_set_menu_group != nullptr;
+}
+
 /* --- Окно: Проект --- */
 static void render_project() {
     if (!g_api->window_is_visible(g_host, g_win_project)) return;
@@ -134,6 +160,17 @@ static void render_project() {
 
     ImGui::Text("Корневой каталог проекта:");
     ImGui::InputText("##projdir", s_project_dir, sizeof(s_project_dir));
+    if (host_can_pick_directory()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Обзор...##dir")) {
+            g_api->dialog_pick_directory(
+                g_host, "Выберите корневой каталог проекта",
+                s_project_dir[0] != '\0' ? s_project_dir : nullptr,
+                on_project_dir_picked, nullptr);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Выбрать каталог в файловом браузере");
+    }
     ImGui::SameLine();
     if (ImGui::Button("Сохранить##dir")) {
         if (!coder::security::is_project_dir_valid(s_project_dir)) {
@@ -2153,18 +2190,18 @@ void init_windows() {
     g_api->command_register(g_host, "ai_coder_open_session", cmd_open_session, nullptr,
                             "AI Coder: Session", "Ctrl+Shift+S");
 
-    LlamaPluginMenu* menu = g_api->menu_add(g_host, "AI Coder");
-    if (menu) {
-        g_api->menu_add_item(g_host, menu, "Проект", "ai_coder_open_project", "Ctrl+Shift+W");
-        g_api->menu_add_item(g_host, menu, "Модули", "ai_coder_open_modules", "Ctrl+Shift+M");
-        g_api->menu_add_item(g_host, menu, "Инструменты", "ai_coder_open_tools", "Ctrl+Shift+T");
-        g_api->menu_add_item(g_host, menu, "Сессия", "ai_coder_open_session", "Ctrl+Shift+S");
-    }
-
     g_win_project = g_api->window_register(g_host, "ai_coder_project", "AI Coder — Проект");
     g_win_modules = g_api->window_register(g_host, "ai_coder_modules", "AI Coder — Модули");
     g_win_tools   = g_api->window_register(g_host, "ai_coder_tools", "AI Coder — Инструменты");
     g_win_session = g_api->window_register(g_host, "ai_coder_session", kSessionTitle);
+
+    /* Окна кодера — подменю «AI Coder» в меню «Окно», а не отдельное
+     * верхнеуровневое меню: пункты дублировали бы список окон. */
+    if (host_can_group_windows()) {
+        for (LlamaPluginWindow* win : {g_win_project, g_win_modules, g_win_tools, g_win_session}) {
+            if (win) g_api->window_set_menu_group(g_host, win, "AI Coder");
+        }
+    }
 
     init_buffers();
 }

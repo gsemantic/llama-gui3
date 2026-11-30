@@ -1656,6 +1656,7 @@ void MainWindow::initializePlugins() {
     subsystems.window_coordinator = &window_coordinator_;
     subsystems.menu_system = &advanced_menu_system_;
     subsystems.dialog_manager = &dialog_manager_;
+    subsystems.file_dialog_manager = file_dialog_manager_.get();
     subsystems.state_manager = &state_manager_;
     subsystems.settings = &settings_;
     subsystems.llama_interface = &llama_interface_;

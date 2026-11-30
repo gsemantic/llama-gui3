@@ -33,6 +33,9 @@ struct WindowState {
     ImVec2 pre_dock_position = ImVec2(0, 0);  // Saved position before docking
     ImVec2 pre_dock_size = ImVec2(0, 0);      // Saved size before docking
     bool snapped_to_grid = true;
+    /* Необязательная группа для меню «Окно». Если непустая, пункт окна
+     * попадает в подменю с этим именем вместо плоского списка. */
+    std::string menu_group;
 };
 
 struct WorkspaceConfig {
@@ -58,6 +61,14 @@ public:
      * @param imgui_name Имя в ImGui::Begin (например "Chat")
      */
     void setImGuiName(const std::string& wm_name, const std::string& imgui_name);
+
+    /**
+     * @brief Задать группу окна в меню «Окно».
+     * @param wm_name Имя окна в WindowManager
+     * @param group Имя подменю; пустая строка — окно остаётся в плоском списке
+     */
+    void setWindowMenuGroup(const std::string& wm_name, const std::string& group);
+    std::string getWindowMenuGroup(const std::string& wm_name) const;
 
     void removeWindow(const std::string& name);
     void toggleWindow(const std::string& name);

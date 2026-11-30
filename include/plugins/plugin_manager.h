@@ -30,6 +30,7 @@ namespace ui {
     class DialogManager;
     class ChatInterface;
     class WindowCoordinator;
+    class FileDialogManager;
 }
 }
 
@@ -67,6 +68,10 @@ struct PluginSubsystems {
     llama_gui::ui::WindowCoordinator* window_coordinator = nullptr;
     llama_gui::ui::AdvancedMenuSystem* menu_system = nullptr;
     llama_gui::ui::DialogManager* dialog_manager = nullptr;
+    /* Штатный файловый браузер хоста. Через него плагины открывают
+     * встроенный пикер файлов/каталогов (см. dialog_pick_directory).
+     * nullptr — выбор через хост недоступен. */
+    llama_gui::ui::FileDialogManager* file_dialog_manager = nullptr;
     llama_gui::core::StateManager* state_manager = nullptr;
     llama_gui::core::Settings* settings = nullptr;
     llama_gui::core::LlamaInterface* llama_interface = nullptr;

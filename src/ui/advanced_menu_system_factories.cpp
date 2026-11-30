@@ -2,6 +2,7 @@
 #include "../include/ui/localization_manager.h"
 #include <algorithm>
 #include <iostream>
+#include <map>
 
 namespace llama_gui {
 namespace ui {
@@ -261,6 +262,8 @@ void AdvancedMenuSystem::populateWindowMenu(AdvancedMenu& menu) {
         return na < nb;
     });
 
+    std::map<std::string, std::vector<AdvancedMenuItem>> grouped;
+
     for (const auto& ws : sorted) {
         // Пропускаем служебные окна (начинаются с "_")
         if (ws.name.empty() || ws.name[0] == '_') continue;
@@ -268,9 +271,28 @@ void AdvancedMenuSystem::populateWindowMenu(AdvancedMenu& menu) {
         std::string display = window_manager_->getImGuiName(ws.name);
         if (display.empty()) display = ws.name;
 
-        menu.items.push_back(AdvancedMenuItemFactory::createWindowToggleItem(
+        auto item = AdvancedMenuItemFactory::createWindowToggleItem(
             display, ws.name, "",
-            "Show/hide window '" + display + "'"));
+            "Show/hide window '" + display + "'");
+
+        const std::string group = window_manager_->getWindowMenuGroup(ws.name);
+        if (group.empty()) {
+            menu.items.push_back(std::move(item));
+        } else {
+            grouped[group].push_back(std::move(item));
+        }
+    }
+
+    // Сгруппированные окна — подменю с именем группы (например «AI Coder»).
+    if (!grouped.empty() && !menu.items.empty()) {
+        menu.items.push_back(AdvancedMenuItemFactory::createSeparator());
+    }
+    for (auto& entry : grouped) {
+        AdvancedMenuItem submenu;
+        submenu.name = entry.first;
+        submenu.type = AdvancedMenuItemType::Submenu;
+        submenu.submenu_items = std::move(entry.second);
+        menu.items.push_back(std::move(submenu));
     }
 }
 

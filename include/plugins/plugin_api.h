@@ -56,6 +56,11 @@ enum {
 /* Колбэк плагина (команды, подтверждения диалогов) */
 typedef void (*LlamaPluginCallback)(void* user_data);
 
+/* Колбэк выбора пути файловым диалогом хоста.
+ * path — выбранный путь или "" при отмене. Строка живёт только на время
+ * вызова: плагин обязан её скопировать. */
+typedef void (*LlamaPluginPathCallback)(void* user_data, const char* path);
+
 /* Вид дельты в llm_chat_stream: текст ответа или «размышление» модели.
  * Разведены потому, что размышление не должно попадать в текст ответа:
  * именно их склейка была одной из находок И5 (reasoning_content и content
@@ -457,7 +462,7 @@ struct LlamaHostApi {
      *   opts_json (все поля необязательны):
      *     {"keep_html":false,"include_text":false,"include_structure":false,
      *      "include_console":true,"timeout_ms":30000,
-     *      "virtual_time_budget_ms":15000,"browser_path":"chromium",
+     *      "virtual_time_budget_ms":0,"browser_path":"chromium",
      *      "user_agent":"","max_tree_depth":10,"max_text_chars":0,
      *      "window_width":1280,"window_height":2400}
      *   Возвращает malloc'd JSON:
@@ -486,6 +491,39 @@ struct LlamaHostApi {
     char* (*site_list)(LlamaPluginHost* host, int limit);
     char* (*site_latest)(LlamaPluginHost* host);
     int   (*site_parser_clear)(LlamaPluginHost* host);
+
+    /* --- Выбор каталога (append-only, проверка offsetof) ---
+     *
+     * Открывает штатный встроенный файловый браузер приложения в режиме
+     * выбора каталога. callback вызывается один раз — с выбранным путём
+     * или с "" при отмене. Вызывается из UI-потока хоста, но НЕ в том же
+     * кадре, что и вызов: плагин не должен освобождать данные, которые
+     * ещё нужны окну браузера.
+     *
+     * start_dir может быть nullptr/"" — браузер откроется в последнем
+     * использованном каталоге. title может быть nullptr.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин обязан
+     * проверять наличие через offsetof(LlamaHostApi,
+     * dialog_pick_directory) против api->size.
+     */
+    void (*dialog_pick_directory)(LlamaPluginHost* host, const char* title,
+                                  const char* start_dir,
+                                  LlamaPluginPathCallback callback,
+                                  void* user_data);
+
+    /* --- Группировка окон в меню «Окно» (append-only, проверка offsetof) ---
+     *
+     * По умолчанию окна плагина попадают в меню «Окно» плоским списком.
+     * Если задать группу, все окна с одинаковым именем группы собираются
+     * в подменю с этим именем. Пустая строка или nullptr снимает группу.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * наличие через offsetof(LlamaHostApi, window_set_menu_group).
+     */
+    void (*window_set_menu_group)(LlamaPluginHost* host,
+                                  LlamaPluginWindow* window,
+                                  const char* group);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

@@ -38,6 +38,18 @@ void WindowManager::setImGuiName(const std::string& wm_name, const std::string& 
     imgui_names_[wm_name] = imgui_name;
 }
 
+void WindowManager::setWindowMenuGroup(const std::string& wm_name, const std::string& group) {
+    auto it = windows_.find(wm_name);
+    if (it != windows_.end()) {
+        it->second.menu_group = group;
+    }
+}
+
+std::string WindowManager::getWindowMenuGroup(const std::string& wm_name) const {
+    auto it = windows_.find(wm_name);
+    return (it != windows_.end()) ? it->second.menu_group : std::string();
+}
+
 void WindowManager::removeWindow(const std::string& name) {
     auto it = windows_.find(name);
     if (it != windows_.end()) {
@@ -157,7 +169,15 @@ std::vector<WindowState> WindowManager::getAllWindowStates() const {
 
 void WindowManager::loadWorkspaceConfig(const WorkspaceConfig& config) {
     for (const auto& window : config.windows) {
-        windows_[window.name] = window;
+        WindowState state = window;
+        /* Группа меню — runtime-свойство плагина, его нет в workspace.
+         * Сохраняем уже заданную группу, иначе загрузка раскладки
+         * выкидывала бы окна плагинов из подменю «Окно». */
+        auto it = windows_.find(window.name);
+        if (it != windows_.end()) {
+            state.menu_group = it->second.menu_group;
+        }
+        windows_[window.name] = state;
     }
 }
 
