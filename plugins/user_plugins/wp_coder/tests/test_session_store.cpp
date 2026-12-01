@@ -124,7 +124,8 @@ SessionFile full_session() {
     json::JsonValue files = json::JsonValue::array();
     files.push_back(json::JsonValue("core/engine.cpp"));
     service.parts.push_back(MessagePart::patch("a1b2c3", files));
-    service.parts.push_back(MessagePart::retry(2, 1500));
+    service.parts.push_back(
+        MessagePart::retry(2, 1500, "429 rate limited"));
     service.parts.push_back(
         MessagePart::compaction("сводка", {"msg_000000000010"}));
     /* Реплика автопродолжения (И7.7) — отдельно сообщением и с ролью
@@ -183,6 +184,9 @@ void compare(const MessagePart& a, const MessagePart& b) {
     ASSERT_EQ(std::to_string(a.attempt()), std::to_string(b.attempt()));
     ASSERT_EQ(std::to_string(a.next_attempt_in_ms()),
               std::to_string(b.next_attempt_in_ms()));
+    /* Причина повтора — для пост-мортема; пустая на старых сессиях и
+     * сохранённая на новых. */
+    ASSERT_EQ(a.retry_reason(), b.retry_reason());
     ASSERT_EQ(a.replaced_ids().size(), b.replaced_ids().size());
     for (size_t i = 0; i < a.replaced_ids().size(); ++i) {
         ASSERT_EQ(a.replaced_ids()[i], b.replaced_ids()[i]);

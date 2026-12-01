@@ -860,6 +860,17 @@ bool try_infer_readonly_call(const std::string& text, std::string& out_note) {
         if (has("offset")) args.set("offset", j.get("offset"));
         if (has("limit")) args.set("limit", j.get("limit"));
     }
+    /* web_fetch: модель напечатала `{"url": "..."}` текстом вместо вызова
+     * (ses_000000000435, шаг 20/22/35/37). Это read-only и однозначно —
+     * выполняем за неё, чтобы ход был продуктивным, а не третьим подряд
+     * «не печатай JSON». `path` исключает download_url/screenshot, у
+     * которых тот же url, но запись файла — их угадывать нельзя. */
+    if (tool.empty() && has("url") && !has("path") && !has("content") &&
+        !has("query") && !has("pattern")) {
+        tool = "web_fetch";
+        args.set("url", j.get("url"));
+        if (has("extract")) args.set("extract", j.get("extract"));
+    }
     if (tool.empty()) return false;
 
     const ToolOutput r = ToolsRegistry::instance().run_output(tool, args);
@@ -881,6 +892,32 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
     int truncated_streak = 0;
     int planning_streak = 0;
     int tool_args_streak = 0;
+    /* Один автоматический «продолжай» на задачу. Раньше при серии пустых
+     * ответов/размышлений/JSON-текста цикл сразу сдавался, и человек
+     * вручную писал «продолжай» (ses_000000000435: пары сообщений 52/53,
+     * 58/60, 64/65). Повторяем ход сами — но ровно один раз, чтобы задача
+     * не могла крутиться вечно. */
+    int auto_continues = 0;
+    auto auto_continue_once = [this, &empty_streak, &reasoning_only_streak,
+                               &tool_args_streak, &planning_streak,
+                               &auto_continues](const std::string& why) -> bool {
+        if (auto_continues >= 1) return false;
+        ++auto_continues;
+        empty_streak = 0;
+        reasoning_only_streak = 0;
+        tool_args_streak = 0;
+        planning_streak = 0;
+        this->push_event_(AgentEvent::Status,
+            "Ход сорвался (" + why + ") — автоматически продолжаю, не "
+            "дожидаясь «продолжай».");
+        append_note(
+            "[auto-continue] The previous turn failed (" + why + "). Do not "
+            "wait for the user and do not repeat the failed output. Continue "
+            "the task now: make the next tool call (one wp_action block or a "
+            "native call), or, if the task is truly finished, write the final "
+            "report.");
+        return true;
+    };
     /* Подряд идущие read-only ходы без единой правки/выполнения. */
     int read_only_streak = 0;
     /* Гейт проверки: просили ли уже запустить тесты (один раз). */
@@ -1296,6 +1333,10 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
                 /* Модель думает, но не действует. Это не «провайдер сломан»:
                  * выключать инструменты не за что. */
                 ++reasoning_only_streak;
+                if (reasoning_only_streak >= 2 &&
+                    auto_continue_once("модель прислала только размышление")) {
+                    continue;
+                }
                 if (reasoning_only_streak >= 2) {
                     const std::string err =
                         "модель дважды подряд прислала только размышление, "
@@ -1329,6 +1370,10 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
                     "Ход пришёл пустым: провайдер ответил на запрос с "
                     "нативными инструментами — повторяю шаг без них "
                     "(текстовый протокол).");
+                if (empty_streak >= 2 &&
+                    auto_continue_once("пустой ответ провайдера")) {
+                    continue;
+                }
                 if (empty_streak >= 2) {
                     const std::string err =
                         "провайдер вернул пустой ответ и без нативных "
@@ -1344,6 +1389,10 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
             }
 
             ++empty_streak;
+            if (empty_streak >= 2 &&
+                auto_continue_once("провайдер вернул пустой ответ")) {
+                continue;
+            }
             if (empty_streak >= 2) {
                 const std::string err =
                     "провайдер дважды подряд вернул пустой ответ (finish=stop, "
@@ -2010,6 +2059,10 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
              * именно второй «план вместо действия» закрывал задачу без
              * единой правки. Даём третью попытку и на второй раз просим
              * уже не «следующий шаг», а конкретный вызов записи. */
+            if (planning_streak >= 3 &&
+                auto_continue_once("модель прислала план вместо действия")) {
+                continue;
+            }
             if (planning_streak >= 3) {
                 ask_for_summary(sys,
                     "You sent a plan instead of an action three times. You "
@@ -2079,6 +2132,10 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
                 append_note(inferred_note);
             } else {
                 ++tool_args_streak;
+                if (tool_args_streak >= 3 &&
+                    auto_continue_once("JSON-аргументы вместо вызова")) {
+                    continue;
+                }
                 if (tool_args_streak >= 3) {
                     ask_for_summary(sys,
                         "You printed tool arguments as JSON three times instead "
@@ -2116,13 +2173,21 @@ bool AgentLoop::run(const std::string& sys_prompt, std::string& full_response) {
                         "as an alias). After the RESULT, continue or give the final "
                         "report.";
                 } else {
+                    /* Жёсткий corrective: показываем ТУ ЖЕ форму, которую
+                     * ждёт разбор, чтобы модель не подбирала её заново.
+                     * Печатать JSON в ответе бессмысленно — приложение
+                     * исполнит только вызов инструмента. */
                     reminder =
                         "[reminder] You printed tool arguments as JSON text "
-                        "instead of calling the tool. Do not print JSON. Call the "
-                        "appropriate tool (for a partial file edit use edit_file or "
-                        "search_replace; write_file replaces the whole file) with "
-                        "those arguments; after the RESULT give the user a final "
-                        "report: what was done, where the file is, how to run it.";
+                        "instead of calling the tool. Do NOT print JSON. The "
+                        "application executes tool calls, not reply text. Call "
+                        "the appropriate tool with those arguments "
+                        "(edit_file/search_replace for a partial edit; "
+                        "write_file replaces the whole file). On the text "
+                        "protocol the exact form is:\n"
+                        "wp_action\nTOOL: <tool name>\nPARAM: <value>\n"
+                        "Then, after the RESULT, give the final report: what "
+                        "was done, where the file is, how to run it.";
                 }
                 append_note(reminder);
             }

@@ -131,11 +131,18 @@ MessagePart MessagePart::patch(std::string snapshot_hash,
     return p;
 }
 
-MessagePart MessagePart::retry(int attempt, int next_attempt_in_ms) {
+MessagePart MessagePart::retry(int attempt, int next_attempt_in_ms,
+                               std::string reason) {
     MessagePart p(PartKind::Retry);
     p.attempt_ = attempt;
     p.next_attempt_in_ms_ = next_attempt_in_ms;
+    p.text_ = std::move(reason);
     return p;
+}
+
+const std::string& MessagePart::retry_reason() const {
+    static const std::string kEmpty;
+    return kind_ == PartKind::Retry ? text_ : kEmpty;
 }
 
 MessagePart MessagePart::compaction(std::string summary,

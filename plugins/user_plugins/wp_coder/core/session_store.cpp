@@ -83,6 +83,9 @@ json::JsonValue part_to_json(const MessagePart& p) {
         case PartKind::Retry:
             v.set("attempt", p.attempt());
             v.set("next_ms", p.next_attempt_in_ms());
+            /* Причина нужна пост-мортему: «был повтор» без причины не
+             * отвечает на вопрос, был это 429, таймаут или обрыв сети. */
+            if (!p.retry_reason().empty()) v.set("reason", p.retry_reason());
             break;
         case PartKind::Compaction: {
             v.set("text", p.text());
@@ -177,7 +180,8 @@ bool append_part_from_json(const json::JsonValue& v,
     if (kind == "retry") {
         out.push_back(MessagePart::retry(
             static_cast<int>(v.get_int("attempt", 0)),
-            static_cast<int>(v.get_int("next_ms", 0))));
+            static_cast<int>(v.get_int("next_ms", 0)),
+            v.get_string("reason", "")));
         return true;
     }
     if (kind == "compaction") {

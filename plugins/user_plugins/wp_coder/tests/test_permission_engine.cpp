@@ -845,10 +845,11 @@ TEST(every_tool_has_permission_key) {
     /* И10.4 добавил undo и redo (55 → 57); A0.1 добавил archive_write
      * (57 → 58); A0.2 — archive_search (58 → 59); A3.2 —
      * archive_clear (59 → 60); И16 — ask_user (60 → 61). GitHub:
-     * git_push, git_pull, github, github_write (61 → 65). Число, а не
+     * git_push, git_pull, github, github_write (61 → 65). Сеть/рендер:
+     * download_url (65 → 66) и screenshot (66 → 67). Число, а не
      * «≥»: молчаливое добавление инструмента мимо счётчика означало бы,
      * что проверка перестала быть проверкой. */
-    ASSERT_EQ(defs.size(), (size_t)65);
+    ASSERT_EQ(defs.size(), (size_t)67);
     for (const auto& d : defs) {
         if (d.permission_key.empty()) {
             std::cerr << "  инструмент " << d.name << " без ключа разрешения"

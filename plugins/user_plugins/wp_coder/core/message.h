@@ -129,7 +129,11 @@ public:
     static MessagePart step_finish(std::string step_name = std::string());
     static MessagePart patch(std::string snapshot_hash,
                              json::JsonValue files = json::JsonValue::array());
-    static MessagePart retry(int attempt, int next_attempt_in_ms);
+    /* reason — текст причины отказа провайдера (для пост-мортема). Он НЕ
+     * уходит модели: Retry — служебная часть, и part_to_model_text её
+     * пропускает. */
+    static MessagePart retry(int attempt, int next_attempt_in_ms,
+                             std::string reason = std::string());
     static MessagePart compaction(std::string summary,
                                   std::vector<std::string> replaced_ids);
     /* Реплика автопродолжения после сжатия (И7.7). Текст берётся из
@@ -223,6 +227,8 @@ public:
     /* Retry: номер попытки и пауза до следующей. */
     int attempt() const { return attempt_; }
     int next_attempt_in_ms() const { return next_attempt_in_ms_; }
+    /* Retry: причина отказа провайдера (пустая — не задана). */
+    const std::string& retry_reason() const;
     /* Patch: хеш снапшота и список изменившихся файлов (И10). */
     const std::string& snapshot_hash() const;
     const json::JsonValue& files() const;

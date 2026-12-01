@@ -975,6 +975,12 @@ public:
     /* Управление событиями. */
     void push_event(AgentEvent::Kind k, const std::string& text);
 
+    /* И12.6: записать транспортный повтор (кто, сколько ждали, почему) в
+     * историю сессии. Лента событий живёт до перезапуска, а разбор сбоя
+     * провайдера нужен и на следующий день — поэтому Retry становится
+     * частью сообщения в файле сессии, а не только строкой статуса. */
+    void record_retry(int attempt, int delay_ms, const std::string& reason);
+
     /* Доступ к UI-событиям. */
     const std::deque<AgentEvent>& events() const { return state_.events; }
 

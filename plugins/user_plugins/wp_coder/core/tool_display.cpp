@@ -71,6 +71,8 @@ const Entry kEntries[] = {
     {"list_skills",     Kind::Text},
     {"skill_detail",    Kind::Text},
     {"web_fetch",       Kind::Text},
+    {"download_url",    Kind::Text},
+    {"screenshot",      Kind::Text},
     /* `revert`, `undo` и `redo` меняют файлы, но diff НЕ НЕСУТ: патч к ним
      * не строится, и показывать им виджет diff было бы значило рисовать
      * пустую правку. Слово «изменилось» у них есть в заголовке вывода. */

@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <functional>
+#include <utility>
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -33,6 +34,19 @@ const std::vector<std::string> kSkipDirs = {".git", "node_modules", "vendor",
 
 /* Лимит вывода модуля — единый источник: core/limits.h (4.5). */
 using limits::kModuleMaxOutput;
+
+/* Короткий помощник для ранних отказов в обработчиках (заголовок + текст). */
+ToolOutput out(std::string text) {
+    ToolOutput o;
+    o.output = std::move(text);
+    return o;
+}
+ToolOutput out(std::string title, std::string text) {
+    ToolOutput o;
+    o.title = std::move(title);
+    o.output = std::move(text);
+    return o;
+}
 
 /* Обход PHP-файлов — общая реализация: core/file_utils.h (4.2). */
 
@@ -397,6 +411,12 @@ std::string headless_render(const std::string& url) {
 
 void register_wp_tools() {
     auto& reg = ToolsRegistry::instance();
+    /* Владелец инструментов — этот модуль. Production выставляет тег через
+     * ModuleRegistry::init_all, но тесты зовут register_wp_tools() напрямую;
+     * без явного тега d.module пуст, и фильтры «только ядро» в тестах вели
+     * бы себя иначе, чем в проде. */
+    const std::string prev_module = reg.registration_module();
+    reg.set_registration_module("wordpress");
 
     /* И1.3: чтение типизированных аргументов. */
     auto arg = [](const json::JsonValue& a, const char* key) {
@@ -595,7 +615,11 @@ void register_wp_tools() {
     {
         ToolDef def;
         def.name = "headless_render";
-        def.description = "Рендер DOM страницы headless-браузером";
+        def.description =
+            "Рендер страницы в headless-браузере (JavaScript выполняется) и "
+            "возврат DOM. Используй для живых/SPA-сайтов и при клонировании "
+            "вёрстки: web_fetch (curl) отдаёт пустую оболочку там, где нужен "
+            "рендер. Для визуальной проверки результата — screenshot.";
         def.flags = TF_READ_ONLY | TF_NETWORK | TF_SLOW;
         def.permission_key = "read";
         SchemaBuilder b;
@@ -605,6 +629,76 @@ void register_wp_tools() {
             ToolOutput o;
             o.title = "render";
             o.output = headless_render(arg(a, "url"));
+            return o;
+        };
+        reg.register_def(std::move(def));
+    }
+
+    {
+        /* Скриншот страницы — для визуальной сверки вёрстки. Библиотека
+         * headless_browser уже умеет screenshot(); до этого он не был
+         * доступен агенту ни одним инструментом. */
+        ToolDef def;
+        def.name = "screenshot";
+        def.description =
+            "Скриншот страницы headless-браузером в PNG (визуальная проверка "
+            "вёрстки/клона референса). Сохраняет файл в проект и возвращает "
+            "путь. Работает только при установленном chrom/ium.";
+        def.flags = TF_WRITES_FILES | TF_NETWORK | TF_SLOW | TF_EXECUTES;
+        def.permission_key = "write";
+        SchemaBuilder b;
+        b.str("url", "адрес http(s)")
+         .str("path", "путь PNG в проекте; пусто = screenshot.png")
+         .integer_range("width", "ширина окна (по умолчанию 1280)", 320, 3840)
+         .integer_range("height", "высота окна (по умолчанию 2400)", 320, 8000)
+         .required("url");
+        def.parameters = b.build();
+        def.handler = [arg](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
+            const std::string url = arg(a, "url");
+            if (url.empty()) return out("[ошибка] пустой URL");
+            if (url.find("://") == std::string::npos)
+                return out("[ошибка] URL должен содержать схему (http:// или https://)");
+            if (ctx.plan_mode())
+                return out("screenshot",
+                    "[режим плана] скриншот не создаётся. Подтверди план и повтори.");
+
+            std::string rel = arg(a, "path");
+            if (rel.empty()) rel = "screenshot.png";
+            std::string abs = rel;
+            if (abs.empty() || abs[0] != '/') {
+                std::string base = ctx.project_dir();
+                abs = base.empty() ? rel : (base + "/" + rel);
+            }
+            std::string perm = ctx.check_external_permission(abs);
+            if (!perm.empty()) return out(std::move(perm));
+            {
+                std::error_code ec;
+                fs::create_directories(fs::path(abs).parent_path(), ec);
+            }
+
+            headless_browser::RenderOptions opts;
+            opts.timeout_ms = 30000;
+            const long long w = a.get_int("width", 0);
+            const long long h = a.get_int("height", 0);
+            if (w > 0) opts.window_width = static_cast<int>(w);
+            if (h > 0) opts.window_height = static_cast<int>(h);
+            if (!headless_browser::available(opts))
+                return out("[ошибка] headless браузер (chromium) не найден в PATH");
+
+            std::string err;
+            if (!headless_browser::screenshot(url, abs, opts, &err)) {
+                return out("[ошибка] скриншот не удался: " +
+                           (err.empty() ? std::string("неизвестная причина") : err));
+            }
+            std::error_code fec;
+            const long long bytes = fs::exists(abs, fec)
+                ? static_cast<long long>(fs::file_size(abs, fec)) : 0;
+            ToolOutput o;
+            o.title = "screenshot";
+            o.output = "[скриншот] " + abs + " (" + std::to_string(bytes) + " байт)";
+            o.metadata = json::JsonValue::object();
+            o.metadata.set("path", abs);
+            o.metadata.set("bytes", bytes);
             return o;
         };
         reg.register_def(std::move(def));
@@ -625,6 +719,8 @@ void register_wp_tools() {
         };
         reg.register_def(std::move(def));
     }
+
+    reg.set_registration_module(prev_module);
 }
 
 /* ===== WP-навыки ===== */
@@ -702,9 +798,35 @@ static const char* kWpGitSkill =
     "- Деплой через rsync или Git-хук (post-receive).\n"
     "- Исключать wp-config.php и .env из репозитория — содержат секреты.";
 
+/* Навык-рецепт: как воспроизвести вёрстку внешнего сайта в теме WordPress.
+ * Появился из ses_000000000435, где агент без подсказки тянул бинарники
+ * через web_fetch и искал несуществующие trunc-логи. Здесь — порядок
+ * инструментов, а не повтор промпта. */
+static const char* kWpSiteReplicationSkill =
+    "# site_replication\n"
+    "Описание: повторить вёрстку внешнего сайта в теме WordPress\n\n"
+    "## Порядок\n"
+    "1. headless_render(url) — получить DOM после JavaScript. Для SPA и\n"
+    "   лендингов curl (web_fetch) вернёт пустую оболочку.\n"
+    "2. web_fetch(url, extract=links) — собрать абсолютные ссылки на CSS,\n"
+    "   JS, шрифты и изображения.\n"
+    "3. download_url(link, path) — скачать бинарные ассеты в assets/ темы.\n"
+    "   НЕ тяни картинки через web_fetch: он не сохраняет и не отдаёт байты.\n"
+    "4. web_fetch(css_url, extract=text) — прочитать стили референса.\n"
+    "5. Собери style.css/theme.json (дочерняя тема), наследуй палитру,\n"
+    "   шрифты и отступы по фактам из CSS, а не по догадке.\n"
+    "6. screenshot(url) и screenshot(локальный URL) — сверить визуально.\n\n"
+    "## Правила\n"
+    "- Не выдумывай URL: используй только найденные на странице.\n"
+    "- Медиа — только download_url; иначе получишь битый файл.\n"
+    "- Не правь wp-includes/wp-admin; только wp-content/themes/<child>.\n"
+    "- После правок: php_lint или validate; для темы — проверь index.php.\n"
+    "- Если сайт блокирует загрузку, скажи об этом, а не подставляй заглушки.";
+
 std::vector<Skill> get_wp_skills() {
     return {
         {"wp_theme", "Иерархия шаблонов и безопасная вёрстка темы", kWpThemeSkill, "wordpress"},
+        {"site_replication", "Повторить вёрстку внешнего сайта в теме WordPress", kWpSiteReplicationSkill, "wordpress"},
         {"wp_hook", "Правильные хуки WordPress (action/filter/shortcode)", kWpHookSkill, "wordpress"},
         {"wp_database", "Работа с базой данных WordPress через wp-cli", kWpDatabaseSkill, "wordpress"},
         {"wp_media", "Работа с медиафайлами WordPress", kWpMediaSkill, "wordpress"},

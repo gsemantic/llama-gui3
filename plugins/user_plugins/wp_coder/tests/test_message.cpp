@@ -1718,3 +1718,27 @@ TEST(image_part_survives_the_session_file) {
     ASSERT_TRUE(parts[1].is(PartKind::Text));
     std::remove(path.c_str());
 }
+
+/* Retry — служебная часть для пост-мортема: она сохраняется в сессии, но
+ * НЕ уходит модели. Иначе причина отказа провайдера («429 rate limited»)
+ * попала бы в контекст как реплика ассистента и сбила бы следующий ход. */
+TEST(retry_part_is_persisted_but_not_sent_to_the_model) {
+    Message u = Message::user("привет");
+    Message a = Message::assistant(u.id);
+    a.parts.push_back(MessagePart::retry(2, 1500, "429 rate limited"));
+
+    const std::vector<ModelMessage> only_retry = to_model_messages({u, a});
+    /* Сообщение без содержимого отбрасывается: у модели остаётся только
+     * реплика человека. */
+    ASSERT_EQ(only_retry.size(), size_t(1));
+    ASSERT_EQ(only_retry[0].role, std::string(kRoleUser));
+
+    /* Следующий настоящий ход доставляется, и причина повтора в него не
+     * протекает. */
+    Message next = Message::assistant(u.id);
+    next.parts.push_back(MessagePart::text("итог"));
+    const std::vector<ModelMessage> both = to_model_messages({u, a, next});
+    ASSERT_EQ(both.size(), size_t(2));
+    ASSERT_TRUE(both[1].content.find("429") == std::string::npos);
+    ASSERT_TRUE(both[1].content.find("итог") != std::string::npos);
+}

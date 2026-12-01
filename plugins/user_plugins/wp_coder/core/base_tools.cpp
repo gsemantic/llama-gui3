@@ -22,6 +22,7 @@
 #include <fstream>
 #include <sstream>
 #include <map>
+#include <set>
 #include <cstdio>
 #include <filesystem>
 #include <regex>
@@ -576,6 +577,93 @@ ToolOutput out(std::string title, std::string text) {
     o.title = std::move(title);
     o.output = std::move(text);
     return o;
+}
+
+/* --- web_fetch: разбор ответа (И-сеть) ---
+ *
+ * curl отдаёт ТЕЛО как есть. Для страницы это HTML (сотни КБ тегов), для
+ * картинки — бинарник. И то, и другое бесполезно в контексте: в сессии
+ * ses_000000000435 сырой PNG попал в транскрипт, а агент потом полтора
+ * десятка шагов искал несуществующие trunc-логи. Поэтому:
+ *   - бинарный ответ НЕ выводим, а отсылаем к download_url;
+ *   - extract=text/links превращает HTML в читаемые данные ДО отправки.
+ */
+
+/* Похож ли ответ на двоичный: NUL-байт или >5% управляющих символов в
+ * первых 8 КБ (табуляция/переводы строк считаются текстом). */
+bool looks_binary(const std::string& s) {
+    const size_t n = std::min<size_t>(s.size(), 8192);
+    if (n == 0) return false;
+    size_t ctrl = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == 0) return true;
+        if (c < 0x09 || (c > 0x0d && c < 0x20)) ++ctrl;
+    }
+    return ctrl * 100 / n > 5;
+}
+
+/* HTML -> читаемый текст: убираем script/style/комментарии, превращаем
+ * блочные теги в переводы строк, схлопываем пробелы и пустые строки. */
+std::string html_to_text(const std::string& html) {
+    std::string s = html;
+    s = std::regex_replace(s, std::regex("(?is)<script[^>]*>.*?</script>"), " ");
+    s = std::regex_replace(s, std::regex("(?is)<style[^>]*>.*?</style>"), " ");
+    s = std::regex_replace(s, std::regex("(?s)<!--.*?-->"), " ");
+    s = std::regex_replace(s,
+        std::regex("(?i)</(p|div|br|li|h[1-6]|tr|section|article|header|footer|nav|title)[^>]*>"),
+        "\n");
+    s = std::regex_replace(s, std::regex("(?s)<[^>]+>"), " ");
+    s = std::regex_replace(s, std::regex("&nbsp;"), " ");
+    s = std::regex_replace(s, std::regex("&amp;"), "&");
+    s = std::regex_replace(s, std::regex("&lt;"), "<");
+    s = std::regex_replace(s, std::regex("&gt;"), ">");
+    s = std::regex_replace(s, std::regex("&quot;"), "\"");
+    s = std::regex_replace(s, std::regex("&#39;"), "'");
+    s = std::regex_replace(s, std::regex("[\\t ]+"), " ");
+    s = std::regex_replace(s, std::regex(" *\\n *"), "\n");
+    s = std::regex_replace(s, std::regex("\\n{3,}"), "\n\n");
+    return s;
+}
+
+/* Схема+хост из URL: нужно, чтобы относительные ссылки (/style.css)
+ * превратить в абсолютные — иначе список нельзя передать download_url. */
+std::string url_origin(const std::string& url) {
+    const size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return "";
+    const size_t host_start = scheme + 3;
+    const size_t slash = url.find('/', host_start);
+    return slash == std::string::npos ? url : url.substr(0, slash);
+}
+
+/* HTML -> список ссылок href/src + url(...) из inline-стилей. Порядок
+ * сохраняется, дубли убираются. Относительные пути приводятся к
+ * абсолютным относительно origin страницы. */
+std::string html_extract_links(const std::string& html, const std::string& base_url) {
+    std::vector<std::string> links;
+    std::set<std::string> seen;
+    const std::string origin = url_origin(base_url);
+    auto push = [&](std::string v) {
+        if (v.empty()) return;
+        if (v.rfind("//", 0) == 0) v = (origin.rfind("https://", 0) == 0 ? "https:" : "http:") + v;
+        else if (v[0] == '/' && !origin.empty()) v = origin + v;
+        if (seen.insert(v).second) links.push_back(v);
+    };
+    static const std::regex re_attr(
+        "(?i)(?:href|src)\\s*=\\s*[\"']([^\"']+)[\"']");
+    for (std::sregex_iterator it(html.begin(), html.end(), re_attr), end;
+         it != end; ++it) {
+        push((*it)[1].str());
+    }
+    static const std::regex re_css("url\\(\\s*[\"']?([^\"')]+)[\"']?\\s*\\)");
+    for (std::sregex_iterator it(html.begin(), html.end(), re_css), end;
+         it != end; ++it) {
+        push((*it)[1].str());
+    }
+    std::stringstream s;
+    s << "[links] " << links.size() << ":\n";
+    for (const auto& l : links) s << "  " << l << "\n";
+    return s.str();
 }
 
 /* И11.2: diff «до/после» в метаданных результата вызова.
@@ -2255,25 +2343,118 @@ void register_base_tools() {
         reg.register_def(std::move(def));
     }
 
-    /* 3.2 web_fetch: HTTP GET через curl с лимитом вывода. */
+    /* 3.2 web_fetch: HTTP GET через curl с лимитом вывода.
+     *
+     * Инструмент отдаёт ТЕКСТОВОЕ тело. Для JS/SPA-страниц curl вернёт
+     * пустую оболочку — там нужен headless_render. Бинарный ответ не
+     * выводится в контекст: для картинок/шрифтов/архивов есть download_url.
+     * extract=text убирает разметку, extract=links собирает href/src/url()
+     * в абсолютные адреса — по ним потом качают ассеты. */
     {
         ToolDef def;
         def.name = "web_fetch";
-        def.description = "HTTP GET запрос к URL (через curl)";
+        def.description =
+            "HTTP GET (curl). Статика: CSS, JSON/API, robots, отдельные файлы. "
+            "extract=text — текст без HTML, extract=links — список ссылок "
+            "(CSS/JS/картинки) в абсолютном виде. Бинарный ответ не "
+            "выводится — используй download_url. Для живых/JS-страниц — "
+            "headless_render.";
         /* Сеть разрешена даже в research: это чтение, а не изменение. */
         def.flags = TF_READ_ONLY | TF_NETWORK;
         def.permission_key = "read";
         SchemaBuilder b;
         b.str("url", "адрес http(s)")
+         .string_enum("extract", "что вернуть: none (по умолчанию) — тело "
+                      "как есть; text — только текст; links — ссылки",
+                      {"none", "text", "links"})
          .required("url");
         def.parameters = b.build();
         def.handler = [](const json::JsonValue& a, ToolContext&) -> ToolOutput {
             std::string url = arg_str(a, "url");
             if (url.empty()) return out("[ошибка] пустой url");
+            const std::string extract = arg_str(a, "extract");
             std::string cmd = "curl -s -L -m 30 --max-redirs 3 " + shell::shell_quote(url);
             std::string result = shell::run_capture(cmd, 40);
             if (result.empty()) return out("web_fetch", "[web_fetch: пустой ответ]");
+            if (looks_binary(result)) {
+                return out("web_fetch",
+                    "[web_fetch] ответ бинарный (" + std::to_string(result.size()) +
+                    " байт) и в контекст не выводится. Для скачивания файла "
+                    "вызови download_url(url, path).");
+            }
+            if (extract == "text") result = html_to_text(result);
+            else if (extract == "links") result = html_extract_links(result, url);
             return out("web_fetch", shell::cap(result, kMaxToolOutput));
+        };
+        reg.register_def(std::move(def));
+    }
+
+    /* 3.2b download_url: скачать URL (в том числе бинарный) в файл проекта.
+     *
+     * Появился из живой сессии ses_000000000435: web_fetch вернул PNG в
+     * контекст, сохранить его было нечем, и агент искал несуществующие
+     * «trunc-логи». Запись идёт через ту же защиту пути/разрешений, что
+     * write_file, но НЕ через propose_write: это бинарный артефакт, а не
+     * правка исходника, и режим плана его просто не выполняет. */
+    {
+        ToolDef def;
+        def.name = "download_url";
+        def.description =
+            "Скачать URL в файл проекта — в том числе бинарный (картинки, "
+            "шрифты, CSS, архивы). Для текстовых страниц/API используй "
+            "web_fetch.";
+        /* EXECUTES: скачивание запускает curl, то есть внешний процесс. Это
+         * же делает инструмент запрещённым в режимах Research/Plan, где
+         * любая запись/исполнение недопустимы. */
+        def.flags = TF_WRITES_FILES | TF_NETWORK | TF_EXECUTES;
+        def.permission_key = "write";
+        SchemaBuilder b;
+        b.str("url", "адрес http(s)")
+         .str("path", "куда сохранить, путь относительно корня проекта")
+         .required("url").required("path");
+        def.parameters = b.build();
+        def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
+            const std::string url = arg_str(a, "url");
+            const std::string rel = arg_str(a, "path");
+            if (url.empty()) return out("[ошибка] пустой url");
+            if (rel.empty()) return out("[ошибка] пустой path");
+            if (ctx.plan_mode())
+                return out("download_url",
+                    "[режим плана] скачивание не выполняется — это не правка "
+                    "исходника. Подтверди план и повтори вызов.");
+            std::string abs = project_resolve(rel);
+            if (!security::is_path_safe(rel))
+                return out("[запрещено] небезопасный путь: " + rel);
+            if (!security::is_path_not_dangerous(abs))
+                return out("[запрещено] запись запрещена в: " + abs);
+            std::string perm = guard_permission(ctx, abs);
+            if (!perm.empty()) return out(std::move(perm));
+            file_lock::Guard file_guard(abs);
+            {
+                std::error_code ec;
+                fs::create_directories(fs::path(abs).parent_path(), ec);
+            }
+            std::string cmd = "curl -s -L -m 120 --max-redirs 5 -o " +
+                              shell::shell_quote(abs) + " -w '%{http_code}' " +
+                              shell::shell_quote(url);
+            const std::string code = shell::run_capture(cmd, 130);
+            std::error_code fec;
+            const bool exists = fs::exists(abs, fec);
+            const long long bytes =
+                exists ? static_cast<long long>(fs::file_size(abs, fec)) : 0;
+            if (!exists || bytes == 0)
+                return out("download_url",
+                    "[ошибка] не удалось скачать: http=" +
+                    (code.empty() ? std::string("?") : code) + ", файл пуст или "
+                    "не создан: " + abs);
+            ToolOutput o;
+            o.title = "download " + rel;
+            o.output = "[скачано] " + abs + " (" + std::to_string(bytes) +
+                       " байт, http=" + (code.empty() ? "?" : code) + ")";
+            o.metadata = json::JsonValue::object();
+            o.metadata.set("bytes", static_cast<long long>(bytes));
+            o.metadata.set("http_code", code.empty() ? std::string("?") : code);
+            return o;
         };
         reg.register_def(std::move(def));
     }

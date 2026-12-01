@@ -800,10 +800,12 @@ TEST(agent_loop_names_the_empty_turn_separately) {
                 NativeToolSupport::Rejected);
 }
 
-TEST(agent_loop_stops_after_two_empty_turns_without_tools) {
-    /* Если и текстовый протокол возвращает пустоту, продолжать нечего:
-     * два хода подряд — честный провал задачи, а не три шага
-     * напоминаний, после которых пользователь получает «(пустой ответ)». */
+TEST(agent_loop_gives_one_auto_continue_then_stops_on_empty_turns) {
+    /* Если и текстовый протокол возвращает пустоту, цикл делает ОДИН
+     * автоматический «продолжай» (чтобы пользователю не писать
+     * «продолжай» вручную — ses_000000000435), а затем честно сдаётся.
+     * Это не бесконечный цикл: после авто-продолжения два пустых хода
+     * подряд закрывают задачу с ошибкой. */
     LoopFixture fx;
     fx.host.replies = {"", ""};
     HostCallbacks cb = fx.callbacks();
@@ -816,7 +818,9 @@ TEST(agent_loop_stops_after_two_empty_turns_without_tools) {
     AgentLoop loop(engine_state(), cb,
                    [&](AgentEvent::Kind, const std::string&) {});
     ASSERT_FALSE(fx.run(loop, response));
-    ASSERT_EQ(fx.host.calls(), (size_t)2);
+    /* шаг1: пусто (native уже выкл) → шаг2: авто-continue сбрасывает серию
+     * → шаги 3–4: снова два пустых → ошибка. */
+    ASSERT_EQ(fx.host.calls(), (size_t)4);
     ASSERT_TRUE(response.find("пуст") != std::string::npos);
 }
 

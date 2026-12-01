@@ -627,6 +627,10 @@ int timeout_ms,
                 AgentEvent::Retry,
                 retry_notice(reply.error, failure.kind, decision->attempt - 2,
                              retry_config.max_retries + 1, decision->delay_ms));
+            /* И12.6: тот же повтор — в историю сессии, чтобы причина и
+             * пауза пережили перезапуск (лента событий — нет). */
+            engine().record_retry(decision->attempt, decision->delay_ms,
+                                  reply.error);
             /* Неудавшаяся попытка бросается до сна: хост может прислать
              * позднюю дельту уже после того, как мы ушли на следующую, и она
              * дописала бы текст чужого хода. */

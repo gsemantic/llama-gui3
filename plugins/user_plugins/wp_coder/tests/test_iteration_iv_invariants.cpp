@@ -198,7 +198,16 @@ TEST(every_write_tool_is_classified_by_the_format_test) {
         "rag_index", "archive_write",
         /* A3.2 `archive_clear`: удаляет документы из архива RAG, файлы
          * проекта не трогает — формат BOM/CRLF неприменим. */
-        "archive_clear"};
+        "archive_clear",
+        /* `download_url` и `screenshot` пишут БАЙТЫ внешнего источника
+         * (файл из сети / PNG от браузера), а не редактируемый текст
+         * проекта. BOM/CRLF к ним неприменим: перекодировать чужой
+         * бинарник означало бы испортить его. */
+        "download_url", "screenshot",
+        /* `wp_create_site` создаёт дерево сайта через wp-cli (файлы ядра,
+         * конфиг, БД), а не правит текст проекта — проверка BOM/CRLF к
+         * сгенерированным установщиком файлам неприменима. */
+        "wp_create_site"};
 
     for (const auto& d : ToolsRegistry::instance().defs()) {
         if (!tf_has(d.flags, TF_WRITES_FILES)) continue;

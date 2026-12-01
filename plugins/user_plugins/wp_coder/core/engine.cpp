@@ -1437,6 +1437,26 @@ void Engine::push_event(AgentEvent::Kind k, const std::string& text) {
     }
 }
 
+/* И12.6: повтор как часть истории, а не только событие ленты.
+ *
+ * Часть Retry прикрепляется к ПОСЛЕДНЕМУ сообщению сессии (обычно это
+ * реплика человека, на которую идёт ответ), а не заводит новое. Причина:
+ * у Retry нет видимого для модели текста (part_to_model_text её
+ * пропускает), и отдельное сообщение без содержимого создало бы пустой
+ * «ход» в дереве UI. В файле сессии попытка, пауза и причина остаются на
+ * своём месте; контекст модели не растёт. */
+void Engine::record_retry(int attempt, int delay_ms, const std::string& reason) {
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    if (!state_.session.empty()) {
+        state_.session.back().parts.push_back(
+            MessagePart::retry(attempt, delay_ms, reason));
+        return;
+    }
+    Message m = Message::assistant(std::string());
+    m.parts.push_back(MessagePart::retry(attempt, delay_ms, reason));
+    state_.session.push_back(std::move(m));
+}
+
 /* ======================================================================
  * Настройки (загрузка/сохранение)
  * ====================================================================== */

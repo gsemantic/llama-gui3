@@ -15,6 +15,7 @@
 #include "../core/tool.h"
 #include "../core/engine.h"
 #include "../core/base_tools.h"
+#include "../modules/wordpress/wp_tools.h"
 
 using namespace coder;
 
@@ -224,11 +225,16 @@ TEST(basic_tool_set_is_a_subset_of_the_real_registry) {
  * молча спрячет инструменты, которых нет, и это выглядело бы как
  * «набор работает», а на деле он ссылался бы на выдуманные имена. */
     register_base_tools();
+    /* basic включает headless_render и screenshot — их регистрирует модуль
+     * WordPress, а не ядро. Без этого тест «basic ссылается на реестр»
+     * падал бы на инструментах, которые в проде существуют. */
+    wp::register_wp_tools();
     const std::vector<std::string> basic = basic_tool_set();
     ASSERT_TRUE(!basic.empty());
-    /* Базовый набор — 16 инструментов, покрывающих обычную работу
-     * (И16 добавил ask_user). */
-    ASSERT_EQ(basic.size(), (size_t)16);
+    /* Базовый набор — 20 инструментов, покрывающих обычную работу
+     * (И16 добавил ask_user; сеть — download_url, headless_render,
+     * screenshot, list_skills). */
+    ASSERT_EQ(basic.size(), (size_t)20);
     for (const std::string& name : basic) {
         const ToolDef* d = ToolsRegistry::instance().find(name);
         if (d == nullptr) {

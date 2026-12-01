@@ -683,18 +683,22 @@ TEST(agent_rules_fold_edit_aliases_into_the_write_key) {
     const std::vector<ToolDef> defs = ToolsRegistry::instance().defs();
     size_t hidden = 0;
     for (const ToolDef& d : defs) {
+        /* Считаем только инструменты ядра: модульные (screenshot и т.п.)
+         * регистрируются в зависимости от того, какой тест отработал
+         * раньше, и делали бы число недетерминированным. */
+        if (!d.module.empty()) continue;
         if (rules.denies_all(permission_key_of(d))) ++hidden;
     }
-    if (hidden != 4) {
+    if (hidden != 5) {
         std::cerr << "  правилом «edit: false» скрыто инструментов: " << hidden
                   << std::endl;
     }
-    /* Ровно четыре: write_file, search_replace, edit_file, apply_patch.
-     * Число, а не «≥»: `undo_edit` ушёл вместе с `.orig` (И10.3), а
-     * `revert` живёт на своём ключе `revert` — и молчаливый переезд
-     * `revert` в ключ `write` прошёл бы здесь, оставив «всегда разрешить
-     * откат» означать «всегда разрешить запись». */
-    ASSERT_EQ(hidden, (size_t)4);
+    /* Ровно пять: write_file, search_replace, edit_file, apply_patch,
+     * download_url. Число, а не «≥»: `undo_edit` ушёл вместе с `.orig`
+     * (И10.3), а `revert` живёт на своём ключе `revert` — и молчаливый
+     * переезд `revert` в ключ `write` прошёл бы здесь, оставив «всегда
+     * разрешить откат» означать «всегда разрешить запись». */
+    ASSERT_EQ(hidden, (size_t)5);
 }
 
 TEST(agent_rules_keep_declaration_order_and_patterns) {
@@ -1112,12 +1116,15 @@ TEST(builtin_plan_agent_cannot_write) {
      * иначе агент тратил бы шаг на заведомо отклонённый вызов. */
     size_t hidden = 0;
     for (const ToolDef& d : ToolsRegistry::instance().defs()) {
+        /* Только ядро: screenshot принадлежит модулю WordPress и может
+         * отсутствовать в реестре в зависимости от порядка тестов. */
+        if (!d.module.empty()) continue;
         if (permission_key_of(d) == "write") ++hidden;
     }
-    /* Ровно четыре, и это устойчивое число: все инструменты ключа `write`
-     * живут в core/base_tools.cpp, то есть регистрируются одинаково при
-     * любом порядке файлов тестов. */
-    ASSERT_EQ(hidden, (size_t)4);
+    /* Ровно пять, и это устойчивое число: инструменты ключа `write` ядра
+     * живут в core/base_tools.cpp и регистрируются одинаково при любом
+     * порядке файлов тестов. */
+    ASSERT_EQ(hidden, (size_t)5);
 
     /* Остальное агент планирования НЕ сужает: он читает проект и ищет. */
     ASSERT_EQ(std::string(permission_action_name(plan->evaluate("read", "/srv/a.php"))),
@@ -1199,7 +1206,7 @@ TEST(builtin_explore_agent_is_deny_all_with_a_read_only_list) {
         if (d.name.rfind("test_", 0) == 0) continue;
         const std::string key = permission_key_of(d);
         if (explore->denies_whole_key(key)) {
-            if (key == "write") ++hidden_write;
+            if (key == "write" && d.module.empty()) ++hidden_write;
             continue;
         }
         if (key == "read") { ++read_tools; continue; }
@@ -1218,15 +1225,15 @@ TEST(builtin_explore_agent_is_deny_all_with_a_read_only_list) {
     ASSERT_TRUE(foreign.empty());
     if (read_tools < 5) std::cerr << "  читающих инструментов: " << read_tools << std::endl;
     if (bash_tools < 1) std::cerr << "  инструментов bash: " << bash_tools << std::endl;
-    if (hidden_write != 4) std::cerr << "  скрыто пишущих: " << hidden_write << std::endl;
+    if (hidden_write != 5) std::cerr << "  скрыто пишущих: " << hidden_write << std::endl;
     ASSERT_TRUE(read_tools >= 5);
     ASSERT_TRUE(bash_tools >= 1);
-    /* Все четыре инструмента ключа `write` скрыты: агент-поиск не должен
-     * ни видеть их, ни получать отказ на каждом шаге. Их было пять, пока
-     * жил `undo_edit`; `revert` на своём ключе (И10.3) и в эту группу не
-     * входит — а вот ДОЛЖЕН быть скрыт, и это проверяет отдельная
-     * проверка ниже. */
-    ASSERT_EQ(hidden_write, (size_t)4);
+    /* Все пять ядерных инструментов ключа `write` скрыты: агент-поиск не
+     * должен ни видеть их, ни получать отказ на каждом шаге. Их было
+     * четыре, пока жил `undo_edit`; `revert` на своём ключе (И10.3) и в эту
+     * группу не входит — а вот ДОЛЖЕН быть скрыт, и это проверяет
+     * отдельная проверка ниже. download_url добавлен в ту же группу. */
+    ASSERT_EQ(hidden_write, (size_t)5);
 
     /* `revert` (И10.3) перезаписывает проект целиком, поэтому у
      * агента-поиска его быть не должно ВООБЩЕ. Явная проверка, а не

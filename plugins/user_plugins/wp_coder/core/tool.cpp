@@ -526,8 +526,17 @@ std::vector<std::string> basic_tool_set() {
     return {
         "read_file", "write_file", "edit_file", "search_replace",
         "apply_patch", "bash", "grep_search", "glob", "list",
-        "repo_map", "todowrite", "todoread", "task", "skill_detail",
-        "web_fetch",
+        "repo_map", "todowrite", "todoread", "task",
+        /* Навыки: DETAIL без LIST бесполезен — модель не знает имён, которые
+         * можно запросить. Раньше в облачном basic list_skills не было, и
+         * навыки (wp_theme, github, site_replication) были недостижимы. */
+        "skill_detail", "list_skills",
+        /* Сеть. web_fetch — статика (CSS/JSON/robots), download_url — бинарные
+         * файлы (картинки/шрифты/архивы). headless_render и screenshot нужны
+         * WP-задаче «повтори вёрстку референса»: curl не исполняет JS и
+         * возвращает пустую SPA-оболочку. Эти инструменты регистрирует модуль
+         * wordpress, поэтому вне WP-проекта они просто не попадут в каталог. */
+        "web_fetch", "download_url", "headless_render", "screenshot",
         /* И16: развилка решений — часть обычной работы, а не «модуль»:
          * без неё агент в basic не может спросить человека о выборе. */
         "ask_user",
