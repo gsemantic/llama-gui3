@@ -21,6 +21,7 @@
 #include <sstream>
 #include <vector>
 #include <cstring>
+#include <cctype>
 #include <ctime>
 #include <algorithm>
 #include <chrono>
@@ -38,6 +39,41 @@ namespace coder {
 using limits::kSessionBudget;
 
 namespace fs = std::filesystem;
+
+/* «Это просьба продолжить, а не новая задача».
+ *
+ * Нужна, чтобы отличить «продолжай» после сорвавшегося хода от новой
+ * задачи. Разница видна пользователю: новая задача по построению сбрасывает
+ * план и todos (И4.6), и модель, вернувшись к первому шагу, заново
+ * осматривает проект — снаружи это выглядит как «агент буксует и каждый
+ * раз начинает сначала». После сбоя/«стоп» та же реплика должна ПРОДОЛЖАТЬ:
+ * история и результаты инструментов уже в сессии, а план ещё актуален.
+ *
+ * Сравнение точное и по короткому списку: «Продолжай, но только шапку» —
+ * это уже новая постановка, и сбрасывать план там правильно. */
+bool is_continuation_prompt(const std::string& prompt) {
+    size_t b = 0, e = prompt.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(prompt[b]))) ++b;
+    while (e > b && (std::isspace(static_cast<unsigned char>(prompt[e - 1])) ||
+                     prompt[e - 1] == '.' || prompt[e - 1] == '!' ||
+                     prompt[e - 1] == '…')) {
+        --e;
+    }
+    std::string word = prompt.substr(b, e - b);
+    for (char& c : word) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u >= 'A' && u <= 'Z') c = static_cast<char>(u + 32);
+    }
+    /* Кириллица: «Продолжай» приходит с заглавной, а сравниваем с нижним. */
+    static const char* const kUpper[] = {"Продолжай", "Продолжи", "Продолжить", "Дальше"};
+    static const char* const kLower[] = {"продолжай", "продолжи", "продолжить", "дальше"};
+    for (size_t i = 0; i < sizeof(kUpper) / sizeof(*kUpper); ++i) {
+        if (word == kUpper[i] || word == kLower[i]) return true;
+    }
+    return word == "continue" || word == "go on" || word == "keep going" ||
+           word == "resume";
+}
+
 
 /* И9.4: env-блок системного промпта (порт opencode session/system.ts:74).
  *
@@ -243,8 +279,17 @@ void Engine::submit(const std::string& prompt, std::vector<ImagePart> images) {
                 state_.state == AgentState::Planning ||
                 state_.state == AgentState::Executing ||
                 state_.state == AgentState::WaitingPermission;
+            /* Сорвавшийся ход и следующее за ним «продолжай» — это
+             * продолжение той же задачи, а не новая. Иначе сбрасывались
+             * план и todos, и модель возвращалась к осмотру проекта; именно
+             * так выглядела сессия ses_000000000549 после сбоев связи. */
+            const bool resuming_after_failure =
+                !active && state_.outcome != TaskOutcome::Completed &&
+                state_.outcome != TaskOutcome::None &&
+                is_continuation_prompt(prompt);
             const bool new_task = !state_.continue_conversation ||
-                                  state_.session.empty() || !active;
+                                  state_.session.empty() ||
+                                  (!active && !resuming_after_failure);
             if (state_.continue_conversation && !state_.session.empty()) {
                 /* Контекст сессии сохраняется: новое сообщение добавляется к
                  * существующей истории, а не затирает её. Очистка — только по

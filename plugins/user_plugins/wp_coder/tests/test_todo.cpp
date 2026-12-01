@@ -270,3 +270,52 @@ TEST(continuation_keeps_the_current_plan) {
     }
     ASSERT_TRUE(system_prompt().find("текущий пункт") != std::string::npos);
 }
+
+/* Сбой связи/«стоп» — не повод считать следующее «продолжай» новой
+ * задачей. В ses_000000000549 сброс плана на каждом таком сообщении
+ * заставлял модель заново осматривать проект: снаружи это и выглядело как
+ * «агент буксует и каждый раз возвращается к началу». */
+TEST(continuation_after_failure_keeps_the_current_plan) {
+    init_tools();
+    seed_previous_task("задача", "пункт после сбоя");
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        engine_state().state = AgentState::Error;
+        engine_state().outcome = TaskOutcome::Failed;
+    }
+
+    engine().submit("Продолжай");
+
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        ASSERT_EQ(engine_state().todos.size(), (size_t)1);
+        bool has_plan = false;
+        for (const Message& m : engine_state().session)
+            if (message_is_plan(m)) has_plan = true;
+        ASSERT_TRUE(has_plan);
+    }
+    ASSERT_TRUE(system_prompt().find("пункт после сбоя") != std::string::npos);
+}
+
+/* А вот новая постановка после сбоя по-прежнему сбрасывает план: старые
+ * пункты в промпте новой задачи только сбивали бы. */
+TEST(new_task_after_failure_still_drops_the_previous_plan) {
+    init_tools();
+    seed_previous_task("задача", "старый пункт после сбоя");
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        engine_state().state = AgentState::Error;
+        engine_state().outcome = TaskOutcome::Failed;
+    }
+
+    engine().submit("сделай другую задачу");
+
+    {
+        std::lock_guard<std::mutex> lk(engine_state().mtx);
+        ASSERT_TRUE(engine_state().todos.empty());
+        bool has_plan = false;
+        for (const Message& m : engine_state().session)
+            if (message_is_plan(m)) has_plan = true;
+        ASSERT_FALSE(has_plan);
+    }
+}
