@@ -1,7 +1,7 @@
 # wp_coder — AI-кодер с модульной архитектурой
 
 Плагин `wp_coder` для llama-gui — универсальный ReAct-агент с доменными модулями.
-WordPress — один из модулей; Python и DevOps подключаются аналогично.
+WordPress — один из модулей; Python, DevOps и C++ подключаются аналогично.
 
 - **Версия:** 0.18.31 (см. `plugin.json` — единственный источник версии)
 - **Agent mode:** `ai_coder` (отображается как «AI Coder» в чате приложения)
@@ -30,7 +30,8 @@ wp_coder/
 ├── modules/              # доменные модули
 │   ├── wordpress/        # 12 инструментов + 6 inline-навыков
 │   ├── python/           # 6 инструментов + 4 inline-навыка
-│   └── devops/           # 11 инструментов + 3 inline-навыка
+│   ├── devops/           # 11 инструментов + 3 inline-навыка
+│   └── cpp/              # 6 инструментов + 3 inline-навыка
 ├── ui/coder_window.{h,cpp}  # окна «Проект», «Модули», «Инструменты», «Сессия» + agent-mode UI
 ├── skills/               # внешний навык wp_setup.md
 ├── tests/                # unit-тесты (138)
@@ -52,8 +53,9 @@ wp_coder/
 | **WordPress** | `wp_cli`, `wp_db`, `wp_media`, `wp_option`, `wp_rest`, `wp_create_site`, `wp_check_deps`, `deploy`, `verify`, `php_lint`, `headless_render`, `validate` | `wp_theme`, `wp_hook`, `wp_database`, `wp_media`, `wp_plugin_boilerplate`, `wp_git` |
 | **Python** | `python_run`, `pip_install`, `django_manage`, `pytest_run`, `venv_create`, `python_lint` | `python_django`, `python_flask`, `python_fastapi`, `python_project` |
 | **DevOps** | `docker_build`, `docker_run`, `docker_ps`, `docker_logs`, `systemd_status`, `systemd_restart`, `nginx_test`, `nginx_reload`, `cron_list`, `cron_add`, `ssh_exec` | `devops_docker`, `devops_systemd`, `devops_nginx` |
+| **C++** | `cmake_configure`, `cmake_build`, `ctest_run`, `cpp_lint`, `clang_format`, `sanitizer_run` | `cpp_cmake`, `cpp_modern`, `cpp_sanitizers` |
 
-Итого: **54 инструмента**, **14 навыков** (13 inline из модулей + 1 внешний `skills/wp_setup.md`).
+Итого: **60 инструментов**, **17 навыков** (16 inline из модулей + 1 внешний `skills/wp_setup.md`).
 
 ## Как это работает
 

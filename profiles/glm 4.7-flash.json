@@ -68,20 +68,40 @@
         "auto_price": false,
         "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://api.kilo.ai/api/gateway",
+        "endpoint_url": "https://apihub.agnes-ai.com/v1/",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "particle-ai/particle-1:free",
+        "model_id": "agnes-3.0-flash",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "kilo gateway",
+        "provider_name": "agnes",
         "reasoning_budget": 0,
         "reasoning_enabled": true,
         "recent_models": [
             {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-3.0-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-2.5-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-2.5-pro-theta",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-3.0-pro",
+                "provider_name": "agnes"
+            },
+            {
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "particle-ai/particle-1:free",
+                "id": "baidu/ernie-5.5-flash-preview:free",
                 "provider_name": "kilo gateway"
             },
             {
@@ -95,39 +115,19 @@
                 "provider_name": "Pollinations"
             },
             {
-                "endpoint_url": "https://gen.pollinations.ai/v1",
-                "id": "openai-fast",
-                "provider_name": "Pollinations"
-            },
-            {
-                "endpoint_url": "https://gen.pollinations.ai/v1",
-                "id": "moonshotai/kimi-k3",
-                "provider_name": "Pollinations"
-            },
-            {
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "baidu/ernie-5.5-flash-preview:free",
+                "id": "particle-ai/particle-1:free",
                 "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-chat",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://openrouter.ai/api/v1",
-                "id": "dots-studio/dots-3-note-preview:free",
-                "provider_name": "OpenRouter"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-2.5-flash",
-                "provider_name": "Custom"
             },
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "yenisei-max",
                 "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://gen.pollinations.ai/v1",
+                "id": "openai-fast",
+                "provider_name": "Pollinations"
             }
         ],
         "saved_providers": [
@@ -184,10 +184,19 @@
                 "socks5_proxy_host": "127.0.0.1:9050",
                 "timeout_ms": 300000,
                 "use_tor": false
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/chat/completions",
+                "max_output_tokens": 1024,
+                "model_id": "",
+                "name": "agnes",
+                "socks5_proxy_host": "127.0.0.1:9050",
+                "timeout_ms": 120000,
+                "use_tor": false
             }
         ],
         "socks5_proxy_host": "127.0.0.1:9050",
-        "timeout_ms": 300000,
+        "timeout_ms": 120000,
         "use_tor": false
     },
     "control_vector_layer_end": -1,
@@ -196,10 +205,10 @@
     "custom": {
         "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
         "news_rewriter.config": "{\"max_age_hours\":10,\"max_items_per_source\":3,\"max_retries\":3,\"network\":{\"extra_headers\":\"\",\"proxy\":\"\",\"timeout_seconds\":20,\"user_agent\":\"news_rewriter/1.0\"},\"rewrite\":{\"language\":\"ru\",\"max_input_chars\":12000,\"max_words\":0,\"prompt_template\":\"Тебе дана РОВНО ОДНА новость (один материал). Перепиши её своими словами, сохранив все факты. НЕ делай обзор, сводку или дайджест и НЕ объединяй с другими материалами. Язык: {language}. Тон: {tone}.\\n\\nПравила:\\n- На входе — одна статья, на выходе — тоже РОВНО ОДНА переписанная статья (число рерайтов всегда равно числу оригиналов).\\n- Сохрани относящиеся к ЭТОЙ новости заголовок, дату и фото: они передаются отдельно и не входят в текст.\\n- Формат ответа: первая строка — переписанный заголовок, затем пустая строка, затем переписанный текст новости.\\n\\nЗаголовок: {title}\\nТекст: {body}\",\"seo\":{\"combine_with_rewrite\":true,\"enabled\":true,\"prompt_template\":\"Ты — SEO-редактор. По переписанной новости верни ТОЛЬКО валидный JSON без пояснений и без markdown-разметки, в точности такого вида:\\n{\\\"focus_keyword\\\":\\\"...\\\",\\\"meta_description\\\":\\\"...\\\",\\\"seo_title\\\":\\\"...\\\"}\\nПравила:\\n- focus_keyword — ключевая фраза из текста, 2-4 слова, строго в нижнем регистре, на языке статьи;\\n- meta_description — одно предложение, 150-160 символов, без кавычек по краям, описывает суть новости;\\n- seo_title — до 60 символов, привлекательный, с ключевым словом в начале (может совпадать с заголовком).\\nОтвет строго JSON.\\n\\nЯзык: {language}\\nЗаголовок: {title}\\nТекст: {body}\"},\"tone\":\"нейтральный\"},\"schedule_minutes\":0,\"sink\":{\"output_dir\":\"/home/alex/Desktop/rerait/\",\"params\":{\"api_key\":\"\",\"app_password\":\"\",\"author\":0,\"categories\":[1],\"excerpt\":\"\",\"featured_image\":\"\",\"max_retries\":5,\"post_type\":\"posts\",\"retry_delay_ms\":1000,\"site_url\":\"https://gsemantic.ru/\",\"slug\":\"\",\"status\":\"draft\",\"tags\":[],\"timeout_seconds\":20,\"url\":\"\",\"username\":\"\",\"verify_site_state\":true},\"type\":\"wordpress\"},\"sources\":[{\"enabled\":true,\"extract\":{\"body_marker\":\"\",\"title_marker\":\"\"},\"preview\":true,\"type\":\"page\",\"url\":\"https://zebra-tv.ru/\"}]}",
-        "wp_coder.active_module": "\"python\"",
-        "wp_coder.active_skills": "\"__none__\"",
+        "wp_coder.active_module": "\"wordpress\"",
+        "wp_coder.active_skills": "\"github,wp_theme,site_replication,wp_hook,wp_database,wp_media,wp_plugin_boilerplate,wp_git,wp_setup\"",
         "wp_coder.agent_system_prompt": "\"\"",
-        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\"",
+        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\",\"/var/www/wordpress\",\"/var/www/wordpress-content/wp_coder/trunc/\",\"/usr/local/bin\",\"/var/www/wordpress/wp-config.php\",\"/usr/bin\",\"/var/www/wordpress/\",\"/usr/local/bin/\",\"/usr/bin/wp*\",\"/var/www/wordpress/.htaccess\",\"/etc/apache2/sites-enabled/\",\"/etc/apache2/apache2.conf\",\"/etc/apache2/sites-enabled/*.conf\",\"/etc/apache2/\",\"/index.php\",\"/etc/wordpress/htaccess\",\"/etc/apache2/mods-available/rewrite*\",\"/etc/apache2/mods-enabled/\",\"/var/log/apache2/error.log\",\"/etc/wordpress/\",\"/home/alex/projects/anna;\",\"/home/alex/*anna*\",\"/home/alex\",\"/usr/local/bin/wp*\",\"/var/www/*/\",\"/etc/apache2/conf-enabled/\",\"/etc/apache2/sites-enabled/wordpress.conf\",\"/dev/null\"",
         "wp_coder.app_password": "\"\"",
         "wp_coder.app_user": "\"\"",
         "wp_coder.continue_conversation": "\"true\"",
@@ -213,11 +222,11 @@
         "wp_coder.local_url": "\"\"",
         "wp_coder.max_steps": "\"30\"",
         "wp_coder.php_bin": "\"php\"",
-        "wp_coder.project_dir": "\"/home/alex/projects/anna\"",
+        "wp_coder.project_dir": "\"/var/www/wordpress\"",
         "wp_coder.prompt_override_mode": "\"append\"",
         "wp_coder.session_budget": "\"240000\"",
         "wp_coder.site_url": "\"\"",
-        "wp_coder.skills_module": "\"python\""
+        "wp_coder.skills_module": "\"wordpress\""
     },
     "display": {
         "auto_resize": true,
@@ -303,16 +312,16 @@
     },
     "model_performance": {
         "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf": {
-            "avg_context_used": 131,
-            "avg_response_time_ms": 514.17,
-            "avg_tokens_generated": 64,
-            "avg_tokens_per_second": 461.43,
-            "first_used": "Mon Nov 30 21:09:48 2026",
-            "last_used": "Mon Nov 30 21:09:48 2026",
+            "avg_context_used": 124,
+            "avg_response_time_ms": 463.25,
+            "avg_tokens_generated": 63,
+            "avg_tokens_per_second": 1595.29,
+            "first_used": "Thu Dec  3 13:29:19 2026",
+            "last_used": "Thu Dec  3 13:29:19 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,
-            "total_generations": 75
+            "total_generations": 76
         }
     },
     "output": {

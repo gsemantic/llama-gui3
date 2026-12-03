@@ -1033,12 +1033,42 @@ std::string CommandPolicy::check_one(const ParsedCommand& c, bool strict) const 
      * Только для произвольных команд: в собранных плагином программу
      * выбрал код (deploy.sh, sudo mariadb, /usr/bin/php8.1), и список
      * там был бы не защитой, а источником ложных отказов. --- */
+    /* Браузер, запущенный из bash, — это всегда «не туда»: для рендера
+     * и скриншота есть инструменты. Список имён, а не проверка PATH:
+     * политика не знает, что установлено, и знать не должна. */
+    auto is_browser = [&c]() {
+        static const char* const names[] = {
+            "chromium", "chromium-browser", "google-chrome",
+            "google-chrome-stable", "chrome", "firefox", "firefox-esr",
+            "webkit2png", "wkhtmltoimage",
+        };
+        for (const auto& v : c.variants()) {
+            for (const char* n : names) {
+                if (v == n) return true;
+            }
+        }
+        return false;
+    };
     if (action != PermissionAction::Allow && strict && !binary_allowed(prog)) {
+        /* Подсказка называет инструмент, который задачу РЕШАЕТ, а не
+         * соседний. Наблюдение ses_000000000059: агент пошёл запускать
+         * chromium через bash, получил этот отказ с советом «для сетевых
+         * запросов есть web_fetch» — и полез качать страницу curl-ом,
+         * потому что про headless_render в отказе не было ни слова.
+         * Отказ — это тоже инструкция, и она обязана вести к цели. */
+        if (is_browser()) {
+            return prog + " не запускается через bash: браузер здесь"
+                   " не программа из allowlist, а инструмент. Рендер"
+                   " страницы после JavaScript — headless_render(url),"
+                   " скриншот PNG — screenshot(url, path). Оба работают"
+                   " через chromium, который уже установлен";
+        }
         return prog + " нет в списке разрешённых программ. Список"
                " закрытый: в нём команды работы с кодом и файлами, но не"
                " программы необратимого действия и не обходы. Для"
-               " сетевых запросов есть web_fetch, для работы с сервером —"
-               " инструменты модуля devops";
+               " сетевых запросов есть web_fetch, для скачивания файла —"
+               " download_url, для рендера JS-страницы — headless_render,"
+               " для работы с сервером — инструменты модуля devops";
     }
 
     /* --- Уровень 4: валидаторы по бинарнику.
@@ -1070,10 +1100,16 @@ std::string CommandPolicy::check_one(const ParsedCommand& c, bool strict) const 
                 if (!host.empty()) break;
             }
             if (!host.empty() && !host_trusted(host)) {
+                /* Два инструмента, а не один: web_fetch отдаёт ТЕЛО как
+                 * текст и на картинке/шрифте/архиве бесполезен, для
+                 * бинарного файла есть download_url. Наблюдение
+                 * ses_000000000059: агент качал логотип, получил совет
+                 * «есть web_fetch» и не нашёл, чем скачать PNG. */
                 return prog + " к хосту " + host + " запрещён: в bash"
                        " сеть ограничена доверенными хостами (по умолчанию"
                        " только localhost). Для запроса к произвольному"
-                       " адресу есть web_fetch";
+                       " адресу есть web_fetch (текст, CSS, JSON), для"
+                       " скачивания файла — download_url(url, path)";
             }
         }
     }

@@ -37,6 +37,7 @@
 #include "modules/devops/devops_tools.h"
 #include "modules/python/python_tools.h"
 #include "modules/wordpress/wp_tools.h"
+#include "modules/cpp/cpp_tools.h"
 #include "test_framework.h"
 #include "test_support.h"
 
@@ -99,6 +100,7 @@ void init_tools(const fs::path& project) {
         wp::register_wp_tools();
         python::register_python_tools();
         devops::register_devops_tools();
+        cpp::register_cpp_tools();
     }
     HostCallbacks cb;
     cb.llm_chat = [](const std::string&, const std::vector<ModelMessage>&,

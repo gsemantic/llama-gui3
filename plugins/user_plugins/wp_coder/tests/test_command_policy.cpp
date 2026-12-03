@@ -522,6 +522,38 @@ TEST(user_rule_can_open_a_binary_but_cannot_cancel_a_validator) {
  * 6. Сеть: allowlist хостов
  * ====================================================================== */
 
+TEST(a_browser_refusal_names_the_tool_that_does_the_job) {
+    /* Отказ политики — это инструкция модели, а не только «нет».
+     * Наблюдение ses_000000000059: агент запускал chromium через bash,
+     * получил отказ с советом «для сетевых запросов есть web_fetch» и
+     * пошёл качать страницу curl-ом, потому что про headless_render в
+     * отказе не было ни слова. Проверяем, что отказ называет инструмент,
+     * который задачу решает. */
+    CommandPolicy p = fresh_policy();
+    const std::string r = p.check("chromium --headless --dump-dom https://example.com/");
+    ASSERT_TRUE(!r.empty());
+    ASSERT_TRUE(r.find("headless_render") != std::string::npos);
+    ASSERT_TRUE(r.find("screenshot") != std::string::npos);
+    /* Firefox — тоже браузер, а не «неизвестная программа». */
+    const std::string f = p.check("firefox --headless --screenshot /tmp/a.png https://example.com/");
+    ASSERT_TRUE(!f.empty());
+    ASSERT_TRUE(f.find("headless_render") != std::string::npos);
+    /* Список закрытый и для браузера: правило пользователя тут ни при чём,
+     * бинарник не открывается — меняется только текст отказа. */
+    ASSERT_FALSE(p.binary_allowed("chromium"));
+}
+
+TEST(a_host_refusal_names_download_url_for_binary_files) {
+    /* web_fetch отдаёт ТЕЛО как текст: на картинке/шрифте/архиве он
+     * бесполезен. Отказ обязан называть download_url, иначе агент
+     * остаётся без способа скачать файл (ses_000000000059, логотип). */
+    CommandPolicy p = fresh_policy();
+    const std::string r = p.check("curl -sL -o logo.png https://example.com/logo.png");
+    ASSERT_TRUE(!r.empty());
+    ASSERT_TRUE(r.find("web_fetch") != std::string::npos);
+    ASSERT_TRUE(r.find("download_url") != std::string::npos);
+}
+
 TEST(network_hosts_are_allowlisted_not_denylisted) {
     CommandPolicy p = fresh_policy();
     /* Локальная машина доверена по умолчанию: агент работает с

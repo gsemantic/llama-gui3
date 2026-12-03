@@ -914,26 +914,27 @@ void CloudServicesDialog::render() {
 
         // Saved connections list (with delete)
         if (!cp.saved_providers.empty()) {
-            ImGui::Text("Saved connections:");
-            for (size_t i = 0; i < cp.saved_providers.size(); i++) {
-                const auto& sp = cp.saved_providers[i];
-                bool is_active = (std::string(provider_name_buf_) == sp.name);
-                std::string label = sp.name + "  (" + sp.endpoint_url + ")";
-                if (ImGui::RadioButton(label.c_str(), is_active)) {
-                    load_saved_provider(sp);
-                }
-                ImGui::SameLine();
-                std::string del_label = "X##del_saved_" + std::to_string(i);
-                if (ImGui::SmallButton(del_label.c_str())) {
-                    cp.saved_providers.erase(cp.saved_providers.begin() + i);
-                    settings_modified_ = true;
-                    if (is_active) {
-                        model_id_buf_[0] = '\0';
+            if (ImGui::CollapsingHeader("Saved connections##saved_connections")) {
+                for (size_t i = 0; i < cp.saved_providers.size(); i++) {
+                    const auto& sp = cp.saved_providers[i];
+                    bool is_active = (std::string(provider_name_buf_) == sp.name);
+                    std::string label = sp.name + "  (" + sp.endpoint_url + ")";
+                    if (ImGui::RadioButton(label.c_str(), is_active)) {
+                        load_saved_provider(sp);
                     }
-                    break;
+                    ImGui::SameLine();
+                    std::string del_label = "X##del_saved_" + std::to_string(i);
+                    if (ImGui::SmallButton(del_label.c_str())) {
+                        cp.saved_providers.erase(cp.saved_providers.begin() + i);
+                        settings_modified_ = true;
+                        if (is_active) {
+                            model_id_buf_[0] = '\0';
+                        }
+                        break;
+                    }
                 }
+                ImGui::Separator();
             }
-            ImGui::Separator();
         }
 
         // Timeout
@@ -1174,43 +1175,44 @@ void CloudServicesDialog::render() {
 
         // Recent models
         if (!cp.recent_models.empty()) {
-            ImGui::Text("Recent models:");
-            for (size_t i = 0; i < cp.recent_models.size(); i++) {
-                const auto& rm = cp.recent_models[i];
-                std::string label = rm.id;
-                if (rm.provider_name.empty()) {
-                    label += " (?)";
-                }
-                bool is_selected = (rm.id == model_id_buf_);
-                if (ImGui::RadioButton(label.c_str(), is_selected)) {
-                    std::strncpy(model_id_buf_, rm.id.c_str(), sizeof(model_id_buf_) - 1);
-                    model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
-                    if (!rm.provider_name.empty()) {
-                        std::strncpy(provider_name_buf_, rm.provider_name.c_str(), sizeof(provider_name_buf_) - 1);
-                        provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
-                        if (!rm.endpoint_url.empty()) {
-                            std::strncpy(endpoint_url_buf_, rm.endpoint_url.c_str(), sizeof(endpoint_url_buf_) - 1);
-                            endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+            if (ImGui::CollapsingHeader("Recent models##recent_models")) {
+                for (size_t i = 0; i < cp.recent_models.size(); i++) {
+                    const auto& rm = cp.recent_models[i];
+                    std::string label = rm.id;
+                    if (rm.provider_name.empty()) {
+                        label += " (?)";
+                    }
+                    bool is_selected = (rm.id == model_id_buf_);
+                    if (ImGui::RadioButton(label.c_str(), is_selected)) {
+                        std::strncpy(model_id_buf_, rm.id.c_str(), sizeof(model_id_buf_) - 1);
+                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                        if (!rm.provider_name.empty()) {
+                            std::strncpy(provider_name_buf_, rm.provider_name.c_str(), sizeof(provider_name_buf_) - 1);
+                            provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
+                            if (!rm.endpoint_url.empty()) {
+                                std::strncpy(endpoint_url_buf_, rm.endpoint_url.c_str(), sizeof(endpoint_url_buf_) - 1);
+                                endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+                            }
+                            // Ключ хранится по слоту провайдера — подтягиваем его
+                            std::string saved_key = read_provider_key(rm.provider_name, rm.endpoint_url);
+                            std::strncpy(api_key_buf_, saved_key.c_str(), sizeof(api_key_buf_) - 1);
+                            api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
                         }
-                        // Ключ хранится по слоту провайдера — подтягиваем его
-                        std::string saved_key = read_provider_key(rm.provider_name, rm.endpoint_url);
-                        std::strncpy(api_key_buf_, saved_key.c_str(), sizeof(api_key_buf_) - 1);
-                        api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
+                        settings_modified_ = true;
                     }
-                    settings_modified_ = true;
-                }
-                ImGui::SameLine();
-                std::string del_label = "X##del_" + std::to_string(i);
-                if (ImGui::SmallButton(del_label.c_str())) {
-                    cp.recent_models.erase(cp.recent_models.begin() + i);
-                    if (is_selected) {
-                        model_id_buf_[0] = '\0';
+                    ImGui::SameLine();
+                    std::string del_label = "X##del_" + std::to_string(i);
+                    if (ImGui::SmallButton(del_label.c_str())) {
+                        cp.recent_models.erase(cp.recent_models.begin() + i);
+                        if (is_selected) {
+                            model_id_buf_[0] = '\0';
+                        }
+                        settings_modified_ = true;
+                        break;
                     }
-                    settings_modified_ = true;
-                    break;
                 }
+                ImGui::Separator();
             }
-            ImGui::Separator();
         }
 
         // Status (провайдер активен при наличии ключа — либо когда ключ не нужен)

@@ -89,7 +89,22 @@ EmbeddingServer::EmbeddingServer() {
 }
 
 EmbeddingServer::~EmbeddingServer() {
-    stop_server(true);
+    /* Деструктор по умолчанию noexcept(true): исключение, вылетевшее отсюда,
+     * уходит в std::unexpected → std::terminate и роняет процесс при выходе
+     * (наблюдение llama-gui-crash.log: std::unexpected в shutdown). stop_server
+     * зовёт join() и kill_server_process(), которые в редких случаях могут
+     * кинуть (system_error на join, bad_alloc на строках). Глушим всё: при
+     * завершении дочерний процесс всё равно убит, а падать из-за этого нельзя. */
+    try {
+        stop_server(true);
+    } catch (const std::exception& e) {
+        std::cerr << "[EmbeddingServer] stop_server в деструкторе: " << e.what()
+                  << std::endl;
+    } catch (...) {
+        std::cerr << "[EmbeddingServer] stop_server в деструкторе: неизвестное "
+                     "исключение"
+                  << std::endl;
+    }
 }
 
 bool EmbeddingServer::start_server() {
@@ -111,10 +126,12 @@ bool EmbeddingServer::start_server() {
 }
 
 bool EmbeddingServer::stop_server(bool blocking) {
-    if (!server_running_) {
-        return true;
-    }
-
+    /* РАННИЙ ВЫХОД ПО server_running_ УБРАН: поток мог завершиться сам
+     * (server_thread_function выставляет server_running_=false в конце), и
+     * тогда joinable-поток оставался не join'нутым — std::thread в
+     * деструкторе/reset() звал std::terminate (наблюдение llama-gui-crash.log:
+     * std::unexpected в shutdown). Поток обрабатываем ВСЕГДА, независимо от
+     * server_running_. */
     shutting_down_ = true;
     kill_server_process(false);
 

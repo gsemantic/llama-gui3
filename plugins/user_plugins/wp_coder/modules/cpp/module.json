@@ -1,0 +1,16 @@
+{
+    "name": "cpp",
+    "version": "0.1.0",
+    "description": "Модуль C++: CMake, ctest, cppcheck, clang-format, sanitizers",
+    "author": "llama-gui",
+    "type": "module",
+    "parent_plugin": "wp_coder",
+    "capabilities": ["cpp", "cmake", "ctest", "sanitizers"],
+    "tools": [
+        "cmake_configure", "cmake_build", "ctest_run",
+        "cpp_lint", "clang_format", "sanitizer_run"
+    ],
+    "skills": [
+        "cpp_cmake", "cpp_modern", "cpp_sanitizers"
+    ]
+}

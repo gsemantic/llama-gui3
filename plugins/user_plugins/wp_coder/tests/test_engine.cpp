@@ -73,6 +73,25 @@ TEST(project_detect_module_reads_the_project_not_the_setting) {
     { std::ofstream f(root + "/wp-config.php"); f << "<?php\n"; }
     ASSERT_EQ(project_detect_module(root), std::string("wordpress"));
 
+    /* Каталог wp-content (проект плагина штатно указывает на него) —
+     * WordPress, хотя ядра в нём нет. Наблюдение ses_000000000059:
+     * такой проект определялся как "generic", активный модуль оставался
+     * python, и headless_render/screenshot исчезали из каталога модели. */
+    {
+        const std::string content = "/tmp/wp_coder_detect_wp_content";
+        fs::remove_all(content, ec);
+        fs::create_directories(content + "/themes", ec);
+        fs::create_directories(content + "/plugins", ec);
+        { std::ofstream f(content + "/index.php"); f << "<?php\n"; }
+        ASSERT_EQ(project_detect_module(content), std::string("wordpress"));
+        /* Один index.php без themes/plugins — не WordPress. */
+        fs::remove_all(content, ec);
+        fs::create_directories(content, ec);
+        { std::ofstream f(content + "/index.php"); f << "<?php\n"; }
+        ASSERT_EQ(project_detect_module(content), std::string("generic"));
+        fs::remove_all(content, ec);
+    }
+
     /* Dockerfile без языка — devops, а не «ничего». */
     fs::remove(fs::path(root) / "wp-config.php", ec);
     fs::remove(fs::path(root) / "calculator.py", ec);

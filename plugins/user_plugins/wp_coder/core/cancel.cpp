@@ -45,6 +45,9 @@ Phase phase_of(AgentState state) {
  *   - grep_search, repo_map, rag_index — обход file_utils::walk_files;
  *   - docker_build, docker_run, ssh_exec, pip_install, pytest_run,
  *     deploy          — shell::run_capture_cancel, тот же путь, что у bash;
+ *   - cmake_configure, cmake_build, ctest_run, sanitizer_run
+ *                     — shell::run_capture_cancel (модуль C++): сборка и
+ *                     тесты C++ идут минутами, и «стоп» обязан их рвать;
  *   - task            — каскад И8.12: токен родителя гасит вложенный ход.
  *
  * НЕ в списке (осознанно, с причиной — см. отклонение 175 плана):
@@ -60,6 +63,7 @@ const std::vector<std::string>& interruptible_tools() {
         "bash", "glob", "list", "grep_search", "repo_map", "rag_index",
         "task", "docker_build", "docker_run", "ssh_exec", "pip_install",
         "pytest_run", "deploy",
+        "cmake_configure", "cmake_build", "ctest_run", "sanitizer_run",
     };
     return tools;
 }

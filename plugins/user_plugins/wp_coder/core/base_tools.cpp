@@ -196,6 +196,12 @@ std::string base_grep(const std::string& root, const std::string& pattern,
         std::string err = e.what();
         return "[ошибка] невалидное регулярное выражение '" + pattern + "': "
                + err + ". Исправь PATTERN, не повторяй тот же самый.";
+    } catch (const std::exception& e) {
+        /* libstdc++ при некоторых некорректных escape-последовательностях
+         * кидает не std::regex_error, а std::unexpected → terminate
+         * (см. _M_eat_escape_ecma). Ловим всё, чтобы процесс не падал. */
+        return "[ошибка] невалидное регулярное выражение '" + pattern + "': "
+               + e.what() + ". Исправь PATTERN, не повторяй тот же самый.";
     }
 
     std::string base = root.empty() ? project_dir : root;
@@ -604,25 +610,41 @@ bool looks_binary(const std::string& s) {
 }
 
 /* HTML -> читаемый текст: убираем script/style/комментарии, превращаем
- * блочные теги в переводы строк, схлопываем пробелы и пустые строки. */
+ * блочные теги в переводы строк, схлопываем пробелы и пустые строки.
+ *
+ * Все regex-конструкторы обёрнуты в try/catch: libstdc++ std::regex
+ * кидает std::regex_error (а иногда и std::unexpected → terminate)
+ * на некорректных паттернах. Раньше это роняло процесс. */
 std::string html_to_text(const std::string& html) {
     std::string s = html;
-    s = std::regex_replace(s, std::regex("(?is)<script[^>]*>.*?</script>"), " ");
-    s = std::regex_replace(s, std::regex("(?is)<style[^>]*>.*?</style>"), " ");
-    s = std::regex_replace(s, std::regex("(?s)<!--.*?-->"), " ");
-    s = std::regex_replace(s,
-        std::regex("(?i)</(p|div|br|li|h[1-6]|tr|section|article|header|footer|nav|title)[^>]*>"),
-        "\n");
-    s = std::regex_replace(s, std::regex("(?s)<[^>]+>"), " ");
-    s = std::regex_replace(s, std::regex("&nbsp;"), " ");
-    s = std::regex_replace(s, std::regex("&amp;"), "&");
-    s = std::regex_replace(s, std::regex("&lt;"), "<");
-    s = std::regex_replace(s, std::regex("&gt;"), ">");
-    s = std::regex_replace(s, std::regex("&quot;"), "\"");
-    s = std::regex_replace(s, std::regex("&#39;"), "'");
-    s = std::regex_replace(s, std::regex("[\\t ]+"), " ");
-    s = std::regex_replace(s, std::regex(" *\\n *"), "\n");
-    s = std::regex_replace(s, std::regex("\\n{3,}"), "\n\n");
+    try {
+        s = std::regex_replace(s,
+            std::regex("<script[^>]*>.*?</script>",
+                       std::regex::icase | std::regex::ECMAScript), " ");
+        s = std::regex_replace(s,
+            std::regex("<style[^>]*>.*?</style>",
+                       std::regex::icase | std::regex::ECMAScript), " ");
+        s = std::regex_replace(s,
+            std::regex("<!--.*?-->", std::regex::ECMAScript), " ");
+        s = std::regex_replace(s,
+            std::regex("</(p|div|br|li|h[1-6]|tr|section|article|header|footer|nav|title)[^>]*>",
+                       std::regex::icase | std::regex::ECMAScript),
+            "\n");
+        s = std::regex_replace(s,
+            std::regex("<[^>]+>", std::regex::ECMAScript), " ");
+        s = std::regex_replace(s, std::regex("&nbsp;"), " ");
+        s = std::regex_replace(s, std::regex("&amp;"), "&");
+        s = std::regex_replace(s, std::regex("&lt;"), "<");
+        s = std::regex_replace(s, std::regex("&gt;"), ">");
+        s = std::regex_replace(s, std::regex("&quot;"), "\"");
+        s = std::regex_replace(s, std::regex("&#39;"), "'");
+        s = std::regex_replace(s, std::regex("[\\t ]+"), " ");
+        s = std::regex_replace(s, std::regex(" *\\n *"), "\n");
+        s = std::regex_replace(s, std::regex("\\n{3,}"), "\n\n");
+    } catch (const std::exception&) {
+        /* При ошибке regex возвращаем исходный HTML как есть —
+         * лучше показать сырой текст, чем упасть. */
+    }
     return s;
 }
 
@@ -638,7 +660,10 @@ std::string url_origin(const std::string& url) {
 
 /* HTML -> список ссылок href/src + url(...) из inline-стилей. Порядок
  * сохраняется, дубли убираются. Относительные пути приводятся к
- * абсолютным относительно origin страницы. */
+ * абсолютным относительно origin страницы.
+ *
+ * try/catch вокруг regex: libstdc++ std::regex кидает std::regex_error
+ * (а иногда std::unexpected → terminate) на некорректных паттернах. */
 std::string html_extract_links(const std::string& html, const std::string& base_url) {
     std::vector<std::string> links;
     std::set<std::string> seen;
@@ -649,16 +674,23 @@ std::string html_extract_links(const std::string& html, const std::string& base_
         else if (v[0] == '/' && !origin.empty()) v = origin + v;
         if (seen.insert(v).second) links.push_back(v);
     };
-    static const std::regex re_attr(
-        "(?i)(?:href|src)\\s*=\\s*[\"']([^\"']+)[\"']");
-    for (std::sregex_iterator it(html.begin(), html.end(), re_attr), end;
-         it != end; ++it) {
-        push((*it)[1].str());
-    }
-    static const std::regex re_css("url\\(\\s*[\"']?([^\"')]+)[\"']?\\s*\\)");
-    for (std::sregex_iterator it(html.begin(), html.end(), re_css), end;
-         it != end; ++it) {
-        push((*it)[1].str());
+    try {
+        static const std::regex re_attr(
+            "(?:href|src)\\s*=\\s*[\"']([^\"']+)[\"']",
+            std::regex::icase | std::regex::ECMAScript);
+        for (std::sregex_iterator it(html.begin(), html.end(), re_attr), end;
+             it != end; ++it) {
+            push((*it)[1].str());
+        }
+        static const std::regex re_css(
+            "url\\(\\s*[\"']?([^\"')]+)[\"']?\\s*\\)",
+            std::regex::ECMAScript);
+        for (std::sregex_iterator it(html.begin(), html.end(), re_css), end;
+             it != end; ++it) {
+            push((*it)[1].str());
+        }
+    } catch (const std::exception&) {
+        /* При ошибке regex возвращаем то, что успели собрать. */
     }
     std::stringstream s;
     s << "[links] " << links.size() << ":\n";

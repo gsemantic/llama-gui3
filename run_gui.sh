@@ -172,6 +172,22 @@ rebuild_project() {
     check_build
 }
 
+# Восстанавливает обычную (не-ASAN) libwp_coder.so, если она подменена ASAN-версией.
+# ASAN-плагин требует LD_PRELOAD=libasan; без него обычный запуск падает при загрузке.
+ensure_normal_plugin() {
+    local plugin="$SCRIPT_DIR/plugins/libwp_coder.so"
+    local backup="$HOME/.llama-gui/libwp_coder.real.so"
+
+    [ -f "$plugin" ] || return 0
+    [ -f "$backup" ] || return 0
+
+    # ASAN-версия содержит символы __asan_*; обычная — нет.
+    if nm -D "$plugin" 2>/dev/null | grep -q '__asan_'; then
+        print_colored $YELLOW "⚠️  Обнаружена ASAN-версия плагина — восстанавливаю обычную перед запуском"
+        cp "$backup" "$plugin"
+    fi
+}
+
 # Основная логика
 main() {
     local server_url=""
@@ -267,7 +283,12 @@ main() {
     else
         check_build
     fi
-    
+
+    # Ловушка ASAN: run_asan.sh подменяет plugins/libwp_coder.so на ASAN-версию.
+    # Если обычный запуск идёт без LD_PRELOAD, ASAN-runtime не первый в списке
+    # библиотек → abort ещё при загрузке плагина. Восстанавливаем обычную .so.
+    ensure_normal_plugin
+
     # Подготовка команды запуска
     local run_command="$GUI_BINARY"
     

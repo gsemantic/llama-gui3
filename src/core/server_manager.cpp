@@ -50,7 +50,18 @@ ServerManager::ServerManager(Settings& settings)
 }
 
 ServerManager::~ServerManager() {
-    stop_server(true);
+    /* Аналогично EmbeddingServer: деструктор noexcept, а stop_server может
+     * кинуть (join/bad_alloc) — глушим, чтобы выход не падал в std::unexpected. */
+    try {
+        stop_server(true);
+    } catch (const std::exception& e) {
+        std::cerr << "ServerManager stop_server в деструкторе: " << e.what()
+                  << std::endl;
+    } catch (...) {
+        std::cerr << "ServerManager stop_server в деструкторе: неизвестное "
+                     "исключение"
+                  << std::endl;
+    }
 }
 
 bool ServerManager::start_server() {
@@ -70,10 +81,9 @@ bool ServerManager::start_server() {
 }
 
 bool ServerManager::stop_server(bool blocking) {
-    if (!server_running_) {
-        return true;
-    }
-
+    /* РАННИЙ ВЫХОД ПО server_running_ УБРАН (см. EmbeddingServer::stop_server):
+     * поток мог завершиться сам, и joinable-поток без join/detach звал бы
+     * std::terminate в деструкторе. Обрабатываем поток всегда. */
     shutting_down_ = true;
 
     // Kill the llama-server process so the pipe breaks and fgets returns

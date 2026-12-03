@@ -73,6 +73,23 @@ std::string project_detect_module(const std::string& project_dir) {
         return "wordpress";
     }
 
+    /* КАТАЛОГ wp-content — тоже WordPress, и это не редкость: настройка
+     * wp_coder.project_dir штатно указывает на `/var/www/wordpress/wp-content`,
+     * где нет ни wp-config.php, ни wp-includes, ни вложенного wp-content.
+     * Такой проект определялся как "generic", настройка active_module
+     * («python» в профиле) переживала смену каталога, и модуль WordPress
+     * не активировался — вместе с ним из каталога модели исчезали
+     * headless_render и screenshot (наблюдение ses_000000000059: агент
+     * не нашёл headless-браузер и пошёл запускать chromium через bash).
+     *
+     * Признак — состав подкаталогов, а не имя: у wp-content всегда есть
+     * themes и хотя бы один из plugins/uploads. Одного index.php мало —
+     * он есть в половине статических сайтов. */
+    if (has_dir("themes") &&
+        (has_dir("plugins") || has_dir("uploads") || has_dir("languages"))) {
+        return "wordpress";
+    }
+
     /* Python: файлы зависимостей или хотя бы один .py в корне. Один
      * .py — это уже проект (калькулятор, скрипт), и «generic» оставил бы
      * его без модуля и без Python-навыков. */

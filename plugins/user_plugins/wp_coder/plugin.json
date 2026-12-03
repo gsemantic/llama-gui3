@@ -1,7 +1,7 @@
 {
     "name": "wp_coder",
     "version": "0.20.0",
-    "description": "AI-кодер с модульной архитектурой: WordPress, Python, DevOps",
+    "description": "AI-кодер с модульной архитектурой: WordPress, Python, DevOps, C++",
     "author": "llama-gui",
     "api_version": "1.0.0",
     "permissions": [
@@ -19,6 +19,7 @@
         "wordpress",
         "python",
         "devops",
+        "cpp",
         "rag",
         "ui_window",
         "agent",

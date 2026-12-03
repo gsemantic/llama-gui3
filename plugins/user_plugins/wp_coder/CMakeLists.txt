@@ -93,6 +93,8 @@ set(MODULE_SOURCES
     modules/python/python_tools.cpp
     modules/devops/devops_module.cpp
     modules/devops/devops_tools.cpp
+    modules/cpp/cpp_module.cpp
+    modules/cpp/cpp_tools.cpp
 )
 
 # --- UI ---
@@ -416,6 +418,12 @@ if(WP_CODER_BUILD_TESTS)
         tests/test_manifest_consistency.cpp
         tests/test_plan_consistency.cpp
         tests/test_grammars_lock.cpp
+        # test_cpp_tools.cpp: регистрирует C++-инструменты в общий реестр,
+        # поэтому стоит ПОСЛЕДНИМ из тестов с инструментами — все проверки
+        # полноты реестра (test_permission_engine.cpp, test_tool_display.cpp,
+        # test_harness_profile.cpp) видят 67 инструментов ровно до этого
+        # файла. См. комментарий о порядке у test_iteration_iv_invariants.cpp.
+        tests/test_cpp_tools.cpp
         ${MODULE_SOURCES}
     )
     target_include_directories(wp_coder_tests PRIVATE
