@@ -42,6 +42,7 @@ static LlamaPluginWindow* g_win_session = nullptr;
 
 /* Буферы ввода. */
 static char s_project_dir[512] = "";
+static char s_trusted_dir[512] = "";
 static char s_php_bin[128] = "";
 static char s_site_url[256] = "";
 static char s_app_user[128] = "";
@@ -240,6 +241,41 @@ static void render_project() {
             ImGui::SetTooltip("Снято (по умолчанию): текст добавляется к "
                               "базовому промпту. Включено: заменяет только "
                               "базовый протокол.");
+    }
+
+    ImGui::Separator();
+    ImGui::Text("Доверенные каталоги (без подтверждения прав):");
+    ImGui::InputText("##trusted", s_trusted_dir, sizeof(s_trusted_dir));
+    ImGui::SameLine();
+    if (ImGui::Button("Добавить##trusted")) {
+        if (s_trusted_dir[0] != '\0') {
+            std::string p = s_trusted_dir;
+            if (p.back() != '*') p += "/*";
+            {
+                auto& st2 = engine_state();
+                std::lock_guard<std::mutex> lk(st2.mtx);
+                st2.allowed_external_paths.push_back(p);
+            }
+            engine().save_settings();
+            s_trusted_dir[0] = '\0';
+        }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Например: /home/user/sites/* или /var/www/*\n"
+                          "Подкаталоги такого каталога не будут спрашивать права.");
+    {
+        auto& st2 = engine_state();
+        std::lock_guard<std::mutex> lk(st2.mtx);
+        for (size_t i = 0; i < st2.allowed_external_paths.size(); ++i) {
+            ImGui::Text("%s", st2.allowed_external_paths[i].c_str());
+            ImGui::SameLine();
+            std::string btn = "Удалить##trusted" + std::to_string(i);
+            if (ImGui::SmallButton(btn.c_str())) {
+                st2.allowed_external_paths.erase(st2.allowed_external_paths.begin() + i);
+                engine().save_settings();
+                break;
+            }
+        }
     }
 
     ImGui::Separator();
