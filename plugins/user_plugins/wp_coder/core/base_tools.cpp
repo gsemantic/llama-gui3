@@ -2462,9 +2462,10 @@ void register_base_tools() {
         ToolDef def;
         def.name = "download_url";
         def.description =
-            "Скачать URL в файл проекта — в том числе бинарный (картинки, "
-            "шрифты, CSS, архивы). Для текстовых страниц/API используй "
-            "web_fetch.";
+            "Скачать URL в файл проекта (CSS, JS, картинки, шрифты, архивы). "
+            "НЕ read_file — он читает только существующие файлы в проекте; "
+            "download_url загружает URL СО СЕТИ. Для текстовых страниц/API "
+            "используй web_fetch.";
         /* EXECUTES: скачивание запускает curl, то есть внешний процесс. Это
          * же делает инструмент запрещённым в режимах Research/Plan, где
          * любая запись/исполнение недопустимы. */
@@ -2472,14 +2473,31 @@ void register_base_tools() {
         def.permission_key = "write";
         SchemaBuilder b;
         b.str("url", "адрес http(s)")
-         .str("path", "куда сохранить, путь относительно корня проекта")
-         .required("url").required("path");
+         .str("path", "куда сохранить (относительно корня проекта); "
+             "пусто = ref/<имя файла из URL>")
+         .required("url");
         def.parameters = b.build();
         def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
             const std::string url = arg_str(a, "url");
-            const std::string rel = arg_str(a, "path");
+            std::string rel = arg_str(a, "path");
             if (url.empty()) return out("[ошибка] пустой url");
-            if (rel.empty()) return out("[ошибка] пустой path");
+            if (rel.empty()) {
+                /* Путь не указан — вычисляем из имени файла в URL.
+                 * (ses_000000000502: download_url не вызывался ни разу,
+                 *  потому что path был обязательным; модель не знала, куда
+                 *  сохранять, и зацикливалась на read_file ref/zebra.css.) */
+                std::string name = "download.bin";
+                {
+                    size_t s = url.find_last_of('/');
+                    if (s != std::string::npos) {
+                        name = url.substr(s + 1);
+                        size_t q = name.find('?');
+                        if (q != std::string::npos) name = name.substr(0, q);
+                        if (name.empty()) name = "download.bin";
+                    }
+                }
+                rel = "ref/" + name;
+            }
             if (ctx.plan_mode())
                 return out("download_url",
                     "[режим плана] скачивание не выполняется — это не правка "
