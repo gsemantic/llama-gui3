@@ -135,6 +135,11 @@ static void on_project_dir_picked(void* /*user_data*/, const char* path) {
     }
 }
 
+static void on_trusted_dir_picked(void* /*user_data*/, const char* path) {
+    if (!path || path[0] == '\0') return;
+    std::snprintf(s_trusted_dir, sizeof(s_trusted_dir), "%s", path);
+}
+
 /* Доступен ли хостовый выбор каталога (поле добавлено в конец ABI). */
 static bool host_can_pick_directory() {
     return g_api && g_api->size >= offsetof(LlamaHostApi, dialog_pick_directory) +
@@ -246,6 +251,17 @@ static void render_project() {
     ImGui::Separator();
     ImGui::Text("Доверенные каталоги (без подтверждения прав):");
     ImGui::InputText("##trusted", s_trusted_dir, sizeof(s_trusted_dir));
+    if (host_can_pick_directory()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Обзор...##trusted")) {
+            g_api->dialog_pick_directory(
+                g_host, "Выберите доверенный каталог",
+                s_trusted_dir[0] != '\0' ? s_trusted_dir : nullptr,
+                on_trusted_dir_picked, nullptr);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Выбрать каталог в файловом браузере");
+    }
     ImGui::SameLine();
     if (ImGui::Button("Добавить##trusted")) {
         if (s_trusted_dir[0] != '\0') {
