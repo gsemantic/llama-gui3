@@ -664,6 +664,22 @@ void register_wp_tools() {
 
             std::string rel = arg(a, "path");
             if (rel.empty()) rel = "screenshot.png";
+            /* Chromium определяет формат по расширению пути: без расширения
+             * (или с неподдерживаемым) он отказывается писать файл
+             * («Unsupported screenshot image file type») и оставляет битый/
+             * отсутствующий результат. Принудительно даём PNG, если расширения
+             * нет. */
+            {
+                std::string low = rel;
+                for (char& c : low) c = static_cast<char>(std::tolower(
+                    static_cast<unsigned char>(c)));
+                const bool ok_ext =
+                    low.size() >= 4 && (low.rfind(".png") == low.size() - 4 ||
+                                        low.rfind(".jpg") == low.size() - 4 ||
+                                        low.rfind(".jpeg") == low.size() - 5 ||
+                                        low.rfind(".webp") == low.size() - 5);
+                if (!ok_ext) rel += ".png";
+            }
             std::string abs = rel;
             if (abs.empty() || abs[0] != '/') {
                 std::string base = ctx.project_dir();
