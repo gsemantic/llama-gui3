@@ -1521,6 +1521,18 @@ std::string MainWindow::get_config_directory() const {
 }
 
 std::string MainWindow::get_cache_directory() const {
+    // Абсолютный путь: иначе каталог данных зависел от текущего рабочего
+    // каталога процесса, и после запуска из другой директории плагин
+    // (wp_coder) не находил свои сессии. Берём каталог исполняемого файла
+    // (build/) и поднимаемся на один уровень — корень проекта, где уже
+    // лежат wp_coder/sessions и прочие данные.
+    std::error_code ec;
+    auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (!ec && !exe.empty()) {
+        auto dir = exe.parent_path();
+        if (dir.filename() == "build") dir = dir.parent_path();
+        return dir.string();
+    }
     return ".";
 }
 
