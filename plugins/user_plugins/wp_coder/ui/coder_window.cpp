@@ -1184,14 +1184,6 @@ static void render_recent_sessions() {
     static std::vector<SessionInfo> s_recent;
     static std::string s_sig;
 
-    const std::vector<std::string> ids = engine().recent_session_ids(3);
-    std::string sig;
-    for (const std::string& id : ids) sig += id + ";";
-    if (sig != s_sig) {
-        s_sig = sig;
-        s_recent = engine().recent_sessions(3);
-    }
-
     /* Текущий id — чтобы не предлагать загрузить ту же сессию. */
     std::string cur_id;
     {
@@ -1200,9 +1192,19 @@ static void render_recent_sessions() {
         cur_id = st.session_id;
     }
 
-    if (!ImGui::TreeNodeEx("Последние сессии (до 3)",
+    if (!ImGui::TreeNodeEx("Прошлые диалоги (вернуться к обсуждению)",
                            ImGuiTreeNodeFlags_DefaultOpen)) {
         return;
+    }
+
+    /* Подписи грузим только когда узел раскрыт: иначе на старте
+     * читались бы файлы сессий на каждом первом кадре. */
+    const std::vector<std::string> ids = engine().recent_session_ids(5);
+    std::string sig;
+    for (const std::string& id : ids) sig += id + ";";
+    if (sig != s_sig) {
+        s_sig = sig;
+        s_recent = engine().recent_sessions(5);
     }
     bool any = false;
     for (const SessionInfo& info : s_recent) {
@@ -1238,7 +1240,13 @@ static void render_recent_sessions() {
                 : "Сохранить текущую и открыть эту сессию.");
         ImGui::PopID();
     }
+    ImGui::TextDisabled("Текущий диалог при загрузке прошлого сохранится.");
     if (!any) ImGui::TextDisabled("прошлых сессий нет");
+    if (ImGui::SmallButton("Новая сессия")) {
+        engine().start_new_session();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Сохранить текущий диалог и начать новый.");
     ImGui::TreePop();
 }
 
@@ -2208,6 +2216,15 @@ void init_windows() {
 
 /* --- Рендер --- */
 void render_all_windows() {
+    /* При наличии прошлых диалогов один раз открываем окно «Сессия», чтобы
+     * список сессий (и способ вернуться к ним) был виден без поиска в меню. */
+    static bool s_session_auto_opened = false;
+    if (!s_session_auto_opened && g_api && g_host && g_win_session &&
+        !engine().recent_session_ids(2).empty()) {
+        g_api->window_set_visible(g_host, g_win_session, 1);
+        s_session_auto_opened = true;
+    }
+
     /* И11.11: клавиши читаются ОДИН раз за кадр и здесь, а не внутри
      * `render_session()`. Тот выход начинается с `if (!window_is_visible)
      * return;` — то есть в скрытом окне Сессии опрос не дошёл бы и сочетания
@@ -2231,8 +2248,8 @@ void render_all_windows() {
      * чата на него не влияет; раньше их звали и отсюда, и из чата, и на
      * двух ждущих вопросах попапы стреляли друг в друга (мерцание). */
     render_permission_dialogs();
-    /* И16: модал развилки — тем же способом и по той же причине, что
-     * разрешения: окно верхнего уровня, независимо от видимости окон. */
+    /* Вопрос агента — тоже модал верхнего уровня, независимый от видимости
+     * окон, по той же причине, что и разрешения. */
     render_question_dialog();
 }
 
@@ -2342,6 +2359,66 @@ void render_extras() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Сбросить план и историю диалога.\nСледующий запрос начнётся с чистого листа.");
+
+    /* Прошлые диалоги — прямо в чате, чтобы было видно, как вернуться. */
+    ImGui::Separator();
+    ImGui::TextUnformatted("Прошлые диалоги (вернуться к обсуждению):");
+    {
+        static std::vector<SessionInfo> s_recent_extras;
+        static std::string s_sig_extras;
+        std::string cur_id;
+        {
+            auto& st = engine_state();
+            std::lock_guard<std::mutex> lk(st.mtx);
+            cur_id = st.session_id;
+        }
+        const std::vector<std::string> ids = engine().recent_session_ids(5);
+        std::string sig;
+        for (const std::string& id : ids) sig += id + ";";
+        if (sig != s_sig_extras) {
+            s_sig_extras = sig;
+            s_recent_extras = engine().recent_sessions(5);
+        }
+        bool any = false;
+        for (const SessionInfo& info : s_recent_extras) {
+            if (info.id == cur_id) continue;
+            any = true;
+            ImGui::PushID(info.id.c_str());
+            std::string label = info.label.empty() ? "(пустая сессия)" : info.label;
+            ImGui::Text("%s", label.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", info.id.c_str());
+            ImGui::SameLine();
+            auto& st = engine_state();
+            AgentState phase;
+            {
+                std::lock_guard<std::mutex> lk(st.mtx);
+                phase = st.state;
+            }
+            const bool busy = cancel::phase_of(phase) == cancel::Phase::Working ||
+                              cancel::phase_of(phase) == cancel::Phase::Waiting;
+            if (busy) ImGui::BeginDisabled();
+            if (ImGui::SmallButton("Загрузить")) {
+                std::string err;
+                if (!engine().load_session_from(info.id, &err) && !err.empty()) {
+                    engine().push_event(AgentEvent::Error, err);
+                }
+            }
+            if (busy) ImGui::EndDisabled();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(busy
+                    ? "Дождитесь, пока агент закончит (или нажмите «Стоп»)."
+                    : "Сохранить текущий и открыть этот диалог.");
+            ImGui::PopID();
+        }
+        if (!any) ImGui::TextDisabled("прошлых сессий нет");
+        ImGui::TextDisabled("Текущий диалог при загрузке прошлого сохранится.");
+        if (ImGui::SmallButton("Новая сессия")) {
+            engine().start_new_session();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Сохранить текущий диалог и начать новый.");
+    }
 
     /* Размер сессии (И7.2).
      *

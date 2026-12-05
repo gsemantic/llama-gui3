@@ -473,7 +473,13 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     api->agent_mode_register(host, &agent_mode);
     std::cerr << "[wp_coder] agent_mode registered: " << agent_mode.name << std::endl;
 
-    /* Resume сессии (5.2): подхватываем сохранённый диалог до старта worker. */
+    /* Resume сессии (5.2): подхватываем сохранённый диалог до старта worker.
+     * Делается здесь, на главном потоке, ДО запуска render-цикла: один раз
+     * читаем самый свежий файл (Engine::load_session → current_file). Раньше
+     * (И16) вместо этого на каждом кадре открывался модал выбора сессии, и
+     * он же на каждом кадре сканировал каталог сессий (recent_session_ids —
+     * directory_iterator + stat по каждому файлу) прямо в render-потоке; на
+     * большом каталоге это и вешало окно на старте. */
     coder::engine().load_session();
 
     /* 8. Запускаем worker-поток движка. */

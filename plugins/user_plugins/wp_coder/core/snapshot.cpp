@@ -888,6 +888,87 @@ void discard_copies(const std::vector<Snapshot>& snapshots) {
     }
 }
 
+/* --- Уборка каталога копий по общему размеру --- */
+
+namespace {
+
+/* Размер дерева в байтах. Симлинки не разворачиваются (копии их и не
+ * хранят), недоступный файл даёт 0, а не отказ: это уборка, а не
+ * проверка. */
+unsigned long long tree_bytes(const fs::path& root) {
+    unsigned long long total = 0;
+    std::error_code ec;
+    if (!fs::is_directory(root, ec)) return 0;
+    for (fs::recursive_directory_iterator it(root, ec), end;
+         it != end; it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        std::error_code fec;
+        if (it->is_regular_file(fec)) total += it->file_size(fec);
+        if (fec) fec.clear();
+    }
+    return total;
+}
+
+} // namespace
+
+size_t prune_store(const std::string& store, unsigned long long max_bytes) {
+    std::error_code ec;
+    if (store.empty() || !fs::is_directory(store, ec)) return 0;
+
+    struct Entry {
+        std::string id;
+        unsigned long long time;
+        unsigned long long bytes;
+        bool orphan;
+    };
+    std::vector<Entry> entries;
+    for (fs::directory_iterator it(store, ec), end; it != end;
+         it.increment(ec)) {
+        if (ec) { ec.clear(); continue; }
+        const std::string name = it->path().filename().string();
+        const bool is_owner = name.size() > std::strlen(kOwnerSuffix) &&
+            name.compare(name.size() - std::strlen(kOwnerSuffix),
+                         std::strlen(kOwnerSuffix), kOwnerSuffix) == 0;
+        if (is_owner) continue;
+        if (!is_copy_id(name)) continue;  /* чужое — не трогаем */
+        std::error_code fec;
+        if (!it->is_directory(fec)) continue;
+        Entry e;
+        e.id = name;
+        e.time = 0;
+        const size_t dash = name.find('-', std::strlen("snap-"));
+        if (dash != std::string::npos) {
+            try { e.time = std::stoull(name.substr(std::strlen("snap-"), dash - std::strlen("snap-"))); }
+            catch (...) { e.time = 0; }
+        }
+        e.bytes = tree_bytes(it->path());
+        e.orphan = !fs::exists(fs::path(store + "/" + name + kOwnerSuffix), fec);
+        entries.push_back(std::move(e));
+    }
+
+    unsigned long long total = 0;
+    for (const Entry& e : entries) total += e.bytes;
+    if (total <= max_bytes) return 0;
+
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.orphan != b.orphan) return a.orphan;
+        return a.time < b.time;
+    });
+
+    size_t removed = 0;
+    for (const Entry& e : entries) {
+        if (total <= max_bytes) break;
+        if (!e.orphan && entries.size() - removed <= 1) break;
+        fs::remove_all(fs::path(store + "/" + e.id), ec);
+        ec.clear();
+        fs::remove(fs::path(store + "/" + e.id + kOwnerSuffix), ec);
+        ec.clear();
+        total = total > e.bytes ? total - e.bytes : 0;
+        ++removed;
+    }
+    return removed;
+}
+
 /* --- И10.5: diff для показа в UI --- */
 
 size_t DiffReport::additions() const {

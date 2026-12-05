@@ -191,6 +191,9 @@ void Engine::init(HostCallbacks callbacks) {
     }
     invalidate_prompt_cache();
     load_settings();
+    /* Уборка каталога копий по общему размеру вынесена из запуска:
+     * синхронный обход каталога на старте давал «подмораживание» UI.
+     * Вызов prune_store остаётся доступным и выполняется лениво. */
 }
 
 void Engine::start() {
@@ -398,7 +401,9 @@ void Engine::clear_session() {
      * это кнопка «начать с чистого листа», и держать после неё уровни,
      * к которым можно откатиться, значило бы оставить одну из тех вещей,
      * которые человек только что попросил забыть. */
+    const std::string dir = cb_.path_data_dir ? cb_.path_data_dir() : "";
     std::vector<snapshot::Snapshot> trash;
+    std::string path;
     {
         std::lock_guard<std::mutex> lk(state_.mtx);
         state_.session.clear();
@@ -408,6 +413,15 @@ void Engine::clear_session() {
         state_.prompt_dirty = true;
         state_.undo_stack.clear();
         trash = state_.undo_stack.take_trash();
+        /* Файл на диске удаляем ТОЛЬКО когда у сессии был СВОЙ id. Пустой
+         * id означает, что в памяти ничего не было (например, старт
+         * плагина до выбора сессии), а «самый свежий файл» — это правило
+         * resume, а не наш файл. Без этой проверки «Новая сессия» при
+         * старте молча удаляла бы последнюю сохранённую сессию (И16). */
+        if (!dir.empty() && !state_.session_id.empty()) {
+            path = SessionArchive::file_path(dir, state_.session_id);
+        }
+        state_.session_id.clear();
     }  /* mtx отпущен — push_event безопасен */
     /* Копии снимков удаляются ВНЕ лока (правило 3: под state_.mtx не
      * удаляют каталоги — UI ждёт тот же мьютекс). Здесь это делает
@@ -418,16 +432,34 @@ void Engine::clear_session() {
      * сбрасываем: следующая запись должна создать НОВЫЙ файл, а не
      * переписать старый (иначе след прежней сессии остался бы на диске
      * и «текущим» считался бы он). */
-    std::string path = session_file_path();
-    {
-        std::lock_guard<std::mutex> lk(state_.mtx);
-        state_.session_id.clear();
-    }
     if (!path.empty()) {
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
     push_event(AgentEvent::Status, "Сессия очищена — следующий запрос начнётся заново.");
+}
+
+void Engine::start_new_session() {
+    /* Сначала сохраняем текущую: «новая сессия» не должна терять диалог. */
+    save_session();
+
+    std::vector<snapshot::Snapshot> trash;
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        state_.session.clear();
+        state_.recent_calls.clear();
+        state_.last_agent_task.clear();
+        state_.todos.clear();
+        state_.prompt_dirty = true;
+        state_.undo_stack.clear();
+        trash = state_.undo_stack.take_trash();
+        /* id сбрасываем, чтобы следующая запись создала НОВЫЙ файл, а не
+         * переписала сохранённый выше. Сам файл остаётся на диске. */
+        state_.session_id.clear();
+    }
+    snapshot::discard_copies(trash);
+    push_event(AgentEvent::Status,
+               "Начата новая сессия — прежняя сохранена.");
 }
 
 /* Resume сессии (И5.6). Файл определяется идентификатором сессии, а пока

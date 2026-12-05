@@ -777,6 +777,13 @@ StepSnapshot take_step_snapshot(EngineState& state, HostCallbacks& cb,
     if (out.after.ok() && !became_level) out.discard.push_back(out.after);
     snapshot::discard_copies(trash);
 
+    /* Общий предел места на диске: копии переживают перезапуск, а стек —
+     * нет. Уборка по размеру — вне лока, на каждом удачном снимке (иначе
+     * каталог копий рос бы без ограничения: prune_store определён, но
+     * раньше его никто не звал, и лимит 1 ГБ существовал только на бумаге). */
+    if (out.after.ok() && !store.empty()) {
+        snapshot::prune_store(store, limits::kSnapshotStoreMaxBytes);
+    }
     /* Пустой каталог проекта — не отказ снимка, а отсутствие проекта:
      * об этом панель говорит отдельно, и второе сообщение на каждом
      * шаге было бы только шумом. */
@@ -850,10 +857,18 @@ bool try_infer_readonly_call(const std::string& text, std::string& out_note) {
     const auto has = [&j](const char* k) { return j.has(k); };
     std::string tool;
     json::JsonValue args = json::JsonValue::object();
-    if (has("pattern") && (has("root") || has("path")) && !has("content")) {
+    if (has("pattern") && !has("content")) {
         tool = "grep_search";
         args.set("pattern", j.get("pattern"));
-        args.set("root", has("root") ? j.get("root") : j.get("path"));
+        if (has("root") || has("path"))
+            args.set("root", has("root") ? j.get("root") : j.get("path"));
+    } else if (has("todos")) {
+        tool = "todowrite";
+        args.set("todos", j.get("todos"));
+    } else if (has("cli") || has("command")) {
+        tool = "bash";
+        args.set("cli", has("cli") ? j.get("cli") : j.get("command"));
+        if (has("timeout")) args.set("timeout", j.get("timeout"));
     } else if (has("path") && !has("content") && !has("query")) {
         tool = "read_file";
         args.set("path", j.get("path"));
