@@ -338,6 +338,28 @@ static void render_project() {
             ImGui::SetTooltip("Бюджет символов истории сессии — при превышении старые RESULT помечаются");
     }
 
+    /* Профиль видимости инструментов (И15.2). */
+    {
+        char buf[32];
+        std::string profile;
+        {
+            std::lock_guard<std::mutex> lk(st.mtx);
+            profile = st.tool_profile;
+        }
+        const char* items[] = {"basic", "extended"};
+        int idx = (profile == "basic") ? 0 : 1;
+        if (ImGui::Combo("Профиль инструментов", &idx, items, 2)) {
+            {
+                std::lock_guard<std::mutex> lk(st.mtx);
+                st.tool_profile = items[idx];
+            }
+            engine().save_settings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("basic — ~15 базовых инструментов; extended — все.\\n"
+                              "Для облачных моделей по умолчанию basic.");
+    }
+
     ImGui::Spacing();
     if (ImGui::Button("Сохранить все настройки")) {
         apply_settings_from_buffers();
