@@ -724,6 +724,10 @@ TEST(a_wp_theme_subagent_gets_its_prompt_and_its_tool_catalogue) {
     engine().init(cb);
     fx.prepare();
     reset_registry();
+    {
+        std::lock_guard<std::mutex> lk(engine().state().mtx);
+        engine().state().tool_profile = "extended";
+    }
 
     const std::string parent_sys = engine().build_system_prompt();
     /* Вызывающий должен знать, кого зовут: иначе WP-специалисты были бы

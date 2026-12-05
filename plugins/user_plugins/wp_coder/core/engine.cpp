@@ -1616,8 +1616,10 @@ void Engine::load_model_settings() {
             host_model_id = j.get_string("model_id");
             host_model_family = j.get_string("family");
             /* И14.7: «cloud»/«local» — хост отдаёт его в model_current.kind
-             * (plugin_manager.cpp:1704). Пусто → считаем локальной моделью. */
+             * (plugin_manager.cpp:1704). Пусто → считаем ОБЛАЧНОЙ моделью:
+             * облачный путь теперь основной, а локальный — явный выбор. */
             host_model_kind = j.get_string("kind");
+            if (host_model_kind.empty()) host_model_kind = "cloud";
             /* И14.7: умеет ли модель reasoning (для возврата reasoning_content). */
             host_model_reasoning = j.get_bool("reasoning");
             /* context/max_output читаем ВСЕГДА, а не только при found: хост
@@ -1641,6 +1643,7 @@ void Engine::load_model_settings() {
             }
         }
     }
+    if (host_model_kind.empty()) host_model_kind = "cloud";
     if (!host_model_id.empty()) {
         std::cout << "[wp_coder] модель хоста: " << host_model_id
                   << (host_model_family.empty()

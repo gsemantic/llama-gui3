@@ -1980,7 +1980,8 @@ TEST(host_model_kind_is_read_from_model_current) {
         ASSERT_FALSE(eng.is_cloud_model());
     }
 
-    /* Старый хост без kind: поле пусто → НЕ облако (консервативно). */
+    /* Старый хост без kind: поле пусто → считаем ОБЛАЧНОЙ (облачный путь
+     * основной; локальный — явный выбор). */
     {
         std::map<std::string, std::string> settings;
         HostCallbacks cb;
@@ -1995,9 +1996,9 @@ TEST(host_model_kind_is_read_from_model_current) {
         eng.init(cb);
         {
             std::lock_guard<std::mutex> lk(eng.state().mtx);
-            ASSERT_TRUE(eng.state().host_model_kind.empty());
+            ASSERT_EQ(eng.state().host_model_kind, std::string("cloud"));
         }
-        ASSERT_FALSE(eng.is_cloud_model());
+        ASSERT_TRUE(eng.is_cloud_model());
     }
 }
 

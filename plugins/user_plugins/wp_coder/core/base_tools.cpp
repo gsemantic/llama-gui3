@@ -1600,6 +1600,28 @@ void register_base_tools() {
         reg.register_def(std::move(def));
     }
 
+    /* 4.6 finish: явный сигнал завершения задачи (И15.3).
+     *
+     * Модель вызывает его, когда задача действительно выполнена и готов
+     * финальный отчёт. Сам по себе инструмент ничего не делает: его
+     * вызов — это сигнал циклу, что ход финальный. Без вызова finish
+     * (и при нативном протоколе) эвристики остаются fallback'ом. */
+    {
+        ToolDef def;
+        def.name = "finish";
+        def.description =
+            "Явно завершить задачу. Вызывай, когда работа выполнена и "
+            "готов итоговый отчёт. Без аргументов. После вызова не делай "
+            "других вызовов.";
+        def.flags = TF_READ_ONLY;
+        def.permission_key = "read";
+        def.parameters = SchemaBuilder().build();
+        def.handler = [](const json::JsonValue&, ToolContext&) -> ToolOutput {
+            return out("finish", "[finish] задача завершена");
+        };
+        reg.register_def(std::move(def));
+    }
+
     /* 4.7 ask_user: развилка решений (И16).
      *
      * Модель зовёт его, когда задача дошла до выбора, который лучше
@@ -2416,7 +2438,15 @@ void register_base_tools() {
             }
             if (extract == "text") result = html_to_text(result);
             else if (extract == "links") result = html_extract_links(result, url);
-            return out("web_fetch", shell::cap(result, kMaxToolOutput));
+            const bool capped = result.size() > kMaxToolOutput;
+            std::string capped_out = shell::cap(result, kMaxToolOutput);
+            if (capped) {
+                capped_out += "\n[web_fetch] Вывод усечён до " +
+                              std::to_string(kMaxToolOutput) +
+                              " байт. Для живой/JS-страницы повторный web_fetch "
+                              "не поможет — используй headless_render(url).";
+            }
+            return out("web_fetch", capped_out);
         };
         reg.register_def(std::move(def));
     }
