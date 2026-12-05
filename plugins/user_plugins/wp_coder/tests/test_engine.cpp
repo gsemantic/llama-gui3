@@ -1470,6 +1470,50 @@ TEST(web_fetch_empty_url_rejected) {
     fs::remove_all(tmp);
 }
 
+/* Обобщённый fallback: напечатанные JSON-аргументы без ключа "tool"
+ * распознаются как вызов зарегистрированного инструмента по СХЕМЕ
+ * (обратное сопоставление через ToolsRegistry). Закрывает системную
+ * картину ses_000000000502 (beam/kilo) и ses_000000000435/542
+ * (qwen-flash): модель напечатала `{"url":...,"extract":...}` для
+ * web_fetch, `{"url":...}` для headless_render, `{"url":...,"path":...}`
+ * для download_url — whitelist knew только `url`→web_fetch, и всё
+ * остальное уходило в текст.
+ *
+ * Инструменты регистрируются init_tools_for_phase3 (base + git).
+ * headless_render/screenshot — wordpress-модуль, не в base, поэтому
+ * проверяем по web_fetch и download_url (оба в base). */
+TEST(engine_extract_action_fallback_schema_infer) {
+    fs::path tmp = make_tmp_project();
+    init_tools_for_phase3(tmp);
+
+    /* download_url: properties = {url(required), path(optional)}.
+     * Напечатанный объект с "url" + "path" распознаётся как
+     * download_url (write-инструмент, не read-only — иначе навсегда
+     * остался бы текстом, как в ses_000000000502). */
+    {
+        std::string rest;
+        const std::string block =
+            Engine::extract_action(
+                "{\"url\":\"https://x.ru/img.png\",\"path\":\"ref/img.png\"}", rest);
+        ASSERT_TRUE(!block.empty());
+        Engine::Action act;
+        ASSERT_TRUE(Engine::parse_action(block, act));
+        ASSERT_EQ(act.tool, std::string("download_url"));
+    }
+    /* web_fetch (read-only) по-прежнему НЕ захватывается здесь: он
+     * остаётся текстом и авто-выполняется через try_infer_readonly_call.
+     * `extract` есть только у web_fetch, поэтому download_url на
+     * {"url","extract"} не совпадает (все ключи должны входить в схему). */
+    {
+        std::string rest;
+        const std::string block =
+            Engine::extract_action(
+                "{\"url\":\"https://x.ru\",\"extract\":\"links\"}", rest);
+        ASSERT_TRUE(block.empty());
+    }
+    fs::remove_all(tmp);
+}
+
 TEST(edit_file_replaces_line_range) {
     fs::path tmp = make_tmp_project();
     {
