@@ -457,3 +457,35 @@ if(WP_CODER_BUILD_TESTS)
         WP_CODER_BUILD_PLUGIN_DIR="${CMAKE_BINARY_DIR}/plugins"
     )
 endif()
+
+# --- Live network harness (ручной; НЕ в ctest) ---
+# Сквозная проверка нативного вызова инструмента через реальный эндпоинт
+# (по умолчанию kilocode из профиля). Требует сети и API-ключа в
+# profiles/.env (CUSTOM_CLOUD_API_KEY_KILO_GATEWAY) или переменной KILO_KEY.
+# Запуск: cd <root> && ./build/tests/wp_coder_live_harness [endpoint] [model]
+option(WP_CODER_BUILD_LIVE_HARNESS "Build wp_coder live kilocode harness" ON)
+if(WP_CODER_BUILD_LIVE_HARNESS)
+    add_executable(wp_coder_live_harness tests/live_kilocode_harness.cpp)
+    target_include_directories(wp_coder_live_harness PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${PROJECT_ROOT}/include
+        ${PROJECT_ROOT}/external/imgui
+    )
+    target_link_libraries(wp_coder_live_harness PRIVATE wp_coder_core Threads::Threads)
+    find_package(CURL QUIET)
+    if(CURL_FOUND)
+        target_link_libraries(wp_coder_live_harness PRIVATE CURL::libcurl)
+    else()
+        find_library(CURL_LIBRARY NAMES curl)
+        find_path(CURL_INCLUDE_DIR NAMES curl/curl.h
+            PATH_SUFFIXES x86_64-linux-gnu /usr/include)
+        if(CURL_INCLUDE_DIR)
+            target_include_directories(wp_coder_live_harness PRIVATE ${CURL_INCLUDE_DIR})
+        endif()
+        target_link_libraries(wp_coder_live_harness PRIVATE ${CURL_LIBRARY})
+    endif()
+    set_target_properties(wp_coder_live_harness PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+endif()
