@@ -13,6 +13,9 @@ struct AgentConfig {
     std::string root;       // корень проекта
     std::string skills_dir; // каталог markdown-навыков
     int max_steps = 12;     // предохранитель от бесконечного цикла
+    // Разбирать ТЕКСТОВЫЕ вызовы инструментов (fallback для моделей без
+    // нативных tool_calls). По умолчанию ВЫКЛ — нативный путь основной.
+    bool textual_tool_calls = false;
     // Диагностический лог (через api->log хоста). Пусто — не логировать.
     std::function<void(const std::string&)> log;
 };

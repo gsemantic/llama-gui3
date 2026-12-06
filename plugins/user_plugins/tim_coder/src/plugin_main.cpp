@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -57,6 +58,16 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     cfg.root = get_setting("tim_coder.project_root", ".");
     cfg.skills_dir = resolve_skills_dir();
     cfg.max_steps = 12;
+    // Текстовый fallback вызовов — по умолчанию ВЫКЛ. Быстро включить:
+    // настройка tim_coder.textual_tool_calls=1 или env
+    // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
+    {
+        std::string tv = get_setting("tim_coder.textual_tool_calls", "");
+        if (tv.empty()) {
+            if (const char* e = std::getenv("TIM_CODER_TEXTUAL_TOOL_CALLS")) tv = e;
+        }
+        cfg.textual_tool_calls = (tv == "1" || tv == "true" || tv == "on");
+    }
     cfg.log = [](const std::string& m) {
         if (g_api && g_api->log)
             g_api->log(g_host, LLAMA_LOG_INFO, ("tim_coder: " + m).c_str());

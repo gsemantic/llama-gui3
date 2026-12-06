@@ -68,7 +68,10 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         }
         // Если нативных вызовов нет, но модель написала вызов ТЕКСТОМ
         // (некоторые провайдеры/модели так делают) — разбираем и выполняем.
-        if (turn.tool_calls.empty()) {
+        // По умолчанию ВЫКЛЮЧЕНО: нативный путь основной. Включается
+        // настройкой tim_coder.textual_tool_calls=1 или env
+        // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
+        if (cfg_.textual_tool_calls && turn.tool_calls.empty()) {
             const std::string raw = !turn.content.empty() ? turn.content : streamed;
             if (raw.find("<tool_call") != std::string::npos ||
                 raw.find("<function=") != std::string::npos) {

@@ -67,7 +67,9 @@ cmake --build build --target tim_coder -j"$(nproc)"
 
 - `tim_coder.project_root` — корень проекта (по умолчанию `.`);
 - `tim_coder.skills_dir` — каталог навыков (по умолчанию
-  `plugins/tim_coder/skills`).
+  `plugins/tim_coder/skills`);
+- `tim_coder.textual_tool_calls` — `1` включает текстовый fallback вызовов
+  (по умолчанию выключен; аналог — env `TIM_CODER_TEXTUAL_TOOL_CALLS=1`).
 
 ## Live-харнесс
 
@@ -106,8 +108,16 @@ cmake --build build --target test_tim_coder_host -j"$(nproc)"
 
 ## Совместимость с моделями
 
-Агент предпочитает **нативные** `tool_calls`. Но некоторые модели/провайдеры
-пишут вызов прямо в текст ответа. Такие ответы тоже распознаются и выполняются:
+Агент использует **нативный** вызов инструментов (`tool_calls`) — это основной
+и единственный путь по умолчанию.
+
+Текстовый разбор (на случай моделей/провайдеров, которые пишут вызов прямо в
+текст ответа) **выключен**. Быстро включить, не пересобирая плагин:
+
+- настройкой `tim_coder.textual_tool_calls=1`, либо
+- переменной окружения `TIM_CODER_TEXTUAL_TOOL_CALLS=1`.
+
+Поддерживаемые форматы при включении:
 
 ```
 <tool_call><function=grep><parameter=path>.</parameter></function></tool_call>
