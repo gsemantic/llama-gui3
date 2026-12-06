@@ -88,6 +88,22 @@ cmake --build build --target tim_coder_live_harness -j"$(nproc)"
 на вызовах; агент это ловит: при повторе одной и той же пачки вызовов или на
 последнем шаге инструменты отключаются и запрашивается итоговый ответ.
 
+### Тест на реальном хосте
+
+`tests/core/test_tim_coder_host.cpp` (цель `test_tim_coder_host`) поднимает
+настоящие `PluginManager` + `Settings` + `OpenRouterClient`, грузит
+`libtim_coder.so` и вызывает агента через реальный `llm_chat_stream`. Это
+проверяет, что `tools` доходят до провайдера и приходят **нативные**
+`tool_calls` (а не фейковый хост харнесса):
+
+```sh
+cmake --build build --target test_tim_coder_host -j"$(nproc)"
+./build/tests/test_tim_coder_host            # дефолтная задача (list+read a.txt)
+./build/tests/test_tim_coder_host "твой запрос"
+```
+
+Требует ключ `CUSTOM_CLOUD_API_KEY_AGNES` в `profiles/.env` (или SKIP).
+
 ## Совместимость с моделями
 
 Агент предпочитает **нативные** `tool_calls`. Но некоторые модели/провайдеры

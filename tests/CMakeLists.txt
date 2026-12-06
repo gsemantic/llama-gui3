@@ -282,6 +282,31 @@ if(BUILD_PLUGINS)
     endif()
     add_test(NAME PluginLoader COMMAND test_plugin_loader)
 
+    # tim_coder через РЕАЛЬНЫЙ хост: PluginManager + Settings + OpenRouterClient.
+    # Проверяет, что tools доходят до провайдера и приходят нативные tool_calls.
+    add_executable(test_tim_coder_host core/test_tim_coder_host.cpp)
+    target_link_libraries(test_tim_coder_host PRIVATE
+        plugin_core ui core managers
+        "-Wl,--whole-archive" imgui_lib "-Wl,--no-whole-archive")
+    target_link_options(test_tim_coder_host PRIVATE "-rdynamic")
+    target_include_directories(test_tim_coder_host PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(test_tim_coder_host PRIVATE
+        TIM_CODER_SO_PATH="${CMAKE_BINARY_DIR}/plugins/libtim_coder.so"
+        TIM_CODER_SKILLS_DIR="${CMAKE_SOURCE_DIR}/plugins/user_plugins/tim_coder/skills"
+        TIM_CODER_PROFILES_DIR="${CMAKE_SOURCE_DIR}/profiles")
+    if(SDL2_FOUND)
+        target_link_libraries(test_tim_coder_host PRIVATE ${SDL2_LIBRARIES})
+    endif()
+    target_link_libraries(test_tim_coder_host PRIVATE GLEW::GLEW OpenGL::GL)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(test_tim_coder_host PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    if(TARGET tim_coder)
+        add_dependencies(test_tim_coder_host tim_coder)
+    endif()
+    add_test(NAME TimCoderHost COMMAND test_tim_coder_host)
+    set_tests_properties(TimCoderHost PROPERTIES SKIP_RETURN_CODE 3)
+
     # Разбор messages_json — граница ABI между хостом и плагином (мульти-
     # модальность). Проверяется на plugin_core: parse_messages_json живёт в
     # plugin_manager.cpp, и без этой библиотеки тест линковал бы заглушку.
