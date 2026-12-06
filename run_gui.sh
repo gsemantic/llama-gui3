@@ -284,6 +284,9 @@ main() {
         check_build
     fi
 
+    # Ловушка ASAN: run_asan.sh подменяет plugins/libwp_coder.so на ASAN-версию.
+    # Если обычный запуск идёт без LD_PRELOAD, ASAN-runtime не первый в списке
+    # библиотек → abort ещё при загрузке плагина. Восстанавливаем обычную .so.
     ensure_normal_plugin
 
     # Подготовка команды запуска

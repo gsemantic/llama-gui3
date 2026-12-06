@@ -523,12 +523,5 @@ private:
  * state_.mtx, и вызывающий обязан видеть, где именно лок кончается. */
 void discard_copies(const std::vector<Snapshot>& snapshots);
 
-/* Уборка каталога копий по ОБЩЕМУ размеру: самые свежие копии остаются,
- * пока сумма их размеров не уложится в max_bytes; остальные удаляются
- * вместе с .owner. Сироты без .owner уходят первыми. Чужие файлы в
- * каталоге не трогаются. Возвращает число удалённых каталогов копий.
- * Вызывать ВНЕ state_.mtx (правило 3 SESSION_START). */
-size_t prune_store(const std::string& store, unsigned long long max_bytes);
-
 } // namespace snapshot
 } // namespace coder

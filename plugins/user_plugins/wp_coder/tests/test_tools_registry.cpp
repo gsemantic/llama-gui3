@@ -95,10 +95,6 @@ TEST(engine_visible_tools_hide_other_modules) {
     auto& eng = Engine::instance();
     eng.init(cb);
     test_support::approve_all_permissions();
-    {
-        std::lock_guard<std::mutex> lk(eng.state().mtx);
-        eng.state().tool_profile = "extended";
-    }
 
     auto& reg = ToolsRegistry::instance();
     reg.clear();
@@ -238,7 +234,7 @@ TEST(basic_tool_set_is_a_subset_of_the_real_registry) {
     /* Базовый набор — 20 инструментов, покрывающих обычную работу
      * (И16 добавил ask_user; сеть — download_url, headless_render,
      * screenshot, list_skills). */
-    ASSERT_EQ(basic.size(), (size_t)21);
+    ASSERT_EQ(basic.size(), (size_t)20);
     for (const std::string& name : basic) {
         const ToolDef* d = ToolsRegistry::instance().find(name);
         if (d == nullptr) {

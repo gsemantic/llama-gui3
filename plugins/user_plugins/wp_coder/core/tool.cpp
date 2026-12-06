@@ -526,7 +526,7 @@ std::vector<std::string> basic_tool_set() {
     return {
         "read_file", "write_file", "edit_file", "search_replace",
         "apply_patch", "bash", "grep_search", "glob", "list",
-        "repo_map", "todowrite", "todoread", "task", "finish",
+        "repo_map", "todowrite", "todoread", "task",
         /* Навыки: DETAIL без LIST бесполезен — модель не знает имён, которые
          * можно запросить. Раньше в облачном basic list_skills не было, и
          * навыки (wp_theme, github, site_replication) были недостижимы. */

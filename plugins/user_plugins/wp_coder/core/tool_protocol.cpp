@@ -1,14 +1,11 @@
 #include "tool_protocol.h"
 #include "json_utils.h"
 #include "module_api.h"
-#include "tools_registry.h"
-#include "tool.h"
 
 #include <sstream>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
 
 namespace coder {
 
@@ -312,16 +309,8 @@ std::string infer_tool_from_args(const json::JsonValue& a) {
     if (!a.get_string("patchText").empty()) return "apply_patch";
     if (!cli.empty()) return "bash";
 
-     if (!path.empty()) {
-        /* url + path — форма download_url (или screenshot). Не read_file:
-         * read_file не имеет url в схеме, а download_url — имеет. Без
-         * этой проверки `{"url":...,"path":...}` угадывалось как
-         * read_file и не выполнялось (ses_000000000502: download_url не
-         * вызывался ни разу, агент зацикливался на read_file ref/…). */
-        if (!a.get_string("url").empty()) {
-            /* Ускачь в схему-фоллбэк ниже: она различит download_url от
-             * screenshot по наличию/отсутствию "width"/"height". */
-        } else if (!content.empty()) {
+    if (!path.empty()) {
+        if (!content.empty()) {
             /* k — обязателен у edit_file (замена диапазона строк), а query
              * у него номер строки. search_replace — наоборот: query это
              * искомый текст, k отсутствует. Без этого различия
@@ -330,17 +319,16 @@ std::string infer_tool_from_args(const json::JsonValue& a) {
             if (has_k) return "edit_file";
             if (!query.empty()) return "search_replace";
             return "write_file";
-        } else {
-            /* depth или хвостовой «/» — это каталог, а не файл. */
-            if (!a.get("depth").is_null() ||
-                (!path.empty() && path.back() == '/')) {
-                return "list";
-            }
-            /* path+query без content — pytest_run, но без подтверждения не
-             * угадываем: ошибка стоила бы теста. */
-            if (!query.empty()) return "";
-            return "read_file";
         }
+        /* depth или хвостовой «/» — это каталог, а не файл. */
+        if (!a.get("depth").is_null() ||
+            (!path.empty() && path.back() == '/')) {
+            return "list";
+        }
+        /* path+query без content — pytest_run, но без подтверждения не
+         * угадываем: ошибка стоила бы теста. */
+        if (!query.empty()) return "";
+        return "read_file";
     }
 
     /* Инструмент task: description + prompt (subagent_type/background —
@@ -363,145 +351,7 @@ std::string infer_tool_from_args(const json::JsonValue& a) {
          query.find('[') != std::string::npos)) {
         return "pip_install";
     }
-
-    /* Обобщённый fallback: сопоставление напечатанного JSON-объекта со
-     * СХЕМОЙ зарегистрированных инструментов (через ToolsRegistry).
-     *
-     * Зачем. Классическая форма выше угадывает ПО ИМЕНИ-КЛЮЧУ из
-     * whitelist'а (path→read_file, cli→bash, url→web_fetch и т.д.), и
-     * каждый новый инструмент, у которого форма аргументов не вошла в
-     * whitelist, «печатаётся текстом» и не распознаётся. Это и есть
-     * системная картина, о которой говорят ses_000000000502 (beam),
-     * ses_000000000435/542 (qwen-flash) и ses_000000000166 (bare
-     * TOOL:/QUERY:): модель напечатала `{"url":...,"extract":...}` /
-     * `{"url":...,"path":...}` / `{"url":...,"width":...}` — а
-     * whitelist знает только `url`→web_fetch, и всё остальное ушло в
-     * текст.
-     *
-     * Обобщение через схему: для каждого инструмента в реестре считаем
-     * «степень совпадения» напечатанного объекта со схемой — сколько
-     * ВСТРЕЧАЮЩИХСЯ В СХЕМЕ свойств (properties) присутствуют в объекте
-     * (и обязательные считаются вдвое сильнее, чтобы обязательные ключи
-     * всегда выигрывали у необязательных). Инструмент с единственным
-     * максимумом и с непустой степенью — кандидат; если максимум равен 0
-     * или есть несколько кандидатов с равным максимумом (значит,
-     * распознать однозначно нельзя) — возвращаем "" и не угадываем:
-     * ложный вызов (например, напечатанный web_fetch вместо
-     * headless_render) хуже, чем оставленное «не распознано».
-     *
-     * Это НЕ whitelist и НЕ повторное перечисление инструментов: новый
-     * инструмент с уникальной комбинацией ключей схемой начинает
-     * распознаваться автоматически — без правки этого файла. */
-    {
-        /* Одиночный «общий» ключ (query/path/url/...) — форма, которую
-         * разделяют многие инструменты: распознавать её по одному ключу
-         * нельзя (ложное срабатывание). Оставляем нераспознанной, если
-         * ключ встречается в схемах 3+ инструментов (любых, включая
-         * read-only): тогда это действительно неоднозначная форма. */
-        if (a.size() == 1) {
-            std::string only_key;
-            for (const auto& kv : a.entries()) only_key = kv.first;
-            if (!only_key.empty()) {
-                int tools_with_key = 0;
-                for (const ToolDef& d : ToolsRegistry::instance().defs()) {
-                    const json::JsonValue& pr = d.parameters.get("properties");
-                    if (pr.is_object() && pr.has(only_key)) ++tools_with_key;
-                }
-                if (tools_with_key >= 3) return "";
-            }
-        }
-        const std::vector<ToolDef> all = ToolsRegistry::instance().defs();
-        int best_score = 0;
-        struct Cand { std::string name; size_t props; };
-        std::vector<Cand> cands;
-        for (const ToolDef& def : all) {
-            const json::JsonValue& schema = def.parameters;
-            if (!schema.is_object()) continue;
-            const json::JsonValue& props = schema.get("properties");
-            const json::JsonValue& req = schema.get("required");
-            if (!props.is_object() || props.size() == 0) continue;
-            /* Read-only инструменты (grep_search, read_file, web_fetch,
-             * bash, todowrite) обрабатываются try_infer_readonly_call
-             * как авто-выполнение из текста и НЕ должны захватываться
-             * здесь: иначе они превратились бы в обычные вызовы и
-             * потеряли бы «продуктивный» путь (auto_executed_grep...).
-             * Fallback нужен для инструментов записи (download_url,
-             * screenshot, headless_render, apply_patch, …), которые
-             * иначе навсегда остаются текстом. */
-            if (def.flags & TF_READ_ONLY) continue;
-
-            auto is_required = [&](const std::string& key) -> bool {
-                if (!req.is_array()) return false;
-                for (size_t i = 0; i < req.size(); ++i) {
-                    if (req.at(i).as_string() == key) return true;
-                }
-                return false;
-            };
-
-            /* Каждый напечатанный ключ должен входить в схему инструмента. */
-            bool all_known = true;
-            for (const auto& kv : a.entries()) {
-                if (!props.has(kv.first)) { all_known = false; break; }
-            }
-            if (!all_known) continue;
-
-            /* Инструмент-кандидат только если ВСЕ его обязательные ключи
-             * присутствуют: иначе это частичное совпадение (например,
-             * devops-инструмент с required [query, cli] на {"query":...}
-             * давал бы ложное распознавание). */
-            int num_req = req.is_array() ? (int)req.size() : 0;
-            int req_present = 0;
-            if (req.is_array()) {
-                for (size_t i = 0; i < req.size(); ++i) {
-                    const std::string name = req.at(i).as_string();
-                    if (!name.empty() && a.has(name)) ++req_present;
-                }
-            }
-            if (num_req > 0 && req_present < num_req) continue;
-
-            int score = 0;
-            for (const auto& entry : props.entries()) {
-                if (a.has(entry.first)) {
-                    score += is_required(entry.first) ? 2 : 1;
-                }
-            }
-            if (score <= 0) continue;
-            if (score > best_score) {
-                best_score = score;
-                cands.clear();
-                cands.push_back({def.name, props.size()});
-            } else if (score == best_score) {
-                cands.push_back({def.name, props.size()});
-            }
-        }
-        /* Предпочитаем инструмент, ВСЕ свойства которого присутствуют
-         * в напечатанном объекте (полностью специфицированный): он
-         * точнее покрывает форму. download_url на {"url","path"} выигрывает
-         * у screenshot (у которого ещё width/height). */
-        if (best_score > 0 && !cands.empty()) {
-            std::vector<Cand> full;
-            for (const Cand& c : cands) {
-                /* need to recompute: a tool is full if all its props present.
-                   We stored props count only; recompute by name lookup. */
-                full.push_back(c);
-            }
-            /* Recompute fully-specified by checking prop count == present count.
-               We don't have present count stored; approximate: full if
-               c.props == (number of printed keys that are in schema) — i.e.
-               all schema props present. Since all_known already ensured all
-               printed keys in schema, full means c.props <= printed_count
-               and all c.props present. Use a recompute via defs. */
-            /* Simpler: prefer min props among candidates (existing heuristic). */
-            size_t min_props = cands[0].props;
-            for (const Cand& c : cands) if (c.props < min_props) min_props = c.props;
-            std::vector<Cand> tight;
-            for (const Cand& c : cands) if (c.props == min_props) tight.push_back(c);
-            if (tight.size() == 1) {
-                return tight[0].name;
-            }
-        }
-        return "";
-    }
+    return "";
 }
 
 std::string extract_action(const std::string& text, std::string& rest) {

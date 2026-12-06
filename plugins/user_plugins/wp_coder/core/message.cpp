@@ -1135,14 +1135,7 @@ TurnVerdict turn_verdict(const LlmResponse& response, const Message& turn,
      * остановки не доказывает завершения, и закрывать по ней задачу —
      * значит потерять остаток ответа. */
     const std::string& finish = response.finish_reason();
-    bool has_finish_call = false;
-    for (const LlmToolCall& c : response.tool_calls()) {
-        if (c.name == "finish") { has_finish_call = true; break; }
-    }
-    /* Явный сигнал завершения (И15.3): если модель вызвала finish, ход
-     * считается финальным, даже если finish_reason == "tool-calls". */
-    if (!has_finish_call &&
-        (finish.empty() || finish == "tool-calls" || finish == "unknown")) {
+    if (finish.empty() || finish == "tool-calls" || finish == "unknown") {
         return TurnVerdict::NeedsTools;
     }
     /* length — ответ ОБОРВАН, а не завершён. Раньше такой текст
@@ -1166,11 +1159,6 @@ TurnVerdict turn_verdict(const LlmResponse& response, const Message& turn,
     /* 3. Ход отвечает на не самое свежее сообщение пользователя: значит, пока
      * он шёл, человек написал ещё одно, и закрывать нечего. */
     if (turn.parent_id != last_user_id) return TurnVerdict::NotLastUser;
-    /* Явный сигнал завершения (И15.3): finish вызван и все условия выше
-     * выполнены — ход финальный, эвристики не нужны. */
-    if (has_finish_call) {
-        return TurnVerdict::Completed;
-    }
     /* 4. JSON-аргументы инструмента, напечатанные текстом, — не отчёт, даже
      * если они короче порога итога. Проверяется ДО TooShort: в сессии
      * ses_000000000496 короткий `{"command":...}` уходил в TooShort, и

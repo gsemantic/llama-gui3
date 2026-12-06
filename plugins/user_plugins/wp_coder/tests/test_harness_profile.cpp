@@ -1227,7 +1227,6 @@ TEST(профиль_без_этих_полей_не_добавляет_мусо�
         eng.state().profile.name = "test_empty";
         eng.state().profile.has_temperature = false;
         eng.state().profile.has_max_tokens = false;
-        eng.state().host_model_kind = "local";
     }
 
     g_last_request_json = "не задан";
@@ -1254,7 +1253,6 @@ TEST(без_профиля_запрос_остаётся_пустым) {
     {
         std::lock_guard<std::mutex> lk(eng.state().mtx);
         eng.state().has_profile = false;
-        eng.state().host_model_kind = "local";
     }
 
     g_last_request_json = "не задан";

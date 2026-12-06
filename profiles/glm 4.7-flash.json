@@ -85,24 +85,24 @@
                 "provider_name": "agnes"
             },
             {
-                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-                "id": "glm-5.4",
-                "provider_name": "Qwen (DashScope)"
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-2.5-flash",
+                "provider_name": "agnes"
             },
             {
-                "endpoint_url": "https://ai-gateway.kilo.ai/api/v1",
-                "id": "baidu/ernie-5.5-flash-preview:free",
-                "provider_name": "kilo gateway"
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-2.5-pro-theta",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-3.0-pro",
+                "provider_name": "agnes"
             },
             {
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "reflection/beam-contributor",
+                "id": "baidu/ernie-5.5-flash-preview:free",
                 "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-                "id": "qwen3.8-omni-flash",
-                "provider_name": "Qwen (DashScope)"
             },
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
@@ -110,14 +110,14 @@
                 "provider_name": "yenisei"
             },
             {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
-                "id": "agnes-2.5-flash",
-                "provider_name": "agnes"
-            },
-            {
                 "endpoint_url": "https://gen.pollinations.ai/v1",
                 "id": "community/morriszdweck/glm-5.3-flash-free",
                 "provider_name": "Pollinations"
+            },
+            {
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "id": "particle-ai/particle-1:free",
+                "provider_name": "kilo gateway"
             },
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
@@ -208,7 +208,7 @@
         "wp_coder.active_module": "\"wordpress\"",
         "wp_coder.active_skills": "\"github,wp_theme,site_replication,wp_hook,wp_database,wp_media,wp_plugin_boilerplate,wp_git,wp_setup\"",
         "wp_coder.agent_system_prompt": "\"\"",
-        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\",\"/var/www/wordpress\",\"/var/www/wordpress-content/wp_coder/trunc/\",\"/usr/local/bin\",\"/var/www/wordpress/wp-config.php\",\"/usr/bin\",\"/var/www/wordpress/\",\"/usr/local/bin/\",\"/usr/bin/wp*\",\"/var/www/wordpress/.htaccess\",\"/etc/apache2/sites-enabled/\",\"/etc/apache2/apache2.conf\",\"/etc/apache2/sites-enabled/*.conf\",\"/etc/apache2/\",\"/index.php\",\"/etc/wordpress/htaccess\",\"/etc/apache2/mods-available/rewrite*\",\"/etc/apache2/mods-enabled/\",\"/var/log/apache2/error.log\",\"/etc/wordpress/\",\"/home/alex/projects/anna;\",\"/home/alex/*anna*\",\"/home/alex\",\"/usr/local/bin/wp*\",\"/var/www/*/\",\"/etc/apache2/conf-enabled/\",\"/etc/apache2/sites-enabled/wordpress.conf\",\"/dev/null\",\"/var/www/backup-web\",\"/etc/nginx\",\"/var/www/\",\"/api/index.php?action=sites\",\"/home/*/\",\"/dev/tcp/185.114.245.170/22\",\"/usr/bin/sshpass\",\"/usr/bin/expect\",\"/usr/bin/plink\",\"/usr/bin/apt-get\",\"/home/ci37993/\",\"/home/c/ci37993/public_html/wp-config.php\",\"/home/alex/.local/bin/wp\",\"/;\",\"/about/\",\"/home/\",\"/dev/stdin\",\"/home/c/ci37993/a_medianews/public_html/wp-config.php\",\"/var/www;\",\"/var/www---;\",\"/etc/os-release\",\"/etc/apache2\",\"/etc/hosts\",\"/var/www\",\"/etc/hosts;\",\"/var/log/apache2/amedia-error.log\",\"/etc/apache2/sites-available/000-default.conf\",\"/var/www/html\",\"/usr/bin/php\",\"/class=news-catalog__item\"",
+        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\",\"/var/www/wordpress\",\"/var/www/wordpress-content/wp_coder/trunc/\",\"/usr/local/bin\",\"/var/www/wordpress/wp-config.php\",\"/usr/bin\",\"/var/www/wordpress/\",\"/usr/local/bin/\",\"/usr/bin/wp*\",\"/var/www/wordpress/.htaccess\",\"/etc/apache2/sites-enabled/\",\"/etc/apache2/apache2.conf\",\"/etc/apache2/sites-enabled/*.conf\",\"/etc/apache2/\",\"/index.php\",\"/etc/wordpress/htaccess\",\"/etc/apache2/mods-available/rewrite*\",\"/etc/apache2/mods-enabled/\",\"/var/log/apache2/error.log\",\"/etc/wordpress/\",\"/home/alex/projects/anna;\",\"/home/alex/*anna*\",\"/home/alex\",\"/usr/local/bin/wp*\",\"/var/www/*/\",\"/etc/apache2/conf-enabled/\",\"/etc/apache2/sites-enabled/wordpress.conf\",\"/dev/null\"",
         "wp_coder.app_password": "\"\"",
         "wp_coder.app_user": "\"\"",
         "wp_coder.continue_conversation": "\"true\"",
@@ -222,7 +222,7 @@
         "wp_coder.local_url": "\"\"",
         "wp_coder.max_steps": "\"30\"",
         "wp_coder.php_bin": "\"php\"",
-        "wp_coder.project_dir": "\"/var/www/amedia\"",
+        "wp_coder.project_dir": "\"/var/www/wordpress\"",
         "wp_coder.prompt_override_mode": "\"append\"",
         "wp_coder.session_budget": "\"240000\"",
         "wp_coder.site_url": "\"\"",
@@ -312,16 +312,16 @@
     },
     "model_performance": {
         "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf": {
-            "avg_context_used": 117,
-            "avg_response_time_ms": 376.36,
-            "avg_tokens_generated": 61,
-            "avg_tokens_per_second": 3230.76,
-            "first_used": "Sun Dec  6 14:04:22 2026",
-            "last_used": "Sun Dec  6 14:04:22 2026",
+            "avg_context_used": 124,
+            "avg_response_time_ms": 463.25,
+            "avg_tokens_generated": 63,
+            "avg_tokens_per_second": 1595.29,
+            "first_used": "Thu Dec  3 13:29:19 2026",
+            "last_used": "Thu Dec  3 13:29:19 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,
-            "total_generations": 78
+            "total_generations": 76
         }
     },
     "output": {

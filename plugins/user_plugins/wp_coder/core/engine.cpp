@@ -191,9 +191,6 @@ void Engine::init(HostCallbacks callbacks) {
     }
     invalidate_prompt_cache();
     load_settings();
-    /* Уборка каталога копий по общему размеру вынесена из запуска:
-     * синхронный обход каталога на старте давал «подмораживание» UI.
-     * Вызов prune_store остаётся доступным и выполняется лениво. */
 }
 
 void Engine::start() {
@@ -401,9 +398,7 @@ void Engine::clear_session() {
      * это кнопка «начать с чистого листа», и держать после неё уровни,
      * к которым можно откатиться, значило бы оставить одну из тех вещей,
      * которые человек только что попросил забыть. */
-    const std::string dir = cb_.path_data_dir ? cb_.path_data_dir() : "";
     std::vector<snapshot::Snapshot> trash;
-    std::string path;
     {
         std::lock_guard<std::mutex> lk(state_.mtx);
         state_.session.clear();
@@ -413,15 +408,6 @@ void Engine::clear_session() {
         state_.prompt_dirty = true;
         state_.undo_stack.clear();
         trash = state_.undo_stack.take_trash();
-        /* Файл на диске удаляем ТОЛЬКО когда у сессии был СВОЙ id. Пустой
-         * id означает, что в памяти ничего не было (например, старт
-         * плагина до выбора сессии), а «самый свежий файл» — это правило
-         * resume, а не наш файл. Без этой проверки «Новая сессия» при
-         * старте молча удаляла бы последнюю сохранённую сессию (И16). */
-        if (!dir.empty() && !state_.session_id.empty()) {
-            path = SessionArchive::file_path(dir, state_.session_id);
-        }
-        state_.session_id.clear();
     }  /* mtx отпущен — push_event безопасен */
     /* Копии снимков удаляются ВНЕ лока (правило 3: под state_.mtx не
      * удаляют каталоги — UI ждёт тот же мьютекс). Здесь это делает
@@ -432,34 +418,16 @@ void Engine::clear_session() {
      * сбрасываем: следующая запись должна создать НОВЫЙ файл, а не
      * переписать старый (иначе след прежней сессии остался бы на диске
      * и «текущим» считался бы он). */
+    std::string path = session_file_path();
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        state_.session_id.clear();
+    }
     if (!path.empty()) {
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
     push_event(AgentEvent::Status, "Сессия очищена — следующий запрос начнётся заново.");
-}
-
-void Engine::start_new_session() {
-    /* Сначала сохраняем текущую: «новая сессия» не должна терять диалог. */
-    save_session();
-
-    std::vector<snapshot::Snapshot> trash;
-    {
-        std::lock_guard<std::mutex> lk(state_.mtx);
-        state_.session.clear();
-        state_.recent_calls.clear();
-        state_.last_agent_task.clear();
-        state_.todos.clear();
-        state_.prompt_dirty = true;
-        state_.undo_stack.clear();
-        trash = state_.undo_stack.take_trash();
-        /* id сбрасываем, чтобы следующая запись создала НОВЫЙ файл, а не
-         * переписала сохранённый выше. Сам файл остаётся на диске. */
-        state_.session_id.clear();
-    }
-    snapshot::discard_copies(trash);
-    push_event(AgentEvent::Status,
-               "Начата новая сессия — прежняя сохранена.");
 }
 
 /* Resume сессии (И5.6). Файл определяется идентификатором сессии, а пока
@@ -548,16 +516,10 @@ void Engine::load_session() {
      * messages) больше не нужно: результат вызова инструмента,
      * пришедший из resume, обязан остаться результатом, иначе следующий
      * шаг агента не поймёт, что уже сделано. */
-    {
-        std::lock_guard<std::mutex> lk(state_.mtx);
-        if (!state_.session.empty()) return;      /* не затираем текущую */
-        state_.session = file.messages;
-        state_.session_id = file.session_id;
-    }
-    /* Реплей в чат хоста здесь НЕ делаем: при старте приложения прошлый
-     * диалог не должен появляться в чате (история остаётся в движке и
-     * доступна через окно «Сессия» → «Загрузить»). Реплей вызывается
-     * только в load_session_from() — по явному выбору пользователя. */
+    std::lock_guard<std::mutex> lk(state_.mtx);
+    if (!state_.session.empty()) return;      /* не затираем текущую */
+    state_.session = file.messages;
+    state_.session_id = file.session_id;
 }
 
 std::vector<std::string> Engine::recent_session_ids(size_t limit) {
@@ -656,25 +618,7 @@ bool Engine::load_session_from(const std::string& session_id,
     }
     push_event(AgentEvent::Status,
                "Загружена прошлая сессия " + session_id + ".");
-    /* Реплей в чат хоста: выбор прошлой сессии должен показать её диалог,
-     * а не только загрузить историю в движок (И16). */
-    replay_session_to_chat(file.messages);
     return true;
-}
-
-void Engine::replay_session_to_chat(const std::vector<Message>& messages) {
-    if (!cb_.chat_add_message) return;   /* старый хост — реплея нет */
-    for (const Message& m : messages) {
-        std::string text;
-        for (const MessagePart& p : m.parts) {
-            if (p.kind() == PartKind::Text) text += p.text();
-        }
-        if (text.empty()) continue;      /* реплика только из вызова — пропуск */
-        if (m.role == "assistant")
-            cb_.chat_add_message("assistant", text);
-        else if (m.role == "user")
-            cb_.chat_add_message("user", text);
-    }
 }
 
 std::string Engine::wait_response(int timeout_ms) {
@@ -1640,10 +1584,8 @@ void Engine::load_model_settings() {
             host_model_id = j.get_string("model_id");
             host_model_family = j.get_string("family");
             /* И14.7: «cloud»/«local» — хост отдаёт его в model_current.kind
-             * (plugin_manager.cpp:1704). Пусто → считаем ОБЛАЧНОЙ моделью:
-             * облачный путь теперь основной, а локальный — явный выбор. */
+             * (plugin_manager.cpp:1704). Пусто → считаем локальной моделью. */
             host_model_kind = j.get_string("kind");
-            if (host_model_kind.empty()) host_model_kind = "cloud";
             /* И14.7: умеет ли модель reasoning (для возврата reasoning_content). */
             host_model_reasoning = j.get_bool("reasoning");
             /* context/max_output читаем ВСЕГДА, а не только при found: хост
@@ -1667,7 +1609,6 @@ void Engine::load_model_settings() {
             }
         }
     }
-    if (host_model_kind.empty()) host_model_kind = "cloud";
     if (!host_model_id.empty()) {
         std::cout << "[wp_coder] модель хоста: " << host_model_id
                   << (host_model_family.empty()

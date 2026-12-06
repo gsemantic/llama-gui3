@@ -1600,28 +1600,6 @@ void register_base_tools() {
         reg.register_def(std::move(def));
     }
 
-    /* 4.6 finish: явный сигнал завершения задачи (И15.3).
-     *
-     * Модель вызывает его, когда задача действительно выполнена и готов
-     * финальный отчёт. Сам по себе инструмент ничего не делает: его
-     * вызов — это сигнал циклу, что ход финальный. Без вызова finish
-     * (и при нативном протоколе) эвристики остаются fallback'ом. */
-    {
-        ToolDef def;
-        def.name = "finish";
-        def.description =
-            "Явно завершить задачу. Вызывай, когда работа выполнена и "
-            "готов итоговый отчёт. Без аргументов. После вызова не делай "
-            "других вызовов.";
-        def.flags = TF_READ_ONLY;
-        def.permission_key = "read";
-        def.parameters = SchemaBuilder().build();
-        def.handler = [](const json::JsonValue&, ToolContext&) -> ToolOutput {
-            return out("finish", "[finish] задача завершена");
-        };
-        reg.register_def(std::move(def));
-    }
-
     /* 4.7 ask_user: развилка решений (И16).
      *
      * Модель зовёт его, когда задача дошла до выбора, который лучше
@@ -2438,15 +2416,7 @@ void register_base_tools() {
             }
             if (extract == "text") result = html_to_text(result);
             else if (extract == "links") result = html_extract_links(result, url);
-            const bool capped = result.size() > kMaxToolOutput;
-            std::string capped_out = shell::cap(result, kMaxToolOutput);
-            if (capped) {
-                capped_out += "\n[web_fetch] Вывод усечён до " +
-                              std::to_string(kMaxToolOutput) +
-                              " байт. Для живой/JS-страницы повторный web_fetch "
-                              "не поможет — используй headless_render(url).";
-            }
-            return out("web_fetch", capped_out);
+            return out("web_fetch", shell::cap(result, kMaxToolOutput));
         };
         reg.register_def(std::move(def));
     }
@@ -2462,10 +2432,9 @@ void register_base_tools() {
         ToolDef def;
         def.name = "download_url";
         def.description =
-            "Скачать URL в файл проекта (CSS, JS, картинки, шрифты, архивы). "
-            "НЕ read_file — он читает только существующие файлы в проекте; "
-            "download_url загружает URL СО СЕТИ. Для текстовых страниц/API "
-            "используй web_fetch.";
+            "Скачать URL в файл проекта — в том числе бинарный (картинки, "
+            "шрифты, CSS, архивы). Для текстовых страниц/API используй "
+            "web_fetch.";
         /* EXECUTES: скачивание запускает curl, то есть внешний процесс. Это
          * же делает инструмент запрещённым в режимах Research/Plan, где
          * любая запись/исполнение недопустимы. */
@@ -2473,31 +2442,14 @@ void register_base_tools() {
         def.permission_key = "write";
         SchemaBuilder b;
         b.str("url", "адрес http(s)")
-         .str("path", "куда сохранить (относительно корня проекта); "
-             "пусто = ref/<имя файла из URL>")
-         .required("url");
+         .str("path", "куда сохранить, путь относительно корня проекта")
+         .required("url").required("path");
         def.parameters = b.build();
         def.handler = [](const json::JsonValue& a, ToolContext& ctx) -> ToolOutput {
             const std::string url = arg_str(a, "url");
-            std::string rel = arg_str(a, "path");
+            const std::string rel = arg_str(a, "path");
             if (url.empty()) return out("[ошибка] пустой url");
-            if (rel.empty()) {
-                /* Путь не указан — вычисляем из имени файла в URL.
-                 * (ses_000000000502: download_url не вызывался ни разу,
-                 *  потому что path был обязательным; модель не знала, куда
-                 *  сохранять, и зацикливалась на read_file ref/zebra.css.) */
-                std::string name = "download.bin";
-                {
-                    size_t s = url.find_last_of('/');
-                    if (s != std::string::npos) {
-                        name = url.substr(s + 1);
-                        size_t q = name.find('?');
-                        if (q != std::string::npos) name = name.substr(0, q);
-                        if (name.empty()) name = "download.bin";
-                    }
-                }
-                rel = "ref/" + name;
-            }
+            if (rel.empty()) return out("[ошибка] пустой path");
             if (ctx.plan_mode())
                 return out("download_url",
                     "[режим плана] скачивание не выполняется — это не правка "

@@ -42,7 +42,6 @@ static LlamaPluginWindow* g_win_session = nullptr;
 
 /* Буферы ввода. */
 static char s_project_dir[512] = "";
-static char s_trusted_dir[512] = "";
 static char s_php_bin[128] = "";
 static char s_site_url[256] = "";
 static char s_app_user[128] = "";
@@ -133,11 +132,6 @@ static void on_project_dir_picked(void* /*user_data*/, const char* path) {
     if (coder::security::is_project_dir_valid(s_project_dir)) {
         apply_settings_from_buffers();
     }
-}
-
-static void on_trusted_dir_picked(void* /*user_data*/, const char* path) {
-    if (!path || path[0] == '\0') return;
-    std::snprintf(s_trusted_dir, sizeof(s_trusted_dir), "%s", path);
 }
 
 /* Доступен ли хостовый выбор каталога (поле добавлено в конец ABI). */
@@ -249,52 +243,6 @@ static void render_project() {
     }
 
     ImGui::Separator();
-    ImGui::Text("Доверенные каталоги (без подтверждения прав):");
-    ImGui::InputText("##trusted", s_trusted_dir, sizeof(s_trusted_dir));
-    if (host_can_pick_directory()) {
-        ImGui::SameLine();
-        if (ImGui::Button("Обзор...##trusted")) {
-            g_api->dialog_pick_directory(
-                g_host, "Выберите доверенный каталог",
-                s_trusted_dir[0] != '\0' ? s_trusted_dir : nullptr,
-                on_trusted_dir_picked, nullptr);
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Выбрать каталог в файловом браузере");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Добавить##trusted")) {
-        if (s_trusted_dir[0] != '\0') {
-            std::string p = s_trusted_dir;
-            if (p.back() != '*') p += "/*";
-            {
-                auto& st2 = engine_state();
-                std::lock_guard<std::mutex> lk(st2.mtx);
-                st2.allowed_external_paths.push_back(p);
-            }
-            engine().save_settings();
-            s_trusted_dir[0] = '\0';
-        }
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Например: /home/user/sites/* или /var/www/*\n"
-                          "Подкаталоги такого каталога не будут спрашивать права.");
-    {
-        auto& st2 = engine_state();
-        std::lock_guard<std::mutex> lk(st2.mtx);
-        for (size_t i = 0; i < st2.allowed_external_paths.size(); ++i) {
-            ImGui::Text("%s", st2.allowed_external_paths[i].c_str());
-            ImGui::SameLine();
-            std::string btn = "Удалить##trusted" + std::to_string(i);
-            if (ImGui::SmallButton(btn.c_str())) {
-                st2.allowed_external_paths.erase(st2.allowed_external_paths.begin() + i);
-                engine().save_settings();
-                break;
-            }
-        }
-    }
-
-    ImGui::Separator();
     ImGui::TextDisabled("Корень: %s", st.project_dir.c_str());
 
     /* Настройки агента (5.3): лимиты, переопределяют дефолты core/limits.h.
@@ -336,28 +284,6 @@ static void render_project() {
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Бюджет символов истории сессии — при превышении старые RESULT помечаются");
-    }
-
-    /* Профиль видимости инструментов (И15.2). */
-    {
-        char buf[32];
-        std::string profile;
-        {
-            std::lock_guard<std::mutex> lk(st.mtx);
-            profile = st.tool_profile;
-        }
-        const char* items[] = {"basic", "extended"};
-        int idx = (profile == "basic") ? 0 : 1;
-        if (ImGui::Combo("Профиль инструментов", &idx, items, 2)) {
-            {
-                std::lock_guard<std::mutex> lk(st.mtx);
-                st.tool_profile = items[idx];
-            }
-            engine().save_settings();
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("basic — ~15 базовых инструментов; extended — все.\\n"
-                              "Для облачных моделей по умолчанию basic.");
     }
 
     ImGui::Spacing();
@@ -1258,6 +1184,14 @@ static void render_recent_sessions() {
     static std::vector<SessionInfo> s_recent;
     static std::string s_sig;
 
+    const std::vector<std::string> ids = engine().recent_session_ids(3);
+    std::string sig;
+    for (const std::string& id : ids) sig += id + ";";
+    if (sig != s_sig) {
+        s_sig = sig;
+        s_recent = engine().recent_sessions(3);
+    }
+
     /* Текущий id — чтобы не предлагать загрузить ту же сессию. */
     std::string cur_id;
     {
@@ -1266,38 +1200,19 @@ static void render_recent_sessions() {
         cur_id = st.session_id;
     }
 
-    if (!ImGui::TreeNodeEx("Прошлые диалоги (вернуться к обсуждению)",
+    if (!ImGui::TreeNodeEx("Последние сессии (до 3)",
                            ImGuiTreeNodeFlags_DefaultOpen)) {
         return;
     }
-
-    /* Подписи грузим только когда узел раскрыт: иначе на старте
-     * читались бы файлы сессий на каждом первом кадре. */
-    const std::vector<std::string> ids = engine().recent_session_ids(5);
-    std::string sig;
-    for (const std::string& id : ids) sig += id + ";";
-    if (sig != s_sig) {
-        s_sig = sig;
-        s_recent = engine().recent_sessions(5);
-    }
     bool any = false;
     for (const SessionInfo& info : s_recent) {
-        /* Текущую сессию НЕ прячем: при единственном файле это давало
-         * ложное «прошлых сессий нет» (сессия сохранена, но её не видно).
-         * Помечаем её и не даём «Загрузить» — загружать нечего. */
-        const bool is_cur = (info.id == cur_id);
+        if (info.id == cur_id) continue;   /* текущую не предлагаем */
         any = true;
         ImGui::PushID(info.id.c_str());
         std::string label = info.label.empty() ? "(пустая сессия)" : info.label;
         ImGui::Text("%s", label.c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("%s", info.id.c_str());
-        if (is_cur) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("(текущая)");
-            ImGui::PopID();
-            continue;
-        }
         ImGui::SameLine();
         /* Кнопка гаснет, если агент занят: подпись «загрузить» без
          * действия хуже отсутствия кнопки. */
@@ -1323,13 +1238,7 @@ static void render_recent_sessions() {
                 : "Сохранить текущую и открыть эту сессию.");
         ImGui::PopID();
     }
-    ImGui::TextDisabled("Текущий диалог при загрузке прошлого сохранится.");
     if (!any) ImGui::TextDisabled("прошлых сессий нет");
-    if (ImGui::SmallButton("Новая сессия")) {
-        engine().start_new_session();
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Сохранить текущий диалог и начать новый.");
     ImGui::TreePop();
 }
 
@@ -2299,15 +2208,6 @@ void init_windows() {
 
 /* --- Рендер --- */
 void render_all_windows() {
-    /* При наличии прошлых диалогов один раз открываем окно «Сессия», чтобы
-     * список сессий (и способ вернуться к ним) был виден без поиска в меню. */
-    static bool s_session_auto_opened = false;
-    if (!s_session_auto_opened && g_api && g_host && g_win_session &&
-        !engine().recent_session_ids(2).empty()) {
-        g_api->window_set_visible(g_host, g_win_session, 1);
-        s_session_auto_opened = true;
-    }
-
     /* И11.11: клавиши читаются ОДИН раз за кадр и здесь, а не внутри
      * `render_session()`. Тот выход начинается с `if (!window_is_visible)
      * return;` — то есть в скрытом окне Сессии опрос не дошёл бы и сочетания
@@ -2331,8 +2231,8 @@ void render_all_windows() {
      * чата на него не влияет; раньше их звали и отсюда, и из чата, и на
      * двух ждущих вопросах попапы стреляли друг в друга (мерцание). */
     render_permission_dialogs();
-    /* Вопрос агента — тоже модал верхнего уровня, независимый от видимости
-     * окон, по той же причине, что и разрешения. */
+    /* И16: модал развилки — тем же способом и по той же причине, что
+     * разрешения: окно верхнего уровня, независимо от видимости окон. */
     render_question_dialog();
 }
 
@@ -2442,66 +2342,6 @@ void render_extras() {
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Сбросить план и историю диалога.\nСледующий запрос начнётся с чистого листа.");
-
-    /* Прошлые диалоги — прямо в чате, чтобы было видно, как вернуться. */
-    ImGui::Separator();
-    ImGui::TextUnformatted("Прошлые диалоги (вернуться к обсуждению):");
-    {
-        static std::vector<SessionInfo> s_recent_extras;
-        static std::string s_sig_extras;
-        std::string cur_id;
-        {
-            auto& st = engine_state();
-            std::lock_guard<std::mutex> lk(st.mtx);
-            cur_id = st.session_id;
-        }
-        const std::vector<std::string> ids = engine().recent_session_ids(5);
-        std::string sig;
-        for (const std::string& id : ids) sig += id + ";";
-        if (sig != s_sig_extras) {
-            s_sig_extras = sig;
-            s_recent_extras = engine().recent_sessions(5);
-        }
-        bool any = false;
-        for (const SessionInfo& info : s_recent_extras) {
-            if (info.id == cur_id) continue;
-            any = true;
-            ImGui::PushID(info.id.c_str());
-            std::string label = info.label.empty() ? "(пустая сессия)" : info.label;
-            ImGui::Text("%s", label.c_str());
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", info.id.c_str());
-            ImGui::SameLine();
-            auto& st = engine_state();
-            AgentState phase;
-            {
-                std::lock_guard<std::mutex> lk(st.mtx);
-                phase = st.state;
-            }
-            const bool busy = cancel::phase_of(phase) == cancel::Phase::Working ||
-                              cancel::phase_of(phase) == cancel::Phase::Waiting;
-            if (busy) ImGui::BeginDisabled();
-            if (ImGui::SmallButton("Загрузить")) {
-                std::string err;
-                if (!engine().load_session_from(info.id, &err) && !err.empty()) {
-                    engine().push_event(AgentEvent::Error, err);
-                }
-            }
-            if (busy) ImGui::EndDisabled();
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(busy
-                    ? "Дождитесь, пока агент закончит (или нажмите «Стоп»)."
-                    : "Сохранить текущий и открыть этот диалог.");
-            ImGui::PopID();
-        }
-        if (!any) ImGui::TextDisabled("прошлых сессий нет");
-        ImGui::TextDisabled("Текущий диалог при загрузке прошлого сохранится.");
-        if (ImGui::SmallButton("Новая сессия")) {
-            engine().start_new_session();
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Сохранить текущий диалог и начать новый.");
-    }
 
     /* Размер сессии (И7.2).
      *

@@ -777,13 +777,6 @@ StepSnapshot take_step_snapshot(EngineState& state, HostCallbacks& cb,
     if (out.after.ok() && !became_level) out.discard.push_back(out.after);
     snapshot::discard_copies(trash);
 
-    /* Общий предел места на диске: копии переживают перезапуск, а стек —
-     * нет. Уборка по размеру — вне лока, на каждом удачном снимке (иначе
-     * каталог копий рос бы без ограничения: prune_store определён, но
-     * раньше его никто не звал, и лимит 1 ГБ существовал только на бумаге). */
-    if (out.after.ok() && !store.empty()) {
-        snapshot::prune_store(store, limits::kSnapshotStoreMaxBytes);
-    }
     /* Пустой каталог проекта — не отказ снимка, а отсутствие проекта:
      * об этом панель говорит отдельно, и второе сообщение на каждом
      * шаге было бы только шумом. */
@@ -857,28 +850,15 @@ bool try_infer_readonly_call(const std::string& text, std::string& out_note) {
     const auto has = [&j](const char* k) { return j.has(k); };
     std::string tool;
     json::JsonValue args = json::JsonValue::object();
-    if (has("pattern") && !has("content")) {
+    if (has("pattern") && (has("root") || has("path")) && !has("content")) {
         tool = "grep_search";
         args.set("pattern", j.get("pattern"));
-        if (has("root") || has("path"))
-            args.set("root", has("root") ? j.get("root") : j.get("path"));
-    } else if (has("todos")) {
-        tool = "todowrite";
-        args.set("todos", j.get("todos"));
-    } else if (has("cli") || has("command")) {
-        tool = "bash";
-        args.set("cli", has("cli") ? j.get("cli") : j.get("command"));
-        if (has("timeout")) args.set("timeout", j.get("timeout"));
-    } else if (has("path") && !has("content") && !has("k")) {
-        /* read_file: path + (offset, limit, query). У edit_file есть `k`
-         * (номер строки диапазона) — у него `content` обязательно, и он
-         * записывает, поэтому не read-only. search_replace без `content`
-         * невалиден. `k` без `content` — чужая форма, не read_file. */
+        args.set("root", has("root") ? j.get("root") : j.get("path"));
+    } else if (has("path") && !has("content") && !has("query")) {
         tool = "read_file";
         args.set("path", j.get("path"));
         if (has("offset")) args.set("offset", j.get("offset"));
         if (has("limit")) args.set("limit", j.get("limit"));
-        if (has("query")) args.set("query", j.get("query"));
     }
     /* web_fetch: модель напечатала `{"url": "..."}` текстом вместо вызова
      * (ses_000000000435, шаг 20/22/35/37). Это read-only и однозначно —

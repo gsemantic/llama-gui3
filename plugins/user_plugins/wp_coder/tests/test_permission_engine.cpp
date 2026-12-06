@@ -849,7 +849,7 @@ TEST(every_tool_has_permission_key) {
      * download_url (65 → 66) и screenshot (66 → 67). Число, а не
      * «≥»: молчаливое добавление инструмента мимо счётчика означало бы,
      * что проверка перестала быть проверкой. */
-    ASSERT_EQ(defs.size(), (size_t)68);
+    ASSERT_EQ(defs.size(), (size_t)67);
     for (const auto& d : defs) {
         if (d.permission_key.empty()) {
             std::cerr << "  инструмент " << d.name << " без ключа разрешения"

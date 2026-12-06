@@ -67,19 +67,14 @@ TEST(cmake_configure_has_no_required_args) {
     /* Ни path, ни query не обязательны: пустой вызов = разумный дефолт
      * (корень проекта, build/). Смотрим СХЕМУ, а не запускаем cmake:
      * тест не должен реально конфигурировать проект. */
-    /* Вектор defs() — ВРЕМЕННЫЙ: указатель на его элемент умирал бы в
-     * конце цикла, и разыменование ниже читало бы освобождённую память
-     * (висячий указатель — ровно тот класс дефекта, на котором стоит
-     * половина разбора в AGENT_PARITY_PLAN). Поэтому копия, а не указатель. */
-    ToolDef found;
-    bool have = false;
+    const ToolDef* def = nullptr;
     for (const ToolDef& d : ToolsRegistry::instance().defs()) {
-        if (d.name == "cmake_configure") { found = d; have = true; break; }
+        if (d.name == "cmake_configure") { def = &d; break; }
     }
-    ASSERT_TRUE(have);
+    ASSERT_TRUE(def != nullptr);
     /* Массив required либо отсутствует, либо пуст — ни одного обязательного
      * параметра. */
-    if (found.parameters.has("required")) {
-        ASSERT_EQ(found.parameters.get("required").size(), (size_t)0);
+    if (def->parameters.has("required")) {
+        ASSERT_EQ(def->parameters.get("required").size(), (size_t)0);
     }
 }

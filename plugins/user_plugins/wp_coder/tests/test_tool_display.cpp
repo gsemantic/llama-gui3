@@ -319,15 +319,15 @@ TEST(the_display_kinds_are_counted_exactly) {
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::List)], (size_t)3);
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Task)], (size_t)1);
     ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Checklist)], (size_t)1);
-    ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Text)], (size_t)57);
-    /* 68 живых инструментов: 11 со своим видом и 57 откатом (И16 добавил
+    ASSERT_EQ(per_kind[static_cast<int>(tool_display::Kind::Text)], (size_t)56);
+    /* 67 живых инструментов: 11 со своим видом и 56 откатом (И16 добавил
      * ask_user, GitHub — четыре инструмента; download_url и screenshot
-     * показываются текстом; И15.3 добавил finish). */
+     * показываются текстом). */
     ASSERT_EQ(tool_display::classified_tool_count(), (size_t)11);
-    ASSERT_EQ(tool_display::text_kind_tools().size(), (size_t)57);
+    ASSERT_EQ(tool_display::text_kind_tools().size(), (size_t)56);
     ASSERT_EQ(tool_display::classified_tool_count() +
                   tool_display::text_kind_tools().size(),
-              (size_t)68);
+              (size_t)67);
 }
 
 TEST(an_instrument_nobody_classified_still_shows_its_output) {
@@ -352,7 +352,7 @@ TEST(the_kinds_line_reports_the_same_counts_as_the_table) {
     register_all_tools();
     const std::string line = tool_display::kinds_line();
     ASSERT_TRUE(line.find("свой вид у 11 инструментов") != std::string::npos);
-    ASSERT_TRUE(line.find("текстом вывода — 57") != std::string::npos);
+    ASSERT_TRUE(line.find("текстом вывода — 56") != std::string::npos);
     const std::string head = tool_display::panel_head(3, 2);
     ASSERT_TRUE(head.find("раскрыто 3") != std::string::npos);
     ASSERT_TRUE(head.find("за кадром 2") != std::string::npos);
