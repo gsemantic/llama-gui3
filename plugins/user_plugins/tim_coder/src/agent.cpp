@@ -86,6 +86,23 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             }
         }
 
+        // Fallback выключен, а модель всё равно написала вызов текстом —
+        // не показываем сырую разметку, а даём понятную подсказку.
+        if (!cfg_.textual_tool_calls && turn.tool_calls.empty()) {
+            const std::string raw = !turn.content.empty() ? turn.content : streamed;
+            if (raw.find("<tool_call") != std::string::npos ||
+                raw.find("<function=") != std::string::npos) {
+                turn.content =
+                    "Модель вернула вызов инструмента в текстовом формате, "
+                    "но текстовый fallback выключен. Включите его настройкой "
+                    "tim_coder.textual_tool_calls=1 (или env "
+                    "TIM_CODER_TEXTUAL_TOOL_CALLS=1) либо выберите модель с "
+                    "надёжными нативными tool calls.";
+                if (cfg_.log)
+                    cfg_.log("textual tool call ignored (fallback disabled)");
+            }
+        }
+
         if (!turn.content.empty()) last_text = turn.content;
         else if (!streamed.empty() && turn.tool_calls.empty()) last_text = streamed;
 
