@@ -4,6 +4,7 @@
 #include "llm.h"
 
 #include <atomic>
+#include <functional>
 #include <string>
 
 namespace tim {
@@ -12,6 +13,8 @@ struct AgentConfig {
     std::string root;       // корень проекта
     std::string skills_dir; // каталог markdown-навыков
     int max_steps = 12;     // предохранитель от бесконечного цикла
+    // Диагностический лог (через api->log хоста). Пусто — не логировать.
+    std::function<void(const std::string&)> log;
 };
 
 class Agent {

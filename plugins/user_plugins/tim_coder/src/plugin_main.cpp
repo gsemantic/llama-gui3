@@ -57,6 +57,10 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     cfg.root = get_setting("tim_coder.project_root", ".");
     cfg.skills_dir = resolve_skills_dir();
     cfg.max_steps = 12;
+    cfg.log = [](const std::string& m) {
+        if (g_api && g_api->log)
+            g_api->log(g_host, LLAMA_LOG_INFO, ("tim_coder: " + m).c_str());
+    };
 
     tim::Agent agent(g_host, g_api, cfg);
     std::string result = agent.run(user_message ? user_message : "", g_cancel);

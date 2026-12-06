@@ -34,6 +34,10 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
     const std::string system_prompt = base_prompt() + skills_prompt(skills);
     const std::string full_tools = tools_request();
 
+    if (cfg_.log)
+        cfg_.log("start: root=" + cfg_.root + ", skills=" +
+                 std::to_string(skills.size()));
+
     Json messages = Json::array();
     {
         Json u = Json::object();
@@ -58,21 +62,35 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             [&](const std::string& t) { streamed += t; }, cancel);
         if (!ok) {
             if (turn.error == "cancelled" || cancel.load()) return "cancelled";
+            if (cfg_.log) cfg_.log("step " + std::to_string(step) + " error: " + turn.error);
             return "error: " + turn.error;
         }
         if (!turn.content.empty()) last_text = turn.content;
         else if (!streamed.empty()) last_text = streamed;
 
+        if (cfg_.log)
+            cfg_.log("step " + std::to_string(step) +
+                     ": tools_enabled=" + (tools_enabled ? "1" : "0") +
+                     ", tool_calls=" + std::to_string(turn.tool_calls.size()) +
+                     ", content=" + std::to_string(last_text.size()) +
+                     ", tools_rejected=" + (turn.tools_rejected ? "1" : "0"));
+
         // Провайдер отказал в tools — дальше идём без них (текстовый режим).
-        if (turn.tools_rejected) tools_enabled = false;
+        if (turn.tools_rejected) {
+            tools_enabled = false;
+            if (cfg_.log) cfg_.log("provider reported tools_rejected -> tools off");
+        }
 
         if (turn.tool_calls.empty()) return last_text;
 
         // Инструменты уже выключены, а модель всё равно зовёт их — завершаемся,
         // чтобы не крутить бесконечный цикл.
         if (!tools_enabled) {
+            if (cfg_.log) cfg_.log("tool_calls while tools off -> stop");
             return last_text.empty()
-                       ? "error: model kept calling tools after they were disabled"
+                       ? "Модель не приняла вызов инструментов. Выберите модель с "
+                         "поддержкой нативных tool calls (например, облачную через "
+                         "kilo gateway)."
                        : last_text;
         }
 
@@ -102,6 +120,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
         // Выполняем инструменты и кладём результаты.
         for (const auto& c : turn.tool_calls) {
+            if (cfg_.log) cfg_.log("  call " + c.name + " " + c.arguments.substr(0, 120));
             Json tm = Json::object();
             tm.set("role", Json(std::string("tool")));
             tm.set("tool_call_id", Json(c.id));
@@ -119,18 +138,21 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             messages.push_back(tm);
         }
 
-        // Защита от вырожденного цикла: та же пачка вызовов подряд или
-        // последний шаг — выключаем инструменты и просим итог.
+        // Защита от вырожденного цикла: одна и та же пачка вызовов повторяется
+        // третий раз подряд (порог 2), либо это последний шаг — финализируем.
         if (sig == last_sig) ++same_streak;
         else { same_streak = 0; last_sig = sig; }
 
-        if (same_streak >= 1 || step + 1 >= cfg_.max_steps) {
+        if (same_streak >= 2 || step + 1 >= cfg_.max_steps) {
+            if (cfg_.log)
+                cfg_.log("finalize: repeated=" + std::to_string(same_streak) +
+                         ", last_step=" + (step + 1 >= cfg_.max_steps ? "1" : "0"));
             tools_enabled = false;
             Json n = Json::object();
             n.set("role", Json(std::string("user")));
             n.set("content", Json(std::string(
-                "Инструменты отключены. Дай итоговый ответ на основе уже "
-                "собранной информации, без новых вызовов инструментов.")));
+                "Достаточно данных. Дай окончательный ответ пользователю. "
+                "Не вызывай инструменты.")));
             messages.push_back(n);
         }
     }
