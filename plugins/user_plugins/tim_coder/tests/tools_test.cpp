@@ -4,6 +4,7 @@
 // временном каталоге. Запуск: ./build/tests/tim_coder_tests
 #include "json.h"
 #include "tools.h"
+#include "toolcall_text.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +126,12 @@ int main() {
             "bash", parse_args(R"({"command":"exit 3"})"), root);
         check(r.is_error, "bash nonzero is error");
     }
+    {
+        tim::ToolResult r = tim::execute_tool(
+            "bash", parse_args(R"({"command":"pwd"})"), root);
+        check(!r.is_error, "bash pwd ok");
+        check(r.text.find(root) != std::string::npos, "bash runs in project root");
+    }
     // unknown tool
     {
         tim::ToolResult r = tim::execute_tool("nope", parse_args(R"({})"), root);
@@ -136,6 +143,61 @@ int main() {
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
+    }
+
+    // textual tool-call parsing (models that don't use native tool_calls)
+    {
+        const std::string xml = R"(text <tool_call>
+<function=grep>
+<parameter=include>
+*.py
+</parameter>
+<parameter=path>
+/home/alex/projects/anna/anna
+</parameter>
+<parameter=pattern>
+doc_
+</parameter>
+</function>
+</tool_call> tail)";
+        auto calls = tim::parse_textual_tool_calls(xml);
+        check(calls.size() == 1, "xml textual: one call");
+        check(!calls.empty() && calls[0].name == "grep", "xml textual: name grep");
+        if (!calls.empty()) {
+            tim::Json a;
+            std::string e;
+            bool okj = tim::Json::parse(calls[0].arguments, a, &e);
+            check(okj, "xml textual: args parse");
+            check(tim::json_string(a, "include") == "*.py", "xml textual: include value");
+            check(tim::json_string(a, "pattern") == "doc_", "xml textual: pattern value");
+            check(tim::json_string(a, "path") == "/home/alex/projects/anna/anna",
+                  "xml textual: path value");
+        }
+        std::string stripped = tim::strip_tool_call_blocks(xml);
+        check(stripped == "text  tail", "strip leaves surrounding text");
+    }
+    {
+        const std::string js = R"(<tool_call>{"name":"read","arguments":{"path":"a.txt","limit":5}}</tool_call>)";
+        auto calls = tim::parse_textual_tool_calls(js);
+        check(calls.size() == 1, "json textual: one call");
+        check(!calls.empty() && calls[0].name == "read", "json textual: name read");
+        if (!calls.empty()) {
+            tim::Json a;
+            std::string e;
+            check(tim::Json::parse(calls[0].arguments, a, &e), "json textual args parse");
+            check(tim::json_string(a, "path") == "a.txt", "json textual: path");
+            check(tim::json_int(a, "limit") == 5, "json textual: limit number");
+        }
+    }
+    {
+        const std::string bare = R"(<function=bash><parameter=command>echo hi</parameter></function>)";
+        auto calls = tim::parse_textual_tool_calls(bare);
+        check(calls.size() == 1, "bare function: one call");
+        check(!calls.empty() && calls[0].name == "bash", "bare function: name bash");
+    }
+    {
+        auto calls = tim::parse_textual_tool_calls("just a normal answer");
+        check(calls.empty(), "no tool calls in plain text");
     }
 
     fs::remove_all(root, ec);

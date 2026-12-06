@@ -2,6 +2,7 @@
 #include "agent.h"
 #include "json.h"
 #include "skills.h"
+#include "toolcall_text.h"
 #include "tools.h"
 
 namespace tim {
@@ -65,8 +66,25 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             if (cfg_.log) cfg_.log("step " + std::to_string(step) + " error: " + turn.error);
             return "error: " + turn.error;
         }
+        // Если нативных вызовов нет, но модель написала вызов ТЕКСТОМ
+        // (некоторые провайдеры/модели так делают) — разбираем и выполняем.
+        if (turn.tool_calls.empty()) {
+            const std::string raw = !turn.content.empty() ? turn.content : streamed;
+            if (raw.find("<tool_call") != std::string::npos ||
+                raw.find("<function=") != std::string::npos) {
+                std::vector<ToolCall> textual = parse_textual_tool_calls(raw);
+                if (!textual.empty()) {
+                    turn.tool_calls = std::move(textual);
+                    turn.content = strip_tool_call_blocks(raw);
+                    if (cfg_.log)
+                        cfg_.log("parsed textual tool_calls=" +
+                                 std::to_string(turn.tool_calls.size()));
+                }
+            }
+        }
+
         if (!turn.content.empty()) last_text = turn.content;
-        else if (!streamed.empty()) last_text = streamed;
+        else if (!streamed.empty() && turn.tool_calls.empty()) last_text = streamed;
 
         if (cfg_.log)
             cfg_.log("step " + std::to_string(step) +

@@ -39,9 +39,21 @@ std::string rel_to(const std::string& root, const fs::path& p) {
 }
 
 ToolResult tool_bash(const Json& a, const std::string& root) {
-    (void)root;
     std::string cmd = json_string(a, "command");
     if (cmd.empty()) return {"error: missing command", true};
+
+    // Команды выполняются в корне проекта. popen не умеет менять каталог,
+    // поэтому заходим в root внутри самой команды. Кавычки экранируем —
+    // путь может содержать пробелы и одинарные кавычки.
+    if (!root.empty()) {
+        std::string esc;
+        esc.reserve(root.size());
+        for (char c : root) {
+            if (c == '\'') esc += "'\\''";
+            else esc += c;
+        }
+        cmd = "cd '" + esc + "' && (" + cmd + ")";
+    }
     std::string out;
     FILE* pipe = ::popen(cmd.c_str(), "r");
     if (!pipe) return {"error: popen failed", true};
