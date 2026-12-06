@@ -100,9 +100,22 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         am.set("content", Json(turn.content));
         Json tcs = Json::array();
         std::string sig;
-        for (const auto& c : turn.tool_calls) {
+        // Уникальные tool_call ids на весь диалог.
+        //
+        // Хост синтезирует id вызовов из index (call_0, call_1, …) заново на
+        // КАЖДОМ ходу и не отдаёт исходный id провайдера. Без переименования
+        // в истории появляются повторяющиеся tool_call_id, и провайдер может
+        // сопоставить результат не с тем вызовом (модель начинает повторять
+        // один и тот же инструмент). Шаг в id делает их уникальными.
+        std::vector<std::string> call_ids;
+        call_ids.reserve(turn.tool_calls.size());
+        for (size_t k = 0; k < turn.tool_calls.size(); ++k)
+            call_ids.push_back("call_" + std::to_string(step) + "_" + std::to_string(k));
+
+        for (size_t k = 0; k < turn.tool_calls.size(); ++k) {
+            const auto& c = turn.tool_calls[k];
             Json tc = Json::object();
-            tc.set("id", Json(c.id));
+            tc.set("id", Json(call_ids[k]));
             tc.set("type", Json(std::string("function")));
             Json fn = Json::object();
             fn.set("name", Json(c.name));
@@ -119,11 +132,12 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         messages.push_back(am);
 
         // Выполняем инструменты и кладём результаты.
-        for (const auto& c : turn.tool_calls) {
+        for (size_t k = 0; k < turn.tool_calls.size(); ++k) {
+            const auto& c = turn.tool_calls[k];
             if (cfg_.log) cfg_.log("  call " + c.name + " " + c.arguments.substr(0, 120));
             Json tm = Json::object();
             tm.set("role", Json(std::string("tool")));
-            tm.set("tool_call_id", Json(c.id));
+            tm.set("tool_call_id", Json(call_ids[k]));
 
             Json args = Json::object();
             std::string perr;
