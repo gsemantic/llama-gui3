@@ -1,0 +1,142 @@
+// agent.cpp — реализация агент-цикла.
+#include "agent.h"
+#include "json.h"
+#include "skills.h"
+#include "tools.h"
+
+namespace tim {
+
+namespace {
+
+std::string base_prompt() {
+    return R"(Ты — tim_coder, минимальный AI-кодер, работающий в терминале проекта.
+Ты решаешь задачи по коду: читаешь, правишь, запускаешь команды и ищешь по проекту.
+
+Правила:
+- Отвечай кратко и по делу.
+- Чтобы узнать факт о проекте — используй инструменты (read/grep/glob/list), а не догадки.
+- Правки вноси через edit/write; перед правкой прочитай файл.
+- Команды запускай через bash.
+- Не выдумывай содержимое файлов: сначала прочитай.
+- Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
+- Как только информации достаточно — дай итоговый ответ БЕЗ вызова инструментов.)";
+}
+
+std::string tools_request() {
+    return std::string("{\"tools\":") + build_tools_json() +
+           ",\"tool_choice\":\"auto\"}";
+}
+
+} // namespace
+
+std::string Agent::run(const std::string& user_message, std::atomic<bool>& cancel) {
+    const std::vector<Skill> skills = load_skills(cfg_.skills_dir);
+    const std::string system_prompt = base_prompt() + skills_prompt(skills);
+    const std::string full_tools = tools_request();
+
+    Json messages = Json::array();
+    {
+        Json u = Json::object();
+        u.set("role", Json(std::string("user")));
+        u.set("content", Json(user_message));
+        messages.push_back(u);
+    }
+
+    bool tools_enabled = true;
+    std::string last_text;
+    std::string last_sig;
+    int same_streak = 0;
+
+    for (int step = 0; step < cfg_.max_steps + 1; ++step) {
+        if (cancel.load()) return "cancelled";
+
+        const std::string request_json = tools_enabled ? full_tools : std::string("{}");
+        LlmTurn turn;
+        std::string streamed;
+        const bool ok = llm_.run(
+            system_prompt, messages.dump(), request_json, turn,
+            [&](const std::string& t) { streamed += t; }, cancel);
+        if (!ok) {
+            if (turn.error == "cancelled" || cancel.load()) return "cancelled";
+            return "error: " + turn.error;
+        }
+        if (!turn.content.empty()) last_text = turn.content;
+        else if (!streamed.empty()) last_text = streamed;
+
+        // Провайдер отказал в tools — дальше идём без них (текстовый режим).
+        if (turn.tools_rejected) tools_enabled = false;
+
+        if (turn.tool_calls.empty()) return last_text;
+
+        // Инструменты уже выключены, а модель всё равно зовёт их — завершаемся,
+        // чтобы не крутить бесконечный цикл.
+        if (!tools_enabled) {
+            return last_text.empty()
+                       ? "error: model kept calling tools after they were disabled"
+                       : last_text;
+        }
+
+        // Ассистентский ход с нативными вызовами.
+        Json am = Json::object();
+        am.set("role", Json(std::string("assistant")));
+        am.set("content", Json(turn.content));
+        Json tcs = Json::array();
+        std::string sig;
+        for (const auto& c : turn.tool_calls) {
+            Json tc = Json::object();
+            tc.set("id", Json(c.id));
+            tc.set("type", Json(std::string("function")));
+            Json fn = Json::object();
+            fn.set("name", Json(c.name));
+            fn.set("arguments", Json(c.arguments));
+            tc.set("function", fn);
+            tcs.push_back(tc);
+
+            sig += c.name;
+            sig += '\x1f';
+            sig += c.arguments;
+            sig += '\x1e';
+        }
+        am.set("tool_calls", tcs);
+        messages.push_back(am);
+
+        // Выполняем инструменты и кладём результаты.
+        for (const auto& c : turn.tool_calls) {
+            Json tm = Json::object();
+            tm.set("role", Json(std::string("tool")));
+            tm.set("tool_call_id", Json(c.id));
+
+            Json args = Json::object();
+            std::string perr;
+            if (!c.arguments.empty() &&
+                !Json::parse(c.arguments, args, &perr)) {
+                tm.set("content", Json("error: invalid JSON arguments: " + perr));
+                messages.push_back(tm);
+                continue;
+            }
+            ToolResult r = execute_tool(c.name, args, cfg_.root);
+            tm.set("content", Json(r.text));
+            messages.push_back(tm);
+        }
+
+        // Защита от вырожденного цикла: та же пачка вызовов подряд или
+        // последний шаг — выключаем инструменты и просим итог.
+        if (sig == last_sig) ++same_streak;
+        else { same_streak = 0; last_sig = sig; }
+
+        if (same_streak >= 1 || step + 1 >= cfg_.max_steps) {
+            tools_enabled = false;
+            Json n = Json::object();
+            n.set("role", Json(std::string("user")));
+            n.set("content", Json(std::string(
+                "Инструменты отключены. Дай итоговый ответ на основе уже "
+                "собранной информации, без новых вызовов инструментов.")));
+            messages.push_back(n);
+        }
+    }
+
+    if (!last_text.empty()) return last_text;
+    return "error: max steps reached (" + std::to_string(cfg_.max_steps) + ")";
+}
+
+} // namespace tim

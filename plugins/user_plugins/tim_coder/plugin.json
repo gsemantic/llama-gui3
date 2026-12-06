@@ -1,0 +1,24 @@
+{
+    "name": "tim_coder",
+    "version": "0.1.0",
+    "description": "Экспериментальный минимальный AI-кодер: базовые инструменты (bash/read/write/edit/glob/grep/list) и навыки, без доменов",
+    "author": "llama-gui",
+    "api_version": "1.0.0",
+    "permissions": [
+        "llm_access",
+        "chat_access",
+        "filesystem_read",
+        "filesystem_write",
+        "execution"
+    ],
+    "capabilities": [
+        "code_generation",
+        "agent"
+    ],
+    "min_llama_gui_version": "0.1.60",
+    "platforms": [
+        "linux",
+        "windows",
+        "macos"
+    ]
+}
