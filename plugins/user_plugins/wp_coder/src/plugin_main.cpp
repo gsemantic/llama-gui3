@@ -265,6 +265,12 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
         if (!g_api || !g_host) return;
         g_api->agent_mode_push_event(g_host, event.c_str());
     };
+    /* Реплей загруженной сессии в чат (chat_add_message, И16). */
+    cb.chat_add_message = [](const std::string& role,
+                             const std::string& content) -> int {
+        if (!g_api || !g_host || !g_api->chat_add_message) return 0;
+        return g_api->chat_add_message(g_host, role.c_str(), content.c_str());
+    };
     cb.path_data_dir = []() -> std::string {
         if (!g_api || !g_host) return "";
         const char* d = g_api->path_data_dir(g_host);

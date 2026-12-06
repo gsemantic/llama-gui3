@@ -548,10 +548,16 @@ void Engine::load_session() {
      * messages) больше не нужно: результат вызова инструмента,
      * пришедший из resume, обязан остаться результатом, иначе следующий
      * шаг агента не поймёт, что уже сделано. */
-    std::lock_guard<std::mutex> lk(state_.mtx);
-    if (!state_.session.empty()) return;      /* не затираем текущую */
-    state_.session = file.messages;
-    state_.session_id = file.session_id;
+    {
+        std::lock_guard<std::mutex> lk(state_.mtx);
+        if (!state_.session.empty()) return;      /* не затираем текущую */
+        state_.session = file.messages;
+        state_.session_id = file.session_id;
+    }
+    /* Реплей в чат хоста здесь НЕ делаем: при старте приложения прошлый
+     * диалог не должен появляться в чате (история остаётся в движке и
+     * доступна через окно «Сессия» → «Загрузить»). Реплей вызывается
+     * только в load_session_from() — по явному выбору пользователя. */
 }
 
 std::vector<std::string> Engine::recent_session_ids(size_t limit) {
@@ -650,7 +656,25 @@ bool Engine::load_session_from(const std::string& session_id,
     }
     push_event(AgentEvent::Status,
                "Загружена прошлая сессия " + session_id + ".");
+    /* Реплей в чат хоста: выбор прошлой сессии должен показать её диалог,
+     * а не только загрузить историю в движок (И16). */
+    replay_session_to_chat(file.messages);
     return true;
+}
+
+void Engine::replay_session_to_chat(const std::vector<Message>& messages) {
+    if (!cb_.chat_add_message) return;   /* старый хост — реплея нет */
+    for (const Message& m : messages) {
+        std::string text;
+        for (const MessagePart& p : m.parts) {
+            if (p.kind() == PartKind::Text) text += p.text();
+        }
+        if (text.empty()) continue;      /* реплика только из вызова — пропуск */
+        if (m.role == "assistant")
+            cb_.chat_add_message("assistant", text);
+        else if (m.role == "user")
+            cb_.chat_add_message("user", text);
+    }
 }
 
 std::string Engine::wait_response(int timeout_ms) {

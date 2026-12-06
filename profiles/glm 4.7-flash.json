@@ -68,19 +68,29 @@
         "auto_price": false,
         "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://api.kilo.ai/api/gateway",
+        "endpoint_url": "https://apihub.agnes-ai.com/v1/",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "baidu/ernie-5.5-flash-preview:free",
+        "model_id": "agnes-3.0-flash",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "kilo gateway",
+        "provider_name": "agnes",
         "reasoning_budget": 0,
         "reasoning_enabled": true,
         "recent_models": [
             {
-                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+                "id": "agnes-3.0-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "id": "glm-5.4",
+                "provider_name": "Qwen (DashScope)"
+            },
+            {
+                "endpoint_url": "https://ai-gateway.kilo.ai/api/v1",
                 "id": "baidu/ernie-5.5-flash-preview:free",
                 "provider_name": "kilo gateway"
             },
@@ -88,11 +98,6 @@
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
                 "id": "reflection/beam-contributor",
                 "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
-                "id": "agnes-3.0-flash",
-                "provider_name": "agnes"
             },
             {
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -203,7 +208,7 @@
         "wp_coder.active_module": "\"wordpress\"",
         "wp_coder.active_skills": "\"github,wp_theme,site_replication,wp_hook,wp_database,wp_media,wp_plugin_boilerplate,wp_git,wp_setup\"",
         "wp_coder.agent_system_prompt": "\"\"",
-        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\",\"/var/www/wordpress\",\"/var/www/wordpress-content/wp_coder/trunc/\",\"/usr/local/bin\",\"/var/www/wordpress/wp-config.php\",\"/usr/bin\",\"/var/www/wordpress/\",\"/usr/local/bin/\",\"/usr/bin/wp*\",\"/var/www/wordpress/.htaccess\",\"/etc/apache2/sites-enabled/\",\"/etc/apache2/apache2.conf\",\"/etc/apache2/sites-enabled/*.conf\",\"/etc/apache2/\",\"/index.php\",\"/etc/wordpress/htaccess\",\"/etc/apache2/mods-available/rewrite*\",\"/etc/apache2/mods-enabled/\",\"/var/log/apache2/error.log\",\"/etc/wordpress/\",\"/home/alex/projects/anna;\",\"/home/alex/*anna*\",\"/home/alex\",\"/usr/local/bin/wp*\",\"/var/www/*/\",\"/etc/apache2/conf-enabled/\",\"/etc/apache2/sites-enabled/wordpress.conf\",\"/dev/null\",\"/var/www/backup-web\",\"/etc/nginx\",\"/var/www/\",\"/api/index.php?action=sites\",\"/home/*/\",\"/dev/tcp/185.114.245.170/22\",\"/usr/bin/sshpass\",\"/usr/bin/expect\",\"/usr/bin/plink\",\"/usr/bin/apt-get\",\"/home/ci37993/\",\"/home/c/ci37993/public_html/wp-config.php\",\"/home/alex/.local/bin/wp\",\"/;\",\"/about/\",\"/home/\",\"/dev/stdin\",\"/home/c/ci37993/a_medianews/public_html/wp-config.php\",\"/var/www;\",\"/var/www---;\",\"/etc/os-release\",\"/etc/apache2\",\"/etc/hosts\",\"/var/www\",\"/etc/hosts;\",\"/var/log/apache2/amedia-error.log\",\"/etc/apache2/sites-available/000-default.conf\",\"/var/www/html\"",
+        "wp_coder.allowed_external_paths": "[\"/home/alex/Desktop/\",\"/var/www/html/.\",\"/home/alex/projects/reader2;\",\"/usr/lib/python3/dist-packages\",\"/usr/bin/python*\",\"/var/www/wordpress\",\"/var/www/wordpress-content/wp_coder/trunc/\",\"/usr/local/bin\",\"/var/www/wordpress/wp-config.php\",\"/usr/bin\",\"/var/www/wordpress/\",\"/usr/local/bin/\",\"/usr/bin/wp*\",\"/var/www/wordpress/.htaccess\",\"/etc/apache2/sites-enabled/\",\"/etc/apache2/apache2.conf\",\"/etc/apache2/sites-enabled/*.conf\",\"/etc/apache2/\",\"/index.php\",\"/etc/wordpress/htaccess\",\"/etc/apache2/mods-available/rewrite*\",\"/etc/apache2/mods-enabled/\",\"/var/log/apache2/error.log\",\"/etc/wordpress/\",\"/home/alex/projects/anna;\",\"/home/alex/*anna*\",\"/home/alex\",\"/usr/local/bin/wp*\",\"/var/www/*/\",\"/etc/apache2/conf-enabled/\",\"/etc/apache2/sites-enabled/wordpress.conf\",\"/dev/null\",\"/var/www/backup-web\",\"/etc/nginx\",\"/var/www/\",\"/api/index.php?action=sites\",\"/home/*/\",\"/dev/tcp/185.114.245.170/22\",\"/usr/bin/sshpass\",\"/usr/bin/expect\",\"/usr/bin/plink\",\"/usr/bin/apt-get\",\"/home/ci37993/\",\"/home/c/ci37993/public_html/wp-config.php\",\"/home/alex/.local/bin/wp\",\"/;\",\"/about/\",\"/home/\",\"/dev/stdin\",\"/home/c/ci37993/a_medianews/public_html/wp-config.php\",\"/var/www;\",\"/var/www---;\",\"/etc/os-release\",\"/etc/apache2\",\"/etc/hosts\",\"/var/www\",\"/etc/hosts;\",\"/var/log/apache2/amedia-error.log\",\"/etc/apache2/sites-available/000-default.conf\",\"/var/www/html\",\"/usr/bin/php\",\"/class=news-catalog__item\"",
         "wp_coder.app_password": "\"\"",
         "wp_coder.app_user": "\"\"",
         "wp_coder.continue_conversation": "\"true\"",
@@ -311,8 +316,8 @@
             "avg_response_time_ms": 376.36,
             "avg_tokens_generated": 61,
             "avg_tokens_per_second": 3230.76,
-            "first_used": "Sat Dec  5 01:18:12 2026",
-            "last_used": "Sat Dec  5 01:18:12 2026",
+            "first_used": "Sun Dec  6 14:04:22 2026",
+            "last_used": "Sun Dec  6 14:04:22 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,

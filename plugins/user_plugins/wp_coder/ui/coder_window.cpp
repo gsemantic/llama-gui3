@@ -1282,13 +1282,22 @@ static void render_recent_sessions() {
     }
     bool any = false;
     for (const SessionInfo& info : s_recent) {
-        if (info.id == cur_id) continue;   /* текущую не предлагаем */
+        /* Текущую сессию НЕ прячем: при единственном файле это давало
+         * ложное «прошлых сессий нет» (сессия сохранена, но её не видно).
+         * Помечаем её и не даём «Загрузить» — загружать нечего. */
+        const bool is_cur = (info.id == cur_id);
         any = true;
         ImGui::PushID(info.id.c_str());
         std::string label = info.label.empty() ? "(пустая сессия)" : info.label;
         ImGui::Text("%s", label.c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("%s", info.id.c_str());
+        if (is_cur) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(текущая)");
+            ImGui::PopID();
+            continue;
+        }
         ImGui::SameLine();
         /* Кнопка гаснет, если агент занят: подпись «загрузить» без
          * действия хуже отсутствия кнопки. */
