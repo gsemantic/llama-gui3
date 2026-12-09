@@ -1436,6 +1436,13 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
                 if (j.value("ok", 0) == 1) {
                     int pt = j.value("prompt_tokens", 0);
                     int ct = j.value("completion_tokens", 0);
+                    // Если провайдер не прислал usage, оцениваем по длине ответа.
+                    if (ct <= 0) {
+                        std::string content = j.value("content", std::string());
+                        if (!content.empty()) {
+                            ct = std::max(1, static_cast<int>(content.length() / 3.5));
+                        }
+                    }
                     double elapsed = std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - stream_start).count();
                     ci->update_performance_metrics_from_agent(pt, ct, elapsed);
