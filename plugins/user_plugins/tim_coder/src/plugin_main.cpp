@@ -152,8 +152,8 @@ private:
             files.push_back(fn);
         }
         std::sort(files.begin(), files.end());
-        if (files.size() <= 3) return;
-        size_t to_delete = files.size() - 3;
+        if (files.size() <= 20) return;
+        size_t to_delete = files.size() - 20;
         for (size_t i = 0; i < to_delete; ++i) {
             fs::remove(dir + "/" + files[i], ec);
         }
@@ -274,9 +274,9 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
         a.set("role", tim::Json(std::string("assistant")));
         a.set("content", tim::Json(result));
         tim::g_history.push_back(a);
-        if (tim::g_history.size() > 40) {
+        if (tim::g_history.size() > 100) {
             tim::Json trimmed = tim::Json::array();
-            for (size_t i = tim::g_history.size() - 40; i < tim::g_history.size(); ++i) {
+            for (size_t i = tim::g_history.size() - 100; i < tim::g_history.size(); ++i) {
                 trimmed.push_back(tim::g_history.at(i));
             }
             tim::g_history = trimmed;
@@ -393,6 +393,22 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         tim::rag_process_document = [host, api](const std::string& path) -> bool {
             return api->rag_process_document(host, path.c_str()) == 1;
         };
+
+    // Автоиндексация прошлых сессий в RAG при старте (в фоне, чтобы не
+    // блокировать init). Делает историю прошлых диалогов доступной через
+    // memory_search без ручного вызова memory_index.
+    std::thread([]() {
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+        try {
+            tim::Json args = tim::Json::object();
+            tim::ToolResult r = tim::execute_tool("memory_index", args, ".");
+            if (g_api && g_host && g_api->log) {
+                g_api->log(g_host, LLAMA_LOG_INFO,
+                           ("tim_coder: auto memory_index: " + r.text).c_str());
+            }
+        } catch (...) {
+        }
+    }).detach();
 
     static LlamaPluginAgentMode mode = {};
     mode.name = "tim_coder";
