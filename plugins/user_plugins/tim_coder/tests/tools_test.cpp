@@ -139,7 +139,7 @@ int main() {
     }
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 7, "seven tools");
+        check(tim::tool_specs().size() == 14, "fourteen tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");

@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
     std::system(("rm -rf " + g_project_root + " && mkdir -p " + g_project_root).c_str());
     { std::ofstream(g_project_root + "/a.txt") << "HELLO_FROM_A_TXT\n"; }
 
-    void* h = dlopen(g_plugin.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    void* h = dlopen(g_plugin.c_str(), RTLD_LAZY | RTLD_GLOBAL);
     if (!h) { std::cerr << "dlopen(" << g_plugin << "): " << dlerror() << "\n"; return 2; }
     auto api_version = reinterpret_cast<const char* (*)()>(dlsym(h, "ll_plugin_api_version"));
     auto info = reinterpret_cast<const LlamaPluginInfo* (*)()>(dlsym(h, "ll_plugin_info"));

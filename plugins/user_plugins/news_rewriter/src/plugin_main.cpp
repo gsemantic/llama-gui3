@@ -212,6 +212,17 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
         g_api->free_string(g_host, out);
         return true;
     });
+    // Определение облачной модели: для неё не применяем искусственную
+    // обрезку контекста (max_input_chars) — действует только лимит провайдера.
+    g_worker->set_cloud_checker([]() -> bool {
+        if (!g_api || !g_host || !g_api->model_current) return false;
+        char* j = g_api->model_current(g_host);
+        if (!j) return false;
+        std::string s(j);
+        g_api->free_string(g_host, j);
+        return s.find("\"kind\":\"cloud\"") != std::string::npos;
+    });
+
     g_worker->start();
 
     g_ui_deps.worker = g_worker.get();

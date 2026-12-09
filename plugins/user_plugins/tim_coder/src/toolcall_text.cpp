@@ -76,6 +76,72 @@ bool parse_json_tool_block(const std::string& block, ToolCall& call) {
     return true;
 }
 
+// Разбор DSML-формата DeepSeek:
+// <...tool_calls>
+// <...invoke name="read">
+// <...parameter name="path" ...>VALUE</...parameter>
+// </...invoke>
+// </...tool_calls>
+std::vector<ToolCall> parse_dsml_tool_calls(const std::string& text) {
+    std::vector<ToolCall> out;
+    size_t p = 0;
+    for (;;) {
+        size_t inv = text.find("invoke name=", p);
+        if (inv == std::string::npos) break;
+        size_t nq1 = text.find('"', inv);
+        if (nq1 == std::string::npos) break;
+        size_t nq2 = text.find('"', nq1 + 1);
+        if (nq2 == std::string::npos) break;
+        std::string name = trim_ws(text.substr(nq1 + 1, nq2 - nq1 - 1));
+        if (name.empty()) { p = nq2 + 1; continue; }
+
+        // Конец invoke-блока: ближайший "</...invoke>" или "</...tool_calls>".
+        size_t closeTag = text.find("</", nq2);
+        size_t blockEnd = std::string::npos;
+        if (closeTag != std::string::npos) {
+            size_t gt = text.find('>', closeTag);
+            if (gt != std::string::npos) blockEnd = gt + 1;
+        }
+        if (blockEnd == std::string::npos) blockEnd = text.size();
+        std::string block = text.substr(nq2 + 1, blockEnd - nq2 - 1);
+
+        ToolCall call;
+        call.name = name;
+        Json args = Json::object();
+        size_t pp = 0;
+        for (;;) {
+            size_t pt = block.find("parameter name=", pp);
+            if (pt == std::string::npos) break;
+            size_t pq1 = block.find('"', pt);
+            if (pq1 == std::string::npos) break;
+            size_t pq2 = block.find('"', pq1 + 1);
+            if (pq2 == std::string::npos) break;
+            std::string key = trim_ws(block.substr(pq1 + 1, pq2 - pq1 - 1));
+            size_t vgt = block.find('>', pq2);
+            if (vgt == std::string::npos) break;
+            size_t pc = block.find("</", vgt + 1);
+            if (pc == std::string::npos) break;
+            std::string val = trim_ws(block.substr(vgt + 1, pc - vgt - 1));
+            Json v;
+            std::string jerr;
+            bool as_json = false;
+            if (!val.empty() &&
+                (val[0] == '{' || val[0] == '[' || val == "true" ||
+                 val == "false" || val[0] == '-' ||
+                 (val[0] >= '0' && val[0] <= '9'))) {
+                as_json = Json::parse(val, v, &jerr);
+            }
+            if (!key.empty()) args.set(key, as_json ? v : Json(val));
+            pp = pc;
+        }
+        call.arguments = args.dump();
+        out.push_back(call);
+
+        p = blockEnd;
+    }
+    return out;
+}
+
 } // namespace
 
 std::vector<ToolCall> parse_textual_tool_calls(const std::string& text) {
@@ -108,6 +174,13 @@ std::vector<ToolCall> parse_textual_tool_calls(const std::string& text) {
             if (parse_xml_function_block(block, call)) out.push_back(call);
         }
     }
+
+    // DSML (DeepSeek): парсим всегда, если найдены invoke.
+    {
+        auto dsml = parse_dsml_tool_calls(text);
+        for (auto& c : dsml) out.push_back(c);
+    }
+
     return out;
 }
 
@@ -123,6 +196,12 @@ std::string strip_tool_call_blocks(const std::string& text) {
         size_t e = text.find(close, b);
         if (e == std::string::npos) break;
         pos = e + close.size();
+    }
+    // DSML (DeepSeek): убираем блоки с invoke/parameter.
+    size_t inv = out.find("invoke name=");
+    if (inv != std::string::npos) {
+        size_t tagStart = out.rfind('<', inv);
+        if (tagStart != std::string::npos) out = out.substr(0, tagStart);
     }
     return trim_ws(out);
 }

@@ -281,5 +281,35 @@ void ChatInterface::update_performance_metrics(const std::string& content, bool 
     }
 }
 
+void ChatInterface::update_performance_metrics_from_agent(int prompt_tokens, int completion_tokens, double elapsed_seconds) {
+    current_metrics_.is_measuring = false;
+    current_metrics_.response_time_seconds = elapsed_seconds > 0 ? elapsed_seconds : current_metrics_.response_time_seconds;
+    if (completion_tokens > 0) {
+        current_metrics_.tokens_generated = completion_tokens;
+    }
+    if (elapsed_seconds > 0 && completion_tokens > 0) {
+        current_metrics_.tokens_per_second = completion_tokens / elapsed_seconds;
+    }
+
+    // Контекстное окно — как в Normal-режиме (облачная модель или локальный n_ctx).
+    const auto& cp = settings_.cloud_provider();
+    const bool cloud_mode = cp.enabled && !cp.model_id.empty();
+    int total_context = cloud_mode ? cp.context_length : settings_.chat().n_ctx;
+    if (cloud_mode) {
+        auto& catalog = llama_gui::core::ModelCatalog::instance();
+        catalog.ensure_loaded();
+        const llama_gui::core::CatalogModelInfo info =
+            catalog.lookup(cp.endpoint_url, cp.model_id);
+        total_context = llama_gui::core::resolve_context_window(
+            info, cp.context_length, 0);
+    }
+    current_metrics_.total_context = total_context;
+    if (prompt_tokens > 0) {
+        current_metrics_.context_used = prompt_tokens;
+    }
+    current_metrics_.remaining_context = std::max(0,
+        current_metrics_.total_context - current_metrics_.context_used - current_metrics_.tokens_generated);
+}
+
 } // namespace ui
 } // namespace llama_gui

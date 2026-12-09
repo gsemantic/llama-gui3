@@ -5,13 +5,70 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <chrono>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <poll.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <cerrno>
 
 namespace fs = std::filesystem;
 
 namespace tim {
+
+std::function<std::string(const std::string&, const std::string&, int,
+                         const std::string&)>
+    rag_search_ex;
+std::function<std::string(const std::string&, const std::string&,
+                         const std::string&)>
+    rag_index_document_ex;
+std::function<std::string(const std::string&)> rag_scope_info;
+std::function<int(const std::string&)> rag_scope_clear;
+std::function<bool(const std::string&)> rag_process_document;
+
+std::string data_dir = ".";
+
+Json g_history = Json::array();
+
+void save_history() {
+    std::error_code ec;
+    fs::path dir = fs::path(data_dir) / "tim_coder";
+    fs::create_directories(dir, ec);
+    fs::path p = dir / "session_state.json";
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << g_history.dump();
+    f.close();
+}
+
+void load_history() {
+    fs::path p = fs::path(data_dir) / "tim_coder" / "session_state.json";
+    std::error_code ec;
+    if (!fs::exists(p, ec)) {
+        g_history = Json::array();
+        return;
+    }
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        g_history = Json::array();
+        return;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    std::string content = ss.str();
+    Json j;
+    std::string err;
+    if (Json::parse(content, j, &err) && j.is_array()) {
+        g_history = j;
+    } else {
+        g_history = Json::array();
+    }
+}
 
 namespace {
 
@@ -42,9 +99,7 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
     std::string cmd = json_string(a, "command");
     if (cmd.empty()) return {"error: missing command", true};
 
-    // Команды выполняются в корне проекта. popen не умеет менять каталог,
-    // поэтому заходим в root внутри самой команды. Кавычки экранируем —
-    // путь может содержать пробелы и одинарные кавычки.
+    // Команды выполняются в корне проекта.
     if (!root.empty()) {
         std::string esc;
         esc.reserve(root.size());
@@ -54,19 +109,85 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         }
         cmd = "cd '" + esc + "' && (" + cmd + ")";
     }
+
+    int timeout_ms = 30000;
+    if (const char* e = std::getenv("TIM_CODER_BASH_TIMEOUT")) {
+        try { timeout_ms = std::stoi(e) * 1000; } catch (...) {}
+        if (timeout_ms <= 0) timeout_ms = 30000;
+    }
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return {"error: pipe failed", true};
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]); close(pipefd[1]);
+        return {"error: fork failed", true};
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+        execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
+
     std::string out;
-    FILE* pipe = ::popen(cmd.c_str(), "r");
-    if (!pipe) return {"error: popen failed", true};
     char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), pipe)) > 0) out.append(buf, n);
-    int rc = ::pclose(pipe);
-    std::ostringstream os;
-    os << out;
-    if (rc != 0) os << "\n[exit code " << (rc >> 8) << "]";
-    std::string text = os.str();
+    auto startt = std::chrono::steady_clock::now();
+    bool timed_out = false;
+    while (true) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - startt).count();
+        if (elapsed >= timeout_ms) { timed_out = true; break; }
+        int remaining = timeout_ms - (int)elapsed;
+        if (remaining <= 0) { timed_out = true; break; }
+        struct pollfd pfd;
+        pfd.fd = pipefd[0];
+        pfd.events = POLLIN;
+        int rc = poll(&pfd, 1, std::min(remaining, 1000));
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rc == 0) continue;
+        if (pfd.revents & POLLIN) {
+            ssize_t n = read(pipefd[0], buf, sizeof(buf));
+            if (n > 0) out.append(buf, n);
+            else if (n == 0) break;
+            else if (errno != EINTR) break;
+        }
+        if (pfd.revents & (POLLHUP | POLLERR)) {
+            ssize_t n;
+            while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) out.append(buf, n);
+            break;
+        }
+    }
+    close(pipefd[0]);
+
+    if (timed_out) {
+        kill(-pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+        std::string text = out;
+        if (text.size() > 30000) text = text.substr(0, 30000) + "\n...[truncated]";
+        return {text + "\n[timeout after " + std::to_string(timeout_ms / 1000) +
+                "s]", true};
+    }
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    std::string text = out;
     if (text.size() > 30000) text = text.substr(0, 30000) + "\n...[truncated]";
-    return {text, rc != 0};
+    std::ostringstream os;
+    os << text;
+    if (rc != 0) os << "\n[exit code " << rc << "]";
+    return {os.str(), rc != 0};
+}
+
 }
 
 ToolResult tool_read(const Json& a, const std::string& root) {
@@ -75,6 +196,8 @@ ToolResult tool_read(const Json& a, const std::string& root) {
     std::string err;
     std::string content = read_file(resolve(root, path).string(), &err);
     if (!err.empty()) return {err, true};
+    if (content.find('\0') != std::string::npos)
+        return {"error: binary file, cannot display as text", true};
     long long offset = json_int(a, "offset", 0);
     long long limit = json_int(a, "limit", 0);
     std::istringstream in(content);
@@ -87,7 +210,9 @@ ToolResult tool_read(const Json& a, const std::string& root) {
         os << (idx + 1) << "\t" << line << "\n";
         ++idx; ++printed;
     }
-    return {os.str(), false};
+    std::string out = os.str();
+    if (out.size() > 30000) out = out.substr(0, 30000) + "\n...[truncated]";
+    return {out, false};
 }
 
 ToolResult tool_write(const Json& a, const std::string& root) {
@@ -178,6 +303,19 @@ ToolResult tool_grep(const Json& a, const std::string& root) {
     size_t hits = 0;
     for (const auto& e : fs::recursive_directory_iterator(base, ec)) {
         if (!e.is_regular_file()) continue;
+        {
+            std::string rel = rel_to(root, e.path());
+            if (rel.rfind(".git/", 0) == 0) continue;
+        }
+        {
+            std::ifstream fbin(e.path(), std::ios::binary);
+            char buf[4096];
+            fbin.read(buf, sizeof(buf));
+            size_t got = (size_t)fbin.gcount();
+            bool binary = false;
+            for (size_t i = 0; i < got; ++i) if (buf[i] == '\0') { binary = true; break; }
+            if (binary) continue;
+        }
         if (hits >= 100) { os << "...[truncated]\n"; break; }
         if (!include.empty() &&
             fnmatch(include.c_str(), e.path().filename().string().c_str(), 0) != 0)
@@ -199,7 +337,348 @@ ToolResult tool_grep(const Json& a, const std::string& root) {
     return {os.str(), false};
 }
 
-} // namespace
+// --- RAG helpers ---
+static bool has_ext(const std::string& name, const std::vector<std::string>& exts) {
+    std::string lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    for (const auto& e : exts) {
+        if (lower.size() >= e.size() &&
+            lower.compare(lower.size() - e.size(), e.size(), e) == 0)
+            return true;
+    }
+    return false;
+}
+
+static std::vector<std::string> split_csv(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : s) {
+        if (c == ',') {
+            if (!cur.empty()) out.push_back(cur);
+            cur.clear();
+        } else if (c != ' ') {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+static const std::vector<std::string>& default_rag_exts() {
+    static const std::vector<std::string> v = {
+        ".cpp", ".h", ".hpp", ".c", ".py", ".js", ".ts", ".java", ".go",
+        ".rs", ".php", ".md", ".txt", ".json", ".yaml", ".yml", ".toml",
+        ".cmake", ".sh"};
+    return v;
+}
+
+static bool skip_dir_name(const std::string& name) {
+    static const std::set<std::string> skip = {
+        ".git", "build", "node_modules", ".vscode", ".config", "_backups",
+        "bench_results", "kv_cache", "external", "deps", "wp_coder",
+        "snapshots", ".mimocode", ".yenisei-bg"};
+    return skip.count(name) > 0;
+}
+
+ToolResult tool_rag_index(const Json& a, const std::string& root) {
+    if (!rag_index_document_ex && !rag_process_document) {
+        return {"error: RAG is not available in this host (no rag functions)",
+                true};
+    }
+    std::string base_str = json_string(a, "root");
+    if (base_str.empty()) base_str = root;
+    fs::path base = base_str.empty() ? fs::path(root) : resolve(root, base_str);
+    std::error_code ec;
+    if (!fs::is_directory(base, ec)) {
+        return {"error: not a directory: " + base.string(), true};
+    }
+
+    std::vector<std::string> exts;
+    std::string ext_arg = json_string(a, "extensions");
+    if (!ext_arg.empty()) exts = split_csv(ext_arg);
+    if (exts.empty()) exts = default_rag_exts();
+
+    long long max_files = json_int(a, "max_files", 500);
+    if (max_files <= 0) max_files = 500;
+
+    // Собираем файлы.
+    std::vector<fs::path> files;
+    for (auto it = fs::recursive_directory_iterator(base, ec);
+         it != fs::recursive_directory_iterator(); ++it) {
+        if (ec) break;
+        if (it->is_directory()) {
+            if (skip_dir_name(it->path().filename().string())) {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (!it->is_regular_file()) continue;
+        if (!has_ext(it->path().filename().string(), exts)) continue;
+        files.push_back(it->path());
+        if ((long long)files.size() >= max_files) break;
+    }
+
+    if (files.empty()) {
+        return {"no matching files to index", false};
+    }
+
+    const std::string scope = "plugin:tim_coder";
+    int ok = 0;
+    int failed = 0;
+    bool truncated = false;
+    std::string trunc_reason;
+    for (const auto& fp : files) {
+        std::string abs = fs::weakly_canonical(fp, ec).string();
+        if (ec || abs.empty()) abs = fs::absolute(fp).string();
+        bool file_ok = false;
+        if (rag_index_document_ex) {
+            std::string resp = rag_index_document_ex(scope, abs, "");
+            tim::Json j;
+            std::string perr;
+            if (tim::Json::parse(resp, j, &perr)) {
+                file_ok = j.get("ok").as_bool(false);
+                if (j.get("truncated").as_bool(false)) {
+                    truncated = true;
+                    std::string r = j.get("reason").as_string();
+                    if (!r.empty()) trunc_reason = r;
+                }
+            }
+        } else if (rag_process_document) {
+            file_ok = rag_process_document(abs);
+        }
+        if (file_ok) ++ok;
+        else ++failed;
+    }
+
+    std::ostringstream s;
+    s << "[indexed " << ok << "/" << files.size() << " files in RAG scope "
+      << scope << "]";
+    if (failed > 0) s << "\n[failed: " << failed << "]";
+    if (truncated)
+        s << "\n[warning: quota/deadline truncated index"
+          << (trunc_reason.empty() ? "" : (": " + trunc_reason)) << "]";
+    if ((long long)files.size() >= max_files)
+        s << "\n[limit reached: max_files=" << max_files
+          << ", index may be partial]";
+    return {s.str(), failed > 0 && ok == 0};
+}
+
+ToolResult tool_rag_query(const Json& a, const std::string& root) {
+    (void)root;
+    if (!rag_search_ex) {
+        // Легаси-путь: rag_build_prompt через host? В tim_coder не прокинут.
+        return {"error: RAG search is not available in this host", true};
+    }
+    std::string query = json_string(a, "query");
+    if (query.empty()) return {"error: missing query", true};
+    int k = static_cast<int>(json_int(a, "k", 8));
+    if (k <= 0) k = 8;
+    if (k > 50) k = 50;
+    std::string path_filter = json_string(a, "path_filter");
+
+    const std::string scope = "plugin:tim_coder";
+    std::string resp = rag_search_ex(scope, query, k, path_filter);
+
+    tim::Json j;
+    std::string perr;
+    if (!tim::Json::parse(resp, j, &perr)) {
+        return {"error: bad RAG response: " + perr, true};
+    }
+    if (!j.get("ok").as_bool(false)) {
+        std::string code = j.get("error").as_string();
+        if (code.empty()) code = j.get("code").as_string();
+        std::string msg = "RAG search failed";
+        if (!code.empty()) msg += " (" + code + ")";
+        // Подсказка по статусу скоупа, если доступно.
+        if (rag_scope_info) {
+            std::string info = rag_scope_info(scope);
+            tim::Json ij;
+            if (tim::Json::parse(info, ij, &perr)) {
+                msg += "\nscope_info: " + info;
+            }
+        }
+        return {msg, true};
+    }
+
+    const tim::Json& chunks = j.get("chunks");
+    if (!chunks.is_array() || chunks.size() == 0) {
+        std::string msg = "no RAG results";
+        if (rag_scope_info) {
+            msg += "\n" + rag_scope_info(scope);
+        }
+        return {msg, false};
+    }
+
+    std::ostringstream os;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const tim::Json& c = chunks.at(i);
+        if (i > 0) os << "\n---\n";
+        std::string fp = c.get("file_path").as_string();
+        int line = c.get("start_line").as_int(0);
+        os << fp;
+        if (line > 0) os << ":" << line;
+        os << "\n" << c.get("content").as_string();
+    }
+    return {os.str(), false};
+}
+
+static const std::string MEMORY_SCOPE = "plugin:tim_coder:memory";
+
+ToolResult tool_memory_search(const Json& a, const std::string& root) {
+    (void)root;
+    if (!rag_search_ex) {
+        return {"error: RAG search is not available in this host", true};
+    }
+    std::string query = json_string(a, "query");
+    if (query.empty()) return {"error: missing query", true};
+    int k = static_cast<int>(json_int(a, "k", 5));
+    if (k <= 0) k = 5;
+    if (k > 20) k = 20;
+
+    std::string resp = rag_search_ex(MEMORY_SCOPE, query, k, "");
+    tim::Json j;
+    std::string perr;
+    if (!tim::Json::parse(resp, j, &perr)) {
+        return {"error: bad RAG response: " + perr, true};
+    }
+    if (!j.get("ok").as_bool(false)) {
+        std::string msg = "memory search failed";
+        std::string code = j.get("error").as_string();
+        if (code.empty()) code = j.get("code").as_string();
+        if (!code.empty()) msg += " (" + code + ")";
+        return {msg, true};
+    }
+    const tim::Json& chunks = j.get("chunks");
+    if (!chunks.is_array() || chunks.size() == 0) {
+        return {"no relevant past-session snippets", false};
+    }
+    std::ostringstream os;
+    os << "[memory hits: " << chunks.size() << "]";
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const tim::Json& c = chunks.at(i);
+        os << "\n---\n";
+        std::string fp = c.get("file_path").as_string();
+        int line = c.get("start_line").as_int(0);
+        os << fp;
+        if (line > 0) os << ":" << line;
+        os << "\n" << c.get("content").as_string();
+    }
+    return {os.str(), false};
+}
+
+ToolResult tool_memory_index(const Json& a, const std::string& root) {
+    (void)a;
+    (void)root;
+    if (!rag_index_document_ex) {
+        return {"error: RAG index is not available in this host", true};
+    }
+    // Индексируем все логи сессий из каталога данных.
+    fs::path base = fs::path(data_dir) / "tim_coder" / "sessions";
+    std::error_code ec;
+    if (!fs::is_directory(base, ec)) {
+        return {"no session logs to index", false};
+    }
+    int ok = 0;
+    int failed = 0;
+    int count = 0;
+    for (auto& e : fs::directory_iterator(base, ec)) {
+        if (!e.is_regular_file()) continue;
+        if (e.path().extension() != ".log") continue;
+        std::string abs = fs::weakly_canonical(e.path(), ec).string();
+        if (ec || abs.empty()) abs = fs::absolute(e.path()).string();
+        std::string resp = rag_index_document_ex(MEMORY_SCOPE, abs, "");
+        tim::Json j;
+        std::string perr;
+        bool file_ok = false;
+        if (tim::Json::parse(resp, j, &perr)) {
+            file_ok = j.get("ok").as_bool(false);
+        }
+        if (file_ok) ++ok;
+        else ++failed;
+        ++count;
+    }
+    std::ostringstream s;
+    s << "[memory indexed " << ok << "/" << count << " session logs]";
+    if (failed > 0) s << "\n[failed: " << failed << "]";
+    if (count == 0) s << "\n[no .log files found]";
+    return {s.str(), failed > 0 && ok == 0};
+}
+
+ToolResult tool_session_list(const Json& a, const std::string& root) {
+    (void)a; (void)root;
+    fs::path base = fs::path(data_dir) / "tim_coder" / "sessions";
+    std::error_code ec;
+    if (!fs::is_directory(base, ec)) return {"no sessions found", false};
+
+    std::vector<std::string> files;
+    for (auto& e : fs::directory_iterator(base, ec)) {
+        if (!e.is_regular_file()) continue;
+        if (e.path().extension() != ".log") continue;
+        files.push_back(e.path().filename().string());
+    }
+    std::sort(files.begin(), files.end());
+    if (files.empty()) return {"no sessions found", false};
+
+    std::ostringstream os;
+    os << "[sessions: " << files.size() << "]";
+    for (const auto& fn : files) {
+        os << "\\n- " << fn;
+        // Извлекаем первую строку user_message для удобства.
+        std::ifstream f(base / fn);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.rfind("user_message: ", 0) == 0) {
+                std::string msg = line.substr(14);
+                if (msg.size() > 80) msg = msg.substr(0, 80) + "...";
+                os << "  (" << msg << ")";
+                break;
+            }
+        }
+    }
+    return {os.str(), false};
+}
+
+ToolResult tool_session_resume(const Json& a, const std::string& root) {
+    (void)root;
+    std::string name = json_string(a, "session");
+    if (name.empty()) return {"error: missing session filename", true};
+
+    fs::path p = fs::path(data_dir) / "tim_coder" / "sessions" / name;
+    std::error_code ec;
+    if (!fs::exists(p, ec)) {
+        // Попробуем как абсолютный путь.
+        p = name;
+        if (!fs::exists(p, ec)) return {"error: session not found: " + name, true};
+    }
+
+    std::ifstream f(p);
+    if (!f) return {"error: cannot open session: " + name, true};
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    std::string content = ss.str();
+    if (content.size() > 12000) content = content.substr(0, 12000) + "\\n...[truncated]";
+
+    // Сбрасываем историю и кладём контекст сессии как системное сообщение.
+    g_history = Json::array();
+    Json sys = Json::object();
+    sys.set("role", Json(std::string("system")));
+    sys.set("content", Json("Resumed session " + name + ":\\n" + content));
+    g_history.push_back(sys);
+
+    // Сохраняем восстановленную историю на диск.
+    save_history();
+
+    return {"loaded session " + name + " into context", false};
+}
+
+ToolResult tool_session_new(const Json& a, const std::string& root) {
+    (void)a; (void)root;
+    g_history = Json::array();
+    save_history();
+    return {"started new session (history cleared)", false};
+}
+
 
 std::vector<ToolSpec> tool_specs() {
     return {
@@ -217,6 +696,20 @@ std::vector<ToolSpec> tool_specs() {
          R"({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]})"},
         {"grep", "Search file contents for a substring. Optional include glob.",
          R"({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"}},"required":["pattern"]})"},
+         {"rag_index", "Index project files into RAG for semantic search. Optional root/extensions/max_files.",
+          R"({"type":"object","properties":{"root":{"type":"string"},"extensions":{"type":"string"},"max_files":{"type":"integer"}}})"},
+         {"rag_query", "Semantic search over the RAG index. Returns relevant code chunks.",
+          R"({"type":"object","properties":{"query":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"}},"required":["query"]})"},
+         {"memory_search", "Search long-term memory (past sessions) for relevant snippets.",
+          R"({"type":"object","properties":{"query":{"type":"string"},"k":{"type":"integer"}},"required":["query"]})"},
+         {"memory_index", "Index past session logs into long-term memory (RAG). No args.",
+          R"({"type":"object","properties":{}})"},
+         {"session_list", "List saved session logs (filenames + first user message).",
+          R"({"type":"object","properties":{}})"},
+         {"session_resume", "Load a saved session log into conversation context.",
+          R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
+          {"session_new", "Start a new session: clear conversation history.",
+           R"({"type":"object","properties":{}})"},
     };
 }
 
@@ -238,16 +731,76 @@ std::string build_tools_json() {
     return arr.dump();
 }
 
+static bool is_valid_utf8(const std::string& s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len = 0;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else return false;
+        if (i + len > s.size()) return false;
+        for (size_t j = 1; j < len; ++j) {
+            if (((unsigned char)s[i + j] & 0xC0) != 0x80) return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
+static std::string sanitize_utf8(const std::string& s) {
+    if (is_valid_utf8(s)) return s;
+    std::string out;
+    out.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = (unsigned char)s[i];
+        size_t len = 0;
+        if (c < 0x80) len = 1;
+        else if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+        else len = 0;
+        bool ok = len > 0 && i + len <= s.size();
+        if (ok) {
+            for (size_t j = 1; j < len; ++j) {
+                if (((unsigned char)s[i + j] & 0xC0) != 0x80) { ok = false; break; }
+            }
+        }
+        if (ok) {
+            out.append(s, i, len);
+            i += len;
+        } else {
+            out += "\\xEF\\xBF\\xBD"; // U+FFFD
+            ++i;
+        }
+    }
+    return out;
+}
+
 ToolResult execute_tool(const std::string& name, const Json& args,
                         const std::string& root) {
-    if (name == "bash") return tool_bash(args, root);
-    if (name == "read") return tool_read(args, root);
-    if (name == "write") return tool_write(args, root);
-    if (name == "edit") return tool_edit(args, root);
-    if (name == "list") return tool_list(args, root);
-    if (name == "glob") return tool_glob(args, root);
-    if (name == "grep") return tool_grep(args, root);
-    return {"error: unknown tool: " + name, true};
+    ToolResult r;
+    if (name == "bash") r = tool_bash(args, root);
+    else if (name == "read") r = tool_read(args, root);
+    else if (name == "write") r = tool_write(args, root);
+    else if (name == "edit") r = tool_edit(args, root);
+    else if (name == "list") r = tool_list(args, root);
+    else if (name == "glob") r = tool_glob(args, root);
+    else if (name == "grep") r = tool_grep(args, root);
+    else if (name == "rag_index") r = tool_rag_index(args, root);
+    else if (name == "rag_query") r = tool_rag_query(args, root);
+    else if (name == "memory_search") r = tool_memory_search(args, root);
+    else if (name == "memory_index") r = tool_memory_index(args, root);
+    else if (name == "session_list") r = tool_session_list(args, root);
+    else if (name == "session_resume") r = tool_session_resume(args, root);
+    else if (name == "session_new") r = tool_session_new(args, root);
+    else return {"error: unknown tool: " + name, true};
+
+    r.text = sanitize_utf8(r.text);
+    return r;
 }
 
 } // namespace tim

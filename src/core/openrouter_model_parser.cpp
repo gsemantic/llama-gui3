@@ -297,6 +297,7 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
             // "error" бывает объектом ({"code","message"}) и просто строкой,
             // например {"success":false,"error":"Access denied by security policy."}
             std::string error_msg;
+            std::string error_type;
             int error_code = -1;
 
             if (error.is_string()) {
@@ -306,6 +307,9 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
                     error_msg = error["message"].get<std::string>();
                 } else if (error.contains("message")) {
                     error_msg = error["message"].dump();
+                }
+                if (error.contains("type") && error["type"].is_string()) {
+                    error_type = error["type"].get<std::string>();
                 }
 
                 // Handle both string and number error codes (Zhipu API returns string "1305")
@@ -329,7 +333,22 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
 
             std::string user_friendly_msg;
 
-            if (error_code == 429) {
+            const bool free_usage_limit =
+                error_type == "FreeUsageLimitError" ||
+                error_msg.find("Free usage limit reached") != std::string::npos;
+
+            if (free_usage_limit) {
+                user_friendly_msg =
+                    "Бесплатные модели OpenCode доступны только в приложении "
+                    "OpenCode (https://opencode.ai).\n\n"
+                    "Через сторонние клиенты (llama-gui) они не работают — "
+                    "используйте платную модель или подписку OpenCode Go "
+                    "(https://opencode.ai/go).\n\n"
+                    "Сообщение провайдера: " + error_msg;
+
+                LOG_ERROR("[CloudParser] Free usage limit: " + error_msg);
+
+            } else if (error_code == 429) {
                 std::string provider_name = "API";
                 std::string model_name = "";
 

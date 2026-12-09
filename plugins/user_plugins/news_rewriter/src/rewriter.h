@@ -35,7 +35,8 @@ std::string build_role_prompt(const RewriteConfig& cfg);
 
 // Пользовательское сообщение (контент одной статьи) — меняется на каждую
 // новость. Содержит {title}→Заголовок: … и {body}→Текст: … .
-std::string build_user_prompt(const Article& src, const RewriteConfig& cfg);
+std::string build_user_prompt(const Article& src, const RewriteConfig& cfg,
+                              bool is_cloud_model = false);
 
 // Полный промпт (роль + контент) — для обратной совместимости и тестов.
 // Равен склейке build_role_prompt + build_user_prompt.
@@ -112,7 +113,8 @@ struct RewriteSeoResult {
 std::string build_combined_role_prompt(const RewriteConfig& cfg);
 
 // Пользовательское сообщение для комбинированного рерайта+SEO: контент статьи.
-std::string build_combined_user_prompt(const Article& src, const RewriteConfig& cfg);
+std::string build_combined_user_prompt(const Article& src, const RewriteConfig& cfg,
+                                       bool is_cloud_model = false);
 
 // Полный комбинированный промпт (роль + контент) — для совместимости/тестов.
 std::string build_combined_prompt(const Article& src, const RewriteConfig& cfg);
@@ -196,7 +198,7 @@ struct TaxonomyResult {
 std::string build_taxonomy_role_prompt(const std::string& language);
 
 // Пользовательское сообщение: сырые рубрики источника + заголовок/текст статьи.
-std::string build_taxonomy_user_prompt(const Article& src);
+std::string build_taxonomy_user_prompt(const Article& src, int max_input_chars = 4000);
 
 // Разбор ответа LLM: ищем первый '{' … последний '}' и парсим JSON
 // {categories:[...], tags:[...]}. Устойчиво к markdown- fences.
@@ -204,7 +206,7 @@ TaxonomyResult parse_taxonomy_response(const std::string& response);
 
 // Перевод таксономии: роль + контент статьи → llm → разбор. Best-effort.
 TaxonomyResult translate_taxonomy(const Article& src, const std::string& role_prompt,
-                                  const LlmFn& llm);
+                                  const LlmFn& llm, int max_input_chars = 4000);
 
 // Перегрузка: роль собирается из language внутри.
 TaxonomyResult translate_taxonomy_with_language(const Article& src,

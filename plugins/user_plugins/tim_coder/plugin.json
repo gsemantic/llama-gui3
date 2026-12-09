@@ -9,7 +9,9 @@
         "chat_access",
         "filesystem_read",
         "filesystem_write",
-        "execution"
+        "execution",
+        "rag_access",
+        "rag_write"
     ],
     "capabilities": [
         "code_generation",

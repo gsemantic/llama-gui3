@@ -109,6 +109,10 @@ void ChatInterface::render_input_area() {
 
     render_attachments();
 
+    /* Состояние агента читаем ДО расчёта высоты: от него зависит,
+     * резервировать ли строку статуса под полем ввода. */
+    const ActiveAgentInfo agent_info = get_active_agent_info();
+
     float input_width = ImGui::GetContentRegionAvail().x;
 
     // Вычисляем высоту поля ввода ТОЧНО по контенту (как в сообщениях)
@@ -121,9 +125,13 @@ void ChatInterface::render_input_area() {
         content_height = min_height;
     }
 
+    /* В режиме агента хостовые метрики не обновляются: текущая генерация
+     * идёт в цикле плагина, а current_metrics_ хранит цифры прошлой
+     * обычной. Показывать их здесь — значит врать о скорости и токенах. */
     const bool show_metrics_line =
-        streaming_active_ || processing_rag_document_ ||
-        current_metrics_.is_measuring || current_metrics_.response_time_seconds > 0;
+        streaming_active_ || processing_rag_document_ || agent_info.busy ||
+        (!agent_info.active &&
+         (current_metrics_.is_measuring || current_metrics_.response_time_seconds > 0));
 
     float field_height = content_height;
     if (user_resized) {
@@ -281,17 +289,15 @@ void ChatInterface::render_input_area() {
     // где нужна.
     const LlamaPluginAgentMode* agent_mode = nullptr;
     LlamaPluginHost* agent_host = nullptr;
-    bool agent_busy = false;
     if (plugin_manager_ && active_agent_mode_index_ >= 0) {
         auto modes = plugin_manager_->get_agent_modes();
         if (active_agent_mode_index_ < static_cast<int>(modes.size())) {
             agent_mode = modes[active_agent_mode_index_].mode;
             agent_host = modes[active_agent_mode_index_].host;
-            if (agent_mode && agent_mode->is_busy) {
-                agent_busy = agent_mode->is_busy(agent_host, agent_mode->user_data) != 0;
-            }
         }
     }
+    const bool agent_busy = agent_info.busy;
+    const std::string& agent_name = agent_info.display_name;
     bool stop_active = streaming_active_ || processing_rag_document_ || agent_busy;
     if (!stop_active) {
         ImGui::BeginDisabled();
@@ -375,8 +381,18 @@ void ChatInterface::render_input_area() {
     }
 
     // Render performance metrics line
-    if (streaming_active_ || processing_rag_document_ || current_metrics_.is_measuring || current_metrics_.response_time_seconds > 0) {
+    if (show_metrics_line) {
         ImGui::Spacing();
+
+        // Агент-плагин работает, но не стримит: без этой строки внизу
+        // оставался только активный «Остановить», и было непонятно,
+        // размышляет модель или запрос потерялся.
+        if (agent_busy && !streaming_active_) {
+            ImGui::TextColored(ImVec4(0.65f, 0.65f, 0.65f, 1.0f),
+                               "⏳ %s: %s", agent_name.empty() ? "Agent" : agent_name.c_str(),
+                               TRF("message.processing", "Processing request..."));
+            ImGui::SameLine();
+        }
 
         // Индикатор чтения RAG-документа
         if (processing_rag_document_) {
@@ -385,8 +401,11 @@ void ChatInterface::render_input_area() {
             ImGui::SameLine();
         }
 
-        // Render performance metrics
-        render_performance_metrics();
+        // Метрики — только вне режима агента: у плагина своих цифр для
+        // этой строки нет, а старые показывать нельзя.
+        if (!agent_info.active) {
+            render_performance_metrics();
+        }
     }
 
     ImGui::EndChild();

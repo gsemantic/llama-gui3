@@ -53,34 +53,57 @@ void MainWindow::render_status_bar() {
         ImGui::Text(TRF("status.model", "Model: %s"), model_name.c_str());
     }
 
-    // Performance metrics (скорость, токены, время, контекст)
+    /* Режим агента-плагина. У плагина свой цикл запросов, и хостовые
+     * метрики (current_metrics_) он не обновляет. Если не различать эти
+     * режимы, строка состояния показывает цифры прошлой обычной
+     * генерации — то есть не то, что происходит сейчас. */
     if (chat_interface_) {
-        const auto& m = chat_interface_->get_performance_metrics();
-        if (m.is_measuring) {
+        const auto agent = chat_interface_->get_active_agent_info();
+        /* Tim Coder: строка состояния должна выглядеть как в Normal-режиме
+         * (модель, скорость, токены, контекст) — без отдельной надписи
+         * «Agent: …». Для остальных плагинных агентов сохраняем прежнее
+         * поведение: у них свой цикл запросов, и хостовые метрики stale. */
+        const bool tim_coder_mode = agent.active &&
+            (agent.display_name == "Tim Coder" || agent.display_name == "tim_coder");
+        if (agent.active && !tim_coder_mode) {
             ImGui::SameLine();
-            if (m.total_context > 0) {
+            if (agent.busy) {
                 ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.0f, 1.0f),
-                    TRF("performance.generating_short", "Generating: %d tok | %.1f tok/s | %ds | Context: %d/%d"),
-                    m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
-                    m.context_used + m.tokens_generated, m.total_context);
+                    TRF("status.agent_working", "⏳ %s: working..."),
+                    agent.display_name.empty() ? "Agent" : agent.display_name.c_str());
             } else {
-                ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.0f, 1.0f),
-                    TRF("performance.generating_short_noctx", "Generating: %d tok | %.1f tok/s | %ds | Context: %d"),
-                    m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
-                    m.context_used + m.tokens_generated);
+                ImGui::TextColored(ImVec4(0.6f, 0.8f, 0.6f, 1.0f),
+                    TRF("status.agent_idle", "Agent: %s"),
+                    agent.display_name.empty() ? "Agent" : agent.display_name.c_str());
             }
-        } else if (m.response_time_seconds > 0) {
-            ImGui::SameLine();
-            if (m.total_context > 0) {
-                ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.0f),
-                    TRF("performance.completed_short", "✓ %d tok | %.1f tok/s | %ds | Context: %d/%d"),
-                    m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
-                    m.context_used, m.total_context);
-            } else {
-                ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.0f),
-                    TRF("performance.completed_short_noctx", "✓ %d tok | %.1f tok/s | %ds | Context: %d"),
-                    m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
-                    m.context_used);
+        } else {
+            const auto& m = chat_interface_->get_performance_metrics();
+            if (m.is_measuring) {
+                ImGui::SameLine();
+                if (m.total_context > 0) {
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.0f, 1.0f),
+                        TRF("performance.generating_short", "Generating: %d tok | %.1f tok/s | %ds | Context: %d/%d"),
+                        m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
+                        m.context_used + m.tokens_generated, m.total_context);
+                } else {
+                    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.0f, 1.0f),
+                        TRF("performance.generating_short_noctx", "Generating: %d tok | %.1f tok/s | %ds | Context: %d"),
+                        m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
+                        m.context_used + m.tokens_generated);
+                }
+            } else if (m.response_time_seconds > 0) {
+                ImGui::SameLine();
+                if (m.total_context > 0) {
+                    ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.0f),
+                        TRF("performance.completed_short", "✓ %d tok | %.1f tok/s | %ds | Context: %d/%d"),
+                        m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
+                        m.context_used, m.total_context);
+                } else {
+                    ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1.0f),
+                        TRF("performance.completed_short_noctx", "✓ %d tok | %.1f tok/s | %ds | Context: %d"),
+                        m.tokens_generated, m.tokens_per_second, static_cast<int>(m.response_time_seconds),
+                        m.context_used);
+                }
             }
         }
     }

@@ -240,6 +240,11 @@ void Worker::set_llm_retry_policy(const RetryPolicy& retry) {
     llm_retry_policy_ = retry;
 }
 
+void Worker::set_cloud_checker(std::function<bool()> cb) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    cloud_checker_ = std::move(cb);
+}
+
 void Worker::debug_force_schedule_due() {
     post(Command{CmdType::DebugForceDue});
 }
@@ -400,7 +405,9 @@ std::chrono::seconds rate_limit_backoff(int attempt) {
 // повторных, короткий backoff). Ошибки LLM транзиентны (модель могла не
 // ответить), поэтому не отбрасываем статью с первой попытки. Возвращает false,
 // когда попытки исчерпаны или обход прерван пользователем (a.error заполнена).
-bool Worker::rewrite(Article& a, const Config& cfg) {
+bool Worker::rewrite(Article& a, const Config& cfg_in) {
+    Config cfg = cfg_in;
+    if (is_cloud_model_.load(std::memory_order_relaxed)) cfg.rewrite.max_input_chars = 0;
     if (!llm_) return true;   // рерайт не настроен — экспортируем оригинал
 
     // Не отправляем пустой/нераспознанный материал в LLM: перегруженная модель
@@ -482,7 +489,8 @@ bool Worker::rewrite(Article& a, const Config& cfg) {
             a.body_original.empty())
             return;
         if (!llm_) return;
-        TaxonomyResult tr = translate_taxonomy(a, role_taxonomy_, llm_);
+        TaxonomyResult tr = translate_taxonomy(a, role_taxonomy_, llm_,
+            is_cloud_model_.load(std::memory_order_relaxed) ? 0 : 4000);
         if (tr.ok) {
             a.categories_ru = tr.categories;
             a.tags_ru = tr.tags;
@@ -618,7 +626,9 @@ bool Worker::rewrite(Article& a, const Config& cfg) {
 
 // Полный экспорт статьи: рерайт (если LLM настроен) + запись через активный
 // Sink + дедупликация. Возвращает true, если статья успешно завершена.
-bool Worker::export_article(const Config& cfg, Article& a) {
+bool Worker::export_article(const Config& cfg_in, Article& a) {
+    Config cfg = cfg_in;
+    if (is_cloud_model_.load(std::memory_order_relaxed)) cfg.rewrite.max_input_chars = 0;
     // Рерайт (с ретраями, как в чате)
     if (!rewrite(a, cfg)) {
         a.status = TaskStatus::Error;
@@ -773,7 +783,18 @@ void Worker::loop() {
     }
 }
 
-void Worker::process_run(const Config& cfg) {
+void Worker::process_run(const Config& cfg_in) {
+    // Определяем, облачная ли модель: для неё не применяем искусственную
+    // обрезку контекста (max_input_chars) — действует только лимит провайдера.
+    std::function<bool()> checker;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        checker = cloud_checker_;
+    }
+    const bool cloud = checker ? checker() : is_cloud_model_.load(std::memory_order_relaxed);
+    is_cloud_model_.store(cloud, std::memory_order_relaxed);
+    Config cfg = cfg_in;
+    if (cloud) cfg.rewrite.max_input_chars = 0;
     {
         std::lock_guard<std::mutex> lock(data_mutex_);
         if (state_.running) {

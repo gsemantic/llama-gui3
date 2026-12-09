@@ -6,6 +6,7 @@
 
 #include "json.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -29,5 +30,28 @@ std::string build_tools_json();
 // Выполнить инструмент. name — имя функции, args — разобранные аргументы.
 ToolResult execute_tool(const std::string& name, const Json& args,
                         const std::string& root);
+
+// --- Мост к RAG хоста (заполняется plugin_main при init) ---
+extern std::function<std::string(const std::string& scope,
+                                const std::string& query, int k,
+                                const std::string& path_filter)>
+    rag_search_ex;
+extern std::function<std::string(const std::string& scope,
+                                const std::string& path,
+                                const std::string& opts_json)>
+    rag_index_document_ex;
+extern std::function<std::string(const std::string& scope)> rag_scope_info;
+extern std::function<int(const std::string& scope)> rag_scope_clear;
+extern std::function<bool(const std::string& path)> rag_process_document;
+
+// Каталог данных хоста (заполняется plugin_main при init).
+extern std::string data_dir;
+
+// История диалога (память между запросами) — общая для плагина.
+extern Json g_history;
+
+// Сохранить/загрузить историю диалога в локальный файл (session_state.json).
+void save_history();
+void load_history();
 
 } // namespace tim

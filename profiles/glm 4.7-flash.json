@@ -76,7 +76,7 @@
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
         "provider_name": "agnes",
-        "reasoning_budget": 0,
+        "reasoning_budget": 12462,
         "reasoning_enabled": true,
         "recent_models": [
             {
@@ -85,49 +85,29 @@
                 "provider_name": "agnes"
             },
             {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "deepseek-flash",
+                "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "id": "reflection/beam-contributor",
+                "provider_name": "kilo gateway"
+            },
+            {
+                "endpoint_url": "https://openrouter.ai/api/v1",
+                "id": "particle-ai/particle-1:free",
+                "provider_name": "OpenRouter"
+            },
+            {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1/",
                 "id": "agnes-2.5-flash",
-                "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
-                "id": "agnes-2.5-pro-theta",
-                "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
-                "id": "agnes-3.0-pro",
                 "provider_name": "agnes"
             },
             {
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
                 "id": "baidu/ernie-5.5-flash-preview:free",
                 "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-flash",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://gen.pollinations.ai/v1",
-                "id": "community/morriszdweck/glm-5.3-flash-free",
-                "provider_name": "Pollinations"
-            },
-            {
-                "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "particle-ai/particle-1:free",
-                "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "yenisei-max",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://gen.pollinations.ai/v1",
-                "id": "openai-fast",
-                "provider_name": "Pollinations"
             }
         ],
         "saved_providers": [
@@ -205,6 +185,10 @@
     "custom": {
         "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
         "news_rewriter.config": "{\"max_age_hours\":10,\"max_items_per_source\":3,\"max_retries\":3,\"network\":{\"extra_headers\":\"\",\"proxy\":\"\",\"timeout_seconds\":20,\"user_agent\":\"news_rewriter/1.0\"},\"rewrite\":{\"language\":\"ru\",\"max_input_chars\":12000,\"max_words\":0,\"prompt_template\":\"Тебе дана РОВНО ОДНА новость (один материал). Перепиши её своими словами, сохранив все факты. НЕ делай обзор, сводку или дайджест и НЕ объединяй с другими материалами. Язык: {language}. Тон: {tone}.\\n\\nПравила:\\n- На входе — одна статья, на выходе — тоже РОВНО ОДНА переписанная статья (число рерайтов всегда равно числу оригиналов).\\n- Сохрани относящиеся к ЭТОЙ новости заголовок, дату и фото: они передаются отдельно и не входят в текст.\\n- Формат ответа: первая строка — переписанный заголовок, затем пустая строка, затем переписанный текст новости.\\n\\nЗаголовок: {title}\\nТекст: {body}\",\"seo\":{\"combine_with_rewrite\":true,\"enabled\":true,\"prompt_template\":\"Ты — SEO-редактор. По переписанной новости верни ТОЛЬКО валидный JSON без пояснений и без markdown-разметки, в точности такого вида:\\n{\\\"focus_keyword\\\":\\\"...\\\",\\\"meta_description\\\":\\\"...\\\",\\\"seo_title\\\":\\\"...\\\"}\\nПравила:\\n- focus_keyword — ключевая фраза из текста, 2-4 слова, строго в нижнем регистре, на языке статьи;\\n- meta_description — одно предложение, 150-160 символов, без кавычек по краям, описывает суть новости;\\n- seo_title — до 60 символов, привлекательный, с ключевым словом в начале (может совпадать с заголовком).\\nОтвет строго JSON.\\n\\nЯзык: {language}\\nЗаголовок: {title}\\nТекст: {body}\"},\"tone\":\"нейтральный\"},\"schedule_minutes\":0,\"sink\":{\"output_dir\":\"/home/alex/Desktop/rerait/\",\"params\":{\"api_key\":\"\",\"app_password\":\"\",\"author\":0,\"categories\":[1],\"excerpt\":\"\",\"featured_image\":\"\",\"max_retries\":5,\"post_type\":\"posts\",\"retry_delay_ms\":1000,\"site_url\":\"https://gsemantic.ru/\",\"slug\":\"\",\"status\":\"draft\",\"tags\":[],\"timeout_seconds\":20,\"url\":\"\",\"username\":\"\",\"verify_site_state\":true},\"type\":\"wordpress\"},\"sources\":[{\"enabled\":true,\"extract\":{\"body_marker\":\"\",\"title_marker\":\"\"},\"preview\":true,\"type\":\"page\",\"url\":\"https://zebra-tv.ru/\"}]}",
+        "tim_coder.max_steps": "30",
+        "tim_coder.project_root": "/home/alex/projects/anna",
+        "tim_coder.skills_dir": "plugins/tim_coder/skills",
+        "tim_coder.textual_tool_calls": "1",
         "wp_coder.active_module": "\"wordpress\"",
         "wp_coder.active_skills": "\"github,wp_theme,site_replication,wp_hook,wp_database,wp_media,wp_plugin_boilerplate,wp_git,wp_setup\"",
         "wp_coder.agent_system_prompt": "\"\"",
@@ -312,16 +296,16 @@
     },
     "model_performance": {
         "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf": {
-            "avg_context_used": 124,
-            "avg_response_time_ms": 463.25,
-            "avg_tokens_generated": 63,
-            "avg_tokens_per_second": 1595.29,
-            "first_used": "Thu Dec  3 13:29:19 2026",
-            "last_used": "Thu Dec  3 13:29:19 2026",
+            "avg_context_used": 114,
+            "avg_response_time_ms": 427.93,
+            "avg_tokens_generated": 59,
+            "avg_tokens_per_second": 1456.67,
+            "first_used": "Wed Dec  9 09:59:56 2026",
+            "last_used": "Wed Dec  9 09:59:56 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,
-            "total_generations": 76
+            "total_generations": 77
         }
     },
     "output": {

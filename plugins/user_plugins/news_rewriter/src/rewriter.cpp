@@ -100,9 +100,12 @@ std::string build_role_prompt(const RewriteConfig& cfg) {
     return build_role_from_template(cfg.prompt_template, cfg, /*with_max_words=*/true);
 }
 
-std::string build_user_prompt(const Article& src, const RewriteConfig& cfg) {
-    std::string p = "Заголовок: " + src.title_original + "\nТекст: " +
-           truncate_input(src.body_original, cfg.max_input_chars);
+std::string build_user_prompt(const Article& src, const RewriteConfig& cfg,
+                              bool is_cloud_model) {
+    std::string body = is_cloud_model
+        ? src.body_original
+        : truncate_input(src.body_original, cfg.max_input_chars);
+    std::string p = "Заголовок: " + src.title_original + "\nТекст: " + body;
     if (!src.author_original.empty()) {
         p += "\nАвтор оригинала: " + src.author_original;
         if (has_cyrillic(src.author_original)) {
@@ -588,8 +591,9 @@ std::string build_combined_role_prompt(const RewriteConfig& cfg) {
     return role;
 }
 
-std::string build_combined_user_prompt(const Article& src, const RewriteConfig& cfg) {
-    return build_user_prompt(src, cfg);
+std::string build_combined_user_prompt(const Article& src, const RewriteConfig& cfg,
+                                       bool is_cloud_model) {
+    return build_user_prompt(src, cfg, is_cloud_model);
 }
 
 std::string build_combined_prompt(const Article& src, const RewriteConfig& cfg) {
@@ -835,10 +839,14 @@ std::string build_taxonomy_role_prompt(const std::string& language) {
         "{\"categories\":[\"Мир > Европа\"],\"tags\":[\"Евросоюз\",\"саммит\"]}";
 }
 
-std::string build_taxonomy_user_prompt(const Article& src) {
+std::string build_taxonomy_user_prompt(const Article& src, int max_input_chars) {
     std::string p = "Язык статьи: " + src.language + "\n";
     p += "Заголовок: " + src.title_original + "\n";
-    p += "Текст: " + truncate_input(src.body_original, 4000) + "\n\n";
+    if (max_input_chars <= 0) {
+        p += "Текст: " + src.body_original + "\n\n";
+    } else {
+        p += "Текст: " + truncate_input(src.body_original, max_input_chars) + "\n\n";
+    }
     if (!src.categories_original.empty()) {
         p += "Исходные рубрики/теги источника:\n";
         for (const auto& c : src.categories_original) {
@@ -940,7 +948,7 @@ TaxonomyResult parse_taxonomy_response(const std::string& response) {
 }
 
 TaxonomyResult translate_taxonomy(const Article& src, const std::string& role_prompt,
-                                  const LlmFn& llm) {
+                                  const LlmFn& llm, int max_input_chars) {
     TaxonomyResult result;
     if (!llm) {
         result.error = "LLM не настроен";
@@ -950,7 +958,7 @@ TaxonomyResult translate_taxonomy(const Article& src, const std::string& role_pr
         result.error = "нет данных для перевода таксономии";
         return result;
     }
-    const std::string user = build_taxonomy_user_prompt(src);
+    const std::string user = build_taxonomy_user_prompt(src, max_input_chars);
     std::string response, llm_error;
     if (!llm(role_prompt, user, response, llm_error)) {
         result.error = llm_error.empty() ? "LLM недоступен" : llm_error;

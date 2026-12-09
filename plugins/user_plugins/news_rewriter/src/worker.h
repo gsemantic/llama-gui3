@@ -118,6 +118,7 @@ public:
     void set_fetcher(std::unique_ptr<IFetch> fetcher);  // тесты: подмена загрузчика
     void set_llm(LlmFn llm);              // main-поток: рерайт (только worker)
     void set_data_dir(const std::string& data_dir);  // main: корень Storage
+    void set_cloud_checker(std::function<bool()> cb); // main: определение облачной модели
     void set_retry_policy(const RetryPolicy& retry);  // тесты: ретраи без пауз
     void set_llm_retry_policy(const RetryPolicy& retry);  // тесты: ретраи LLM без пауз
     void debug_force_schedule_due();      // тесты: авто-запуск немедленно
@@ -172,6 +173,8 @@ private:
     LogFn log_callback_;
     std::unique_ptr<IFetch> fetcher_;
     LlmFn llm_;
+    std::atomic<bool> is_cloud_model_{false}; // облачная модель => без искусственной обрезки контекста
+    std::function<bool()> cloud_checker_;      // определение облачности (из main-потока/хоста)
     // Роли (системные промпты) — собираются ОДИН раз в начале обхода
     // (process_run) и переиспользуются для всех статей, чтобы не пересобирать
     // и не переотправлять модели идентичные инструкции (промпт-роль).

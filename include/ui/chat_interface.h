@@ -195,11 +195,30 @@ public:
     };
     const PerformanceMetrics& get_performance_metrics() const { return current_metrics_; }
 
+    // Обновить метрики производительности из вызова LLM агента-плагина
+    // (Tim Coder и др.), чтобы строка состояния в режиме агента показывала
+    // реальные цифры, как в Normal-режиме.
+    void update_performance_metrics_from_agent(int prompt_tokens, int completion_tokens, double elapsed_seconds);
+
     // Settings access
     const Settings& get_settings() const { return settings_; }
 
     /* Установить режим агента по имени (для команд/CLI без GUI). */
     void set_active_agent_mode(const std::string& name);
+
+    /* Состояние активного режима агента-плагина.
+     *
+     * Нужно и индикатору ожидания в чате, и нижней строке состояния.
+     * Плагинный агент работает в своём цикле и не обновляет хостовые
+     * метрики (токены/ток-в-секунду), поэтому без этих данных в статусной
+     * строке оставались бы цифры прошлой обычной генерации — то есть
+     * строка показывала бы не то, что происходит сейчас. */
+    struct ActiveAgentInfo {
+        bool active = false;
+        bool busy = false;
+        std::string display_name;
+    };
+    ActiveAgentInfo get_active_agent_info() const;
 
 private:
     void render_message_list();

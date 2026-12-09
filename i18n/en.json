@@ -282,6 +282,8 @@
     "status.server_stopped": "Server: Stopped",
     "status.cloud": "Cloud: %s",
     "status.model": "Model: %s",
+    "status.agent_working": "⏳ %s: working...",
+    "status.agent_idle": "Agent: %s",
 
     "chat.title": "Conversation: %s",
     "chat.no_active_conversation": "No active conversation. Start a new chat to begin.",

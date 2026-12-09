@@ -53,6 +53,7 @@ public:
     // Массив
     size_t size() const { return type_ == Type::Array ? arr_.size() : 0; }
     const Json& at(size_t i) const { return arr_.at(i); }
+    Json& at(size_t i) { return arr_.at(i); }
     void push_back(Json v) { type_ = Type::Array; arr_.push_back(std::move(v)); }
 
     // Объект

@@ -36,6 +36,8 @@ target_include_directories(tim_coder PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${PROJECT_ROOT}/include
+    ${PROJECT_ROOT}/external/imgui
+    ${PROJECT_ROOT}/external/imgui/backends
 )
 
 find_package(Threads REQUIRED)
@@ -88,8 +90,10 @@ if(TIM_CODER_BUILD_LIVE_HARNESS)
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${PROJECT_ROOT}/include
+        ${PROJECT_ROOT}/external/imgui
+        ${PROJECT_ROOT}/external/imgui/backends
     )
-    target_link_libraries(tim_coder_live_harness PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(tim_coder_live_harness PRIVATE Threads::Threads ${CMAKE_DL_LIBS} imgui_lib)
     find_package(CURL QUIET)
     if(CURL_FOUND)
         target_link_libraries(tim_coder_live_harness PRIVATE CURL::libcurl)

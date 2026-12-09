@@ -300,6 +300,8 @@
     "status.server_stopped": "Сервер: остановлен",
     "status.cloud": "Облако: %s",
     "status.model": "Модель: %s",
+    "status.agent_working": "⏳ %s: работает…",
+    "status.agent_idle": "Агент: %s",
 
     "chat.title": "Беседа: %s",
     "chat.no_active_conversation": "Нет активной беседы. Начните новый чат, чтобы начать.",

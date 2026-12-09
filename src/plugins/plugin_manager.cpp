@@ -26,6 +26,7 @@
 #include "site_parser/site_parser.h"
 
 #include <nlohmann/json.hpp>
+#include <chrono>
 
 #include <cstdlib>
 #include <cstring>
@@ -1421,11 +1422,27 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
      * сделала бы защиту фиктивной. Второе закрытие на один вызов дало бы
      * плагину два события Finish и два хвоста в истории. */
     auto done_sent = std::make_shared<std::atomic<bool>>(false);
-    auto finish = [bridge, done_sent, user_data, on_done](const std::string& err) {
+    const auto stream_start = std::chrono::steady_clock::now();
+    auto finish = [bridge, done_sent, user_data, on_done, stream_start, pd](const std::string& err) {
         bool expected = false;
         if (!done_sent->compare_exchange_strong(expected, true)) return;
         unregister_stream(user_data);
         const std::string json = bridge->done_json(err);
+        // Обновляем хостовые метрики производительности, чтобы строка
+        // состояния в режиме агента (Tim Coder) показывала реальные цифры.
+        if (auto* ci = pd->manager->subsystems.chat_interface) {
+            try {
+                auto j = nlohmann::json::parse(json);
+                if (j.value("ok", 0) == 1) {
+                    int pt = j.value("prompt_tokens", 0);
+                    int ct = j.value("completion_tokens", 0);
+                    double elapsed = std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - stream_start).count();
+                    ci->update_performance_metrics_from_agent(pt, ct, elapsed);
+                }
+            } catch (...) {
+            }
+        }
         on_done(user_data, json.c_str());
     };
 

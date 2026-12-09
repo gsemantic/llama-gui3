@@ -111,6 +111,29 @@ void ChatInterface::render(bool* visible) {
     ImGui::End();
 }
 
+ChatInterface::ActiveAgentInfo ChatInterface::get_active_agent_info() const {
+    ActiveAgentInfo info;
+    if (!plugin_manager_ || active_agent_mode_index_ < 0) return info;
+
+    auto modes = plugin_manager_->get_agent_modes();
+    if (active_agent_mode_index_ >= static_cast<int>(modes.size())) return info;
+
+    const auto& m = modes[active_agent_mode_index_];
+    if (!m.mode) return info;
+
+    info.active = true;
+    if (m.mode->display_name && *m.mode->display_name) {
+        info.display_name = m.mode->display_name;
+    } else if (m.mode->name && *m.mode->name) {
+        info.display_name = m.mode->name;
+    } else {
+        info.display_name = "Agent";
+    }
+    info.busy = m.mode->is_busy &&
+                m.mode->is_busy(m.host, m.mode->user_data) != 0;
+    return info;
+}
+
 void ChatInterface::render_message_list() {
     // Высота input area = 5 строк текста + кнопки + отступы (должна совпадать с render_input_area)
     // +4px запас на рамку MessagesScroll и padding окна Chat
@@ -483,6 +506,14 @@ void ChatInterface::render_message_list() {
         }
     }
 
+    /* Агент-плагин не пользуется хостовым стримингом: пока он работает,
+     * streaming_active_ ложно, и в ленте не появлялось ни строчки — со
+     * стороны это выглядело как «запрос ушёл в никуда». Показываем тот же
+     * индикатор ожидания, что и при обычной генерации, по признаку is_busy. */
+    const ActiveAgentInfo agent_info = get_active_agent_info();
+    const bool agent_busy = !streaming_active_ && agent_info.active && agent_info.busy;
+    const std::string& agent_name = agent_info.display_name;
+
     if (streaming_active_) {
         ImGui::BeginGroup();
 
@@ -519,6 +550,24 @@ void ChatInterface::render_message_list() {
 
         // Принудительная прокрутка вниз при каждом кадре стриминга
         ImGui::SetScrollHereY(1.0f);
+    } else if (agent_busy) {
+        ImGui::BeginGroup();
+
+        ImGui::TextColored(AGENT_STATUS_COLOR, "⏳ %s: %s",
+                           agent_name.c_str(),
+                           TRF("message.processing", "Processing request..."));
+        ImGui::SameLine();
+
+        static float agent_dots_time = 0.0f;
+        agent_dots_time += ImGui::GetIO().DeltaTime;
+        int dots = static_cast<int>(agent_dots_time * 2.0f) % 3;
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%.*s", dots + 1, "...");
+
+        ImGui::EndGroup();
+
+        /* Пока человек у низа ленты — держим индикатор в поле зрения.
+         * Если он сам ушёл выше, не дёргаем прокрутку (auto_scroll_). */
+        if (auto_scroll_) ImGui::SetScrollHereY(1.0f);
     }
 
     /* Запоминаем позицию для восстановления после сворачивания окна.

@@ -25,6 +25,8 @@ struct LlmTurn {
     std::string finish_reason;
     std::string error;
     bool tools_rejected = false;
+    long long prompt_tokens = 0;
+    long long completion_tokens = 0;
     std::vector<ToolCall> tool_calls;
 };
 

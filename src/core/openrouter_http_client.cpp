@@ -2,6 +2,7 @@
 #include "../../include/core/logger.h"
 #include "../../include/core/net_utils.h"
 #include <chrono>
+#include <cstring>
 #include <iostream>
 
 namespace llama_gui {
@@ -32,8 +33,52 @@ OpenRouterHttpClient::~OpenRouterHttpClient() {
 
 void OpenRouterHttpClient::set_base_url(const std::string& url) {
     base_url_ = url;
-    if (!base_url_.empty() && base_url_.back() == '/') {
-        base_url_.pop_back();
+
+    auto is_space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    auto rtrim = [&]() {
+        while (!base_url_.empty() && is_space(base_url_.back())) {
+            base_url_.pop_back();
+        }
+    };
+    auto strip_trailing = [&]() {
+        // Пользователи часто вставляют в настройках полный URL endpoint'а,
+        // например ".../v1/chat/completions." — с завершающей точкой из
+        // скопированного текста. build_url() добавляет endpoint ещё раз,
+        // поэтому такой base_url давал ".../chat/completions./chat/completions"
+        // и 404. Здесь оставляем только базовый префикс.
+        for (;;) {
+            rtrim();
+            bool changed = false;
+            if (!base_url_.empty() && base_url_.back() == '/') {
+                base_url_.pop_back();
+                changed = true;
+            }
+            if (!base_url_.empty() && base_url_.back() == '.') {
+                base_url_.pop_back();
+                changed = true;
+            }
+            static const char* const kSuffixes[] = {
+                "/chat/completions", "/chat/completion", "/completions"};
+            if (!changed) {
+                for (const char* suffix : kSuffixes) {
+                    const size_t n = std::strlen(suffix);
+                    if (base_url_.size() >= n &&
+                        base_url_.compare(base_url_.size() - n, n, suffix) == 0) {
+                        base_url_.erase(base_url_.size() - n);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+    };
+    strip_trailing();
+
+    if (base_url_.empty()) {
+        base_url_ = "https://openrouter.ai/api/v1";
     }
 }
 

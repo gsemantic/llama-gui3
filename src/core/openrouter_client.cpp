@@ -32,8 +32,23 @@ static bool has_non_space(const std::string& s) {
     return false;
 }
 
-static bool is_valid_utf8(const std::string& s) {
-    size_t i = 0;
+/* OpenCode отдаёт на бесплатные модели FreeUsageLimitError: они доступны
+ * только в самом клиенте OpenCode, а не через прямой API. Это не короткий
+ * rate-limit — retry-after может быть несколько часов, поэтому повторять
+ * запрос бессмысленно, а сообщение должно объяснять реальную причину. */
+static bool is_free_usage_limit_body(const std::string& body) {
+    return body.find("FreeUsageLimitError") != std::string::npos ||
+           body.find("Free usage limit reached") != std::string::npos;
+}
+
+static const char* free_usage_limit_message() {
+    return "Бесплатные модели OpenCode доступны только в приложении OpenCode "
+           "(https://opencode.ai). Через сторонние клиенты (llama-gui) они "
+           "не работают — используйте платную модель или подписку "
+           "OpenCode Go (https://opencode.ai/go).";
+}
+
+static bool is_valid_utf8(const std::string& s) {    size_t i = 0;
     while (i < s.size()) {
         unsigned char c = s[i];
         int seq_len = 0;
@@ -457,6 +472,13 @@ OpenRouterCompletionResponse OpenRouterClient::complete(const OpenRouterRequestP
             continue;
         }
 
+        if (http_code == 429 && is_free_usage_limit_body(response_str)) {
+            resp.success = false;
+            resp.content.clear();
+            resp.error = free_usage_limit_message();
+            return resp;
+        }
+
         if (http_code == 429) {
             resp.success = false;
             resp.content.clear();
@@ -543,6 +565,7 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
      * и по нему запрос повторяется, как по сетевому сбою. */
     bool any_meaningful_delivered = false;
     bool gave_up = false;
+    bool free_limit_hit = false;
     std::string last_error_message;
 
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
@@ -554,6 +577,7 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
         bool delivered_meaningful = false;
         bool failed = false;
         bool retryable = false;
+        bool free_limit_error = false;
         std::string error_message;
         /* Размышление приходит отдельным каналом. Модели вроде
          * reflection/beam-free (kilo) кладут в reasoning_content весь
@@ -565,13 +589,16 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
         bool saw_tool = false;
 
         http_client_.make_streaming_request("chat/completions", body,
-            [this, &callback, on_tool, on_reasoning, &delivered_meaningful, &any_meaningful_delivered, &failed, &retryable, &error_message, &acc_usage, attempt,
+            [this, &callback, on_tool, on_reasoning, &delivered_meaningful, &any_meaningful_delivered, &failed, &retryable, &error_message, &free_limit_error, &acc_usage, attempt,
              &reasoning_text, &saw_content, &saw_tool, agent_request](
                 const std::string& data, bool is_error, bool is_done, bool is_retryable) {
                 if (is_done) {
                     if (is_error) {
                         failed = true;
                         retryable = is_retryable;
+                        if (is_free_usage_limit_body(data)) {
+                            free_limit_error = true;
+                        }
                         if (!data.empty()) {
                             OpenRouterCompletionResponse parsed = model_parser_.parse_completion_response(data);
                             error_message = parsed.error.empty() ? data : parsed.error;
@@ -716,6 +743,17 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
             return true;
         }
 
+        /* FreeUsageLimitError — политика провайдера, а не временная
+         * перегрузка: бесплатные модели OpenCode не обслуживаются вне
+         * клиента OpenCode. Не ретраим и не уходим в не-стриминговый
+         * фолбэк, иначе пользователь ждёт впустую несколько минут. */
+        if (free_limit_error) {
+            free_limit_hit = true;
+            gave_up = true;
+            last_error_message = free_usage_limit_message();
+            break;
+        }
+
         // Ошибка не транзиентная или попытки закончились - выходим из цикла,
         // возможно попробуем не-streaming запрос (см. ниже)
         if (!retryable || attempt == kMaxAttempts - 1) {
@@ -742,7 +780,7 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
     // запрос проходит. Если стриминг так и не дал ЗНАЧИМОГО содержимого
     // (в том числе — дал одни пробелы) — пробуем один раз без stream и
     // отдаём ответ одним куском.
-    if (!any_meaningful_delivered && !aborted_.load()) {
+    if (!any_meaningful_delivered && !aborted_.load() && !free_limit_hit) {
         std::cout << "[CloudClient] any_meaningful_delivered=false, fallback to non-streaming" << std::endl;
         std::cout << "[CloudClient] Streaming failed - retrying as non-streaming request" << std::endl;
         OpenRouterRequestParams fb = params;
@@ -807,6 +845,10 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
     }
 
     if (gave_up) {
+        if (free_limit_hit) {
+            callback(last_error_message, true);
+            return false;
+        }
         if (http_client_.last_http_code() == 429) {
             last_error_message =
                 "HTTP 429: лимит запросов провайдера — подождите около минуты";

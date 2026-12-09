@@ -1,6 +1,7 @@
 // agent.h — агент-цикл tim_coder: LLM ↔ инструменты до финального ответа.
 #pragma once
 
+#include "json.h"
 #include "llm.h"
 
 #include <atomic>
@@ -12,12 +13,18 @@ namespace tim {
 struct AgentConfig {
     std::string root;       // корень проекта
     std::string skills_dir; // каталог markdown-навыков
-    int max_steps = 12;     // предохранитель от бесконечного цикла
+    int max_steps = 30;     // предохранитель от бесконечного цикла
+    Json history = Json::array(); // история предыдущих ходов (для памяти в рамках сессии)
     // Разбирать ТЕКСТОВЫЕ вызовы инструментов (fallback для моделей без
     // нативных tool_calls). По умолчанию ВЫКЛ — нативный путь основной.
-    bool textual_tool_calls = false;
+    bool textual_tool_calls = true;
     // Диагностический лог (через api->log хоста). Пусто — не логировать.
     std::function<void(const std::string&)> log;
+    // Отправка события в чат (строка с управляющим байтом в начале:
+    // \\x01 статус, \\x02 инструмент, \\x03 ошибка). Пусто — не отправлять.
+    std::function<void(const std::string&)> push_event;
+    // Учёт использования токенов (prompt, completion).
+    std::function<void(long long, long long)> on_usage;
 };
 
 class Agent {

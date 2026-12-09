@@ -23,6 +23,9 @@ struct Ctx {
     std::string error;
     bool tools_rejected = false;
 
+    long long prompt_tokens = 0;
+    long long completion_tokens = 0;
+
     std::map<std::string, ToolCall> calls;
     std::vector<std::string> order;
 
@@ -71,6 +74,8 @@ void on_done_trampoline(void* ud, const char* result_json) {
         c->error = json_string(j, "error");
         // tools_rejected приходит ЧИСЛОМ (0/1); ключ мог и отсутствовать.
         c->tools_rejected = j.has("tools_rejected") && j.get("tools_rejected").as_int(0) == 1;
+        c->prompt_tokens = j.get("prompt_tokens").as_int(0);
+        c->completion_tokens = j.get("completion_tokens").as_int(0);
         // Если дельт текста не было, берём content из результата.
         if (c->content.empty() && j.get("content").is_string())
             c->content = j.get("content").as_string();
@@ -99,6 +104,10 @@ bool Llm::run(const std::string& system_prompt,
     out = LlmTurn{};
     if (!available()) {
         out.error = "host too old: llm_chat_stream unavailable";
+        return false;
+    }
+    if (api_ && api_->llm_is_connected && !api_->llm_is_connected(host_)) {
+        out.error = "no provider: local server down and no cloud key";
         return false;
     }
 
@@ -140,6 +149,8 @@ bool Llm::run(const std::string& system_prompt,
     out.finish_reason = c.finish_reason;
     out.error = c.error;
     out.tools_rejected = c.tools_rejected;
+    out.prompt_tokens = c.prompt_tokens;
+    out.completion_tokens = c.completion_tokens;
     out.tool_calls.reserve(c.order.size());
     for (const auto& id : c.order) out.tool_calls.push_back(c.calls[id]);
     return out.ok;
