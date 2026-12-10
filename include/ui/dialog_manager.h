@@ -23,6 +23,7 @@ enum class DialogType {
     Confirmation,
     Info,
     Warning,
+    Input,
     ModelSelection,
     ServerStatus,
     Performance,
@@ -63,6 +64,12 @@ struct Dialog {
         std::vector<std::string> options;
         std::unordered_map<std::string, std::string> key_value_pairs;
     } data;
+
+    // Для диалога ввода текста (Input)
+    std::string input_text;
+    bool input_password = false;
+    std::function<void(const std::string&)> input_callback;
+    char input_buf[512] = {0};
 };
 
 // Менеджер диалогов
@@ -83,6 +90,9 @@ public:
     void showError(const std::string& title, const std::string& message);
     void showConfirmation(const std::string& title, const std::string& message,
                          std::function<void(bool)> callback);
+    void showInput(const std::string& title, const std::string& message,
+                   const std::string& default_value, bool password,
+                   std::function<void(const std::string&)> callback);
     
     // Специальные диалоги
     void showHelpDialog();
@@ -140,6 +150,7 @@ private:
     void renderKeyboardShortcutsDialog(Dialog& dialog);
     void renderServerStatusDialog(Dialog& dialog);
     void renderConfirmationDialog(Dialog& dialog);
+    void renderInputDialog(Dialog& dialog);
     void renderInfoDialog(Dialog& dialog);
     void renderErrorDialog(Dialog& dialog);
     void renderFileDialog(Dialog& dialog);

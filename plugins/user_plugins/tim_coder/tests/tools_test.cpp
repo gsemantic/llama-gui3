@@ -2,6 +2,7 @@
 //
 // Проверяет write/read/edit/list/glob/grep/bash и обработку ошибок на
 // временном каталоге. Запуск: ./build/tests/tim_coder_tests
+#include "compaction.h"
 #include "json.h"
 #include "tools.h"
 #include "toolcall_text.h"
@@ -139,10 +140,78 @@ int main() {
     }
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 14, "fourteen tools");
+        check(tim::tool_specs().size() == 15, "fifteen tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
+        check(tj.find("\"archive_search\"") != std::string::npos,
+              "tools json has archive_search");
+    }
+
+    // compaction + archive (offline, deterministic)
+    {
+        const std::string data = root + "/data";
+        tim::data_dir = data;
+        tim::session_id = "testsession";
+
+        tim::CompactConfig cc;
+        cc.enabled = true;
+        cc.context_tokens = 0; // окно неизвестно -> запасной порог
+        cc.threshold = 0.75;
+        cc.keep_recent_turns = 1;
+        cc.fallback_trigger_chars = 3000;
+        cc.fallback_keep_chars = 800;
+
+        auto msg = [](const std::string& role, const std::string& content) {
+            tim::Json m = tim::Json::object();
+            m.set("role", tim::Json(role));
+            m.set("content", tim::Json(content));
+            return m;
+        };
+
+        tim::Json hist = tim::Json::array();
+        hist.push_back(msg("user", std::string(6000, 'a')));
+        hist.push_back(msg("assistant", std::string(6000, 'b')));
+        hist.push_back(msg("user", "current task"));
+
+        check(!tim::needs_compaction(hist, "", tim::CompactConfig{}),
+              "default limits do not trigger on small history");
+        check(tim::needs_compaction(hist, "", cc),
+              "compaction triggers above fallback threshold");
+
+        const size_t before = hist.size();
+        tim::CompactStats st = tim::compact_messages(hist, "", cc);
+        check(st.changed && st.summarized, "compaction summarized the head");
+        check(st.archived_messages >= 2, "compaction archived old messages");
+        check(hist.size() < before, "compaction reduced message count");
+        check(hist.size() > 0 &&
+                  hist.at(0).get("role").as_string() == "system",
+              "compaction leaves a system summary");
+        check(hist.at(hist.size() - 1).get("content").as_string() == "current task",
+              "compaction keeps the latest user turn");
+        check(!st.archive_id.empty(), "compaction produced an archive id");
+        check(fs::exists(tim::data_dir + "/tim_coder/archive/testsession"),
+              "archive directory created");
+
+        tim::Json args = tim::Json::object();
+        args.set("archive_id", tim::Json(st.archive_id));
+        tim::ToolResult ar = tim::execute_tool("archive_search", args, root);
+        check(!ar.is_error, "archive_search by id ok");
+        check(ar.text.find("aaaa") != std::string::npos,
+              "archive_search returns archived transcript");
+
+        // keep_recent_turns=0 не должен выходить за границу массива.
+        tim::Json h2 = tim::Json::array();
+        h2.push_back(msg("user", std::string(6000, 'x')));
+        h2.push_back(msg("assistant", std::string(6000, 'y')));
+        h2.push_back(msg("user", "last"));
+        tim::CompactConfig cc0 = cc;
+        cc0.keep_recent_turns = 0;
+        tim::CompactStats st0 = tim::compact_messages(h2, "", cc0);
+        check(st0.changed, "keep_recent_turns=0 compacts safely");
+
+        tim::data_dir = ".";
+        tim::session_id = "default";
     }
 
     // textual tool-call parsing (models that don't use native tool_calls)
@@ -198,6 +267,29 @@ doc_
     {
         auto calls = tim::parse_textual_tool_calls("just a normal answer");
         check(calls.empty(), "no tool calls in plain text");
+    }
+    // dump() обязан выдавать валидный UTF-8: вывод инструментов может
+    // содержать бинарные/обрезанные байты, иначе хост отвергает запрос.
+    {
+        const std::string bad =
+            std::string("ok\xff\xfe") + "\xE2\x82" + "tail";
+        tim::Json o = tim::Json::object();
+        o.set("s", tim::Json(bad));
+        const std::string dumped = o.dump();
+        check(dumped.find("\\ufffd") != std::string::npos,
+              "json dump replaces invalid utf8");
+        check(dumped.find('\xff') == std::string::npos &&
+                  dumped.find('\xfe') == std::string::npos,
+              "json dump has no raw invalid bytes");
+        tim::Json back;
+        std::string err;
+        check(tim::Json::parse(dumped, back, &err),
+              "json dump round-trips");
+
+        tim::Json ok = tim::Json::object();
+        ok.set("s", tim::Json(std::string("привет")));
+        check(ok.dump().find("привет") != std::string::npos,
+              "json dump keeps valid utf8");
     }
 
     fs::remove_all(root, ec);

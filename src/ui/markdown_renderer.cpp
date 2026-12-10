@@ -189,20 +189,29 @@ std::vector<MarkdownRenderer::Block> MarkdownRenderer::parse_blocks(const std::s
             } else {
                 code_start = after_fence;
             }
-            /* Ищем закрывающий ```. */
-            size_t close_pos = text.find("\n```", code_start);
-            if (close_pos == std::string::npos) {
-                close_pos = text.find("```", code_start);
-                if (close_pos != std::string::npos && close_pos > code_start)
-                    close_pos = close_pos;  // fence без newline перед
-                else
-                    close_pos = std::string::npos;
+            /* Ищем закрывающий ```. Сначала — с новой строки, затем
+             * просто ``` (код и закрывающий fence в одной строке). */
+            size_t fence_start = std::string::npos;
+            size_t code_end = std::string::npos;
+            const size_t close_nl = text.find("\n```", code_start);
+            if (close_nl != std::string::npos) {
+                code_end = close_nl;
+                fence_start = close_nl + 1;
+            } else {
+                const size_t close_bt = text.find("```", code_start);
+                if (close_bt != std::string::npos) {
+                    code_end = close_bt;
+                    fence_start = close_bt;
+                }
             }
             std::string code;
             size_t end_pos;
-            if (close_pos != std::string::npos) {
-                code = text.substr(code_start, close_pos - code_start);
-                end_pos = close_pos + 3;
+            if (fence_start != std::string::npos) {
+                code = text.substr(code_start, code_end - code_start);
+                /* fence_start указывает на первый backtick закрывающего
+                 * fence, поэтому +3, а не +3 от позиции newline перед ним
+                 * (иначе последний backtick оставался в тексте). */
+                end_pos = fence_start + 3;
                 /* Пропускаем trailing newline после ```. */
                 if (end_pos < text.size() && text[end_pos] == '\n') ++end_pos;
             } else {
@@ -226,6 +235,17 @@ std::vector<MarkdownRenderer::Block> MarkdownRenderer::parse_blocks(const std::s
         size_t next_special = text.size();
         for (int t = 0; t < 3; ++t) {
             size_t fp = text.find(think_tags[t], pos);
+            if (fp == std::string::npos) continue;
+            /* Незакрытый think-тег — обычный текст. Достаточно проверить
+             * первое вхождение: если после него закрытия нет, то и после
+             * более поздних вхождений его быть не может. Иначе
+             * next_special мог остаться равным pos, и цикл разбора
+             * зависал на незакрытом теге (типичный случай при стриминге,
+             * пока тег ещё не дописан). */
+            if (text.find(think_closes[t], fp + std::strlen(think_tags[t])) ==
+                std::string::npos) {
+                continue;
+            }
             if (fp < next_special) next_special = fp;
         }
         {
@@ -237,11 +257,30 @@ std::vector<MarkdownRenderer::Block> MarkdownRenderer::parse_blocks(const std::s
             blk.kind = Block::Text;
             blk.content = text.substr(pos, next_special - pos);
             blocks.push_back(blk);
+        } else if (next_special == pos) {
+            /* Страховка от зависания: special-блок обязан обработаться
+             * ветками выше, но если по какой-то причине этого не
+             * произошло — не теряем символ и двигаемся дальше. */
+            Block blk;
+            blk.kind = Block::Text;
+            blk.content = text.substr(pos, 1);
+            blocks.push_back(blk);
+            ++next_special;
         }
         pos = next_special;
     }
 
     return blocks;
+}
+
+std::vector<MarkdownRenderer::BlockInfoForTest>
+MarkdownRenderer::parse_blocks_for_test(const std::string& text) {
+    std::vector<BlockInfoForTest> out;
+    for (const Block& b : parse_blocks(text)) {
+        out.push_back({static_cast<BlockInfoForTest::Kind>(b.kind),
+                       b.content, b.lang});
+    }
+    return out;
 }
 
 /* ======================================================================
@@ -977,11 +1016,16 @@ void MarkdownRenderer::render_code_block(const std::string& code, const std::str
         ImGui::EndPopup();
     }
 
-    ImGui::Spacing();
     /* Возвращаем X на левый край: InvisibleButton сдвинул курсор вправо
      * на ширину блока, и следующий текст иначе начинался бы с этого
      * отступа (визуальная «лесенка»). */
     ImGui::SetCursorPosX(base_x);
+    /* SetCursorPos*() помечает позицию как изменённую вручную
+     * (DC.IsSetPos). Без последующего айтема ImGui считает, что мы
+     * расширяем границы родителя, и EndGroup()/End() падает с ассертом.
+     * Dummy(0, 0) регистрирует айтем, сбрасывает флаг и заодно даёт тот
+     * же вертикальный отступ, что и прежний Spacing(). */
+    ImGui::Dummy(ImVec2(0.0f, 0.0f));
 }
 
 /* ======================================================================

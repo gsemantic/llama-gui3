@@ -32,6 +32,7 @@
 // User interaction (Phase 3)
 #include "agents/question_agent.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -1521,11 +1522,24 @@ std::string MainWindow::get_config_directory() const {
 }
 
 std::string MainWindow::get_cache_directory() const {
+    // Раньше возвращалось ".", и runtime-данные (сессии плагинов, RAG-скоупы)
+    // писались в рабочий каталог, то есть в корень репозитория. Теперь это
+    // честный пользовательский кэш: XDG_CACHE_HOME/llama-gui или
+    // ~/.cache/llama-gui.
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) {
+        return (std::filesystem::path(xdg) / "llama-gui").string();
+    }
+    if (const char* home = std::getenv("HOME"); home && *home) {
+        return (std::filesystem::path(home) / ".cache" / "llama-gui").string();
+    }
     return ".";
 }
 
 bool MainWindow::ensure_directory_exists(const std::string& path) const {
-    return true;
+    if (path.empty() || path == ".") return true;
+    std::error_code ec;
+    std::filesystem::create_directories(path, ec);
+    return !ec;
 }
 
 bool MainWindow::init_sdl2() {

@@ -190,23 +190,74 @@ struct Parser {
 
 void dump_string(std::string& out, const std::string& s) {
     out += '"';
-    for (char c : s) {
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
         switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '"': out += "\\\""; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
-                    out += buf;
-                } else {
-                    out += c;
+            case '\\': out += "\\\\"; ++i; continue;
+            case '"': out += "\\\""; ++i; continue;
+            case '\n': out += "\\n"; ++i; continue;
+            case '\r': out += "\\r"; ++i; continue;
+            case '\t': out += "\\t"; ++i; continue;
+            case '\b': out += "\\b"; ++i; continue;
+            case '\f': out += "\\f"; ++i; continue;
+            default: break;
+        }
+        if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+            ++i;
+            continue;
+        }
+        if (c < 0x80) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+
+        /* Проверяем UTF-8 вручную: JSON обязан быть валидным UTF-8.
+         * Вывод инструментов может содержать произвольные байты
+         * (бинарные файлы, обрезанные символы), и если пропустить их
+         * как есть, хост отвергает весь запрос при nlohmann::json::parse. */
+        size_t len = 0;
+        if ((c & 0xE0) == 0xC0) len = 2;
+        else if ((c & 0xF0) == 0xE0) len = 3;
+        else if ((c & 0xF8) == 0xF0) len = 4;
+
+        bool ok = (len != 0 && i + len <= s.size());
+        if (ok) {
+            for (size_t k = 1; k < len; ++k) {
+                if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) {
+                    ok = false;
+                    break;
                 }
+            }
+        }
+        if (ok) {
+            const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+            if (len == 2) {
+                ok = (c >= 0xC2);                      /* без overlong */
+            } else if (len == 3) {
+                if (c == 0xE0) ok = (c1 >= 0xA0);      /* без overlong */
+                else if (c == 0xED) ok = (c1 <= 0x9F); /* без суррогатов */
+            } else if (len == 4) {
+                if (c == 0xF0) ok = (c1 >= 0x90);      /* без overlong */
+                else if (c == 0xF4) ok = (c1 <= 0x8F); /* <= U+10FFFF */
+                else ok = (c <= 0xF3);
+            }
+        }
+        if (ok) {
+            out.append(s, i, len);
+            i += len;
+        } else {
+            /* Заменяем битый символ и схлопываем весь битый участок в
+             * один U+FFFD, чтобы не раздувать сообщение. */
+            out += "\\ufffd";
+            ++i;
+            while (i < s.size() &&
+                   (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) {
+                ++i;
+            }
         }
     }
     out += '"';

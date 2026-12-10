@@ -88,6 +88,15 @@ public:
         return tokenize(line, lang);
     }
 
+    /* Тестовая точка входа: разбор на блоки. Block — приватный тип,
+     * поэтому наружу отдаётся его публичное представление. */
+    struct BlockInfoForTest {
+        enum Kind { Text = 0, Code = 1, Thinking = 2 } kind;
+        std::string content;
+        std::string lang;
+    };
+    std::vector<BlockInfoForTest> parse_blocks_for_test(const std::string& text);
+
 private:
     MarkdownRenderer();
     SyntaxTheme theme_;

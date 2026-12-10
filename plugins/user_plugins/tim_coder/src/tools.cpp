@@ -1,5 +1,8 @@
 // tools.cpp — реализация базовых инструментов.
+#include "compaction.h"
 #include "tools.h"
+#include <condition_variable>
+#include <mutex>
 
 #include <fnmatch.h>
 
@@ -32,10 +35,17 @@ std::function<int(const std::string&)> rag_scope_clear;
 std::function<bool(const std::string&)> rag_process_document;
 
 std::string data_dir = ".";
+std::string session_id = "default";
+std::function<void()> request_new_session;
+
+LlamaPluginHost* g_host = nullptr;
+const LlamaHostApi* g_api = nullptr;
 
 Json g_history = Json::array();
+std::mutex g_history_mtx;
 
 void save_history() {
+    std::lock_guard<std::mutex> lk(g_history_mtx);
     std::error_code ec;
     fs::path dir = fs::path(data_dir) / "tim_coder";
     fs::create_directories(dir, ec);
@@ -47,6 +57,7 @@ void save_history() {
 }
 
 void load_history() {
+    std::lock_guard<std::mutex> lk(g_history_mtx);
     fs::path p = fs::path(data_dir) / "tim_coder" / "session_state.json";
     std::error_code ec;
     if (!fs::exists(p, ec)) {
@@ -95,6 +106,36 @@ std::string rel_to(const std::string& root, const fs::path& p) {
     return r.string();
 }
 
+std::string ask_sudo_password(const std::string& command) {
+    if (!g_api || !g_host) return "";
+    // Проверка offsetof: dialog_input должен существовать.
+    if (offsetof(LlamaHostApi, dialog_input) > (size_t)g_api->size) return "";
+    if (!g_api->dialog_input) return "";
+
+    struct Ask {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::string password;
+        bool done = false;
+    } ask;
+
+    g_api->dialog_input(g_host, "Пароль sudo",
+                        ("Требуется root для: " + command).c_str(),
+                        "", 1,
+                        [](void* ud, const char* text) {
+                            auto* a = static_cast<Ask*>(ud);
+                            std::lock_guard<std::mutex> lk(a->mtx);
+                            a->password = text ? text : "";
+                            a->done = true;
+                            a->cv.notify_one();
+                        }, &ask);
+
+    std::unique_lock<std::mutex> lk(ask.mtx);
+    // Ждём до 5 минут.
+    ask.cv.wait_for(lk, std::chrono::minutes(5), [&]{ return ask.done; });
+    return ask.password;
+}
+
 ToolResult tool_bash(const Json& a, const std::string& root) {
     std::string cmd = json_string(a, "command");
     if (cmd.empty()) return {"error: missing command", true};
@@ -116,24 +157,80 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         if (timeout_ms <= 0) timeout_ms = 30000;
     }
 
-    int pipefd[2];
-    if (pipe(pipefd) != 0) return {"error: pipe failed", true};
+    // Определяем, нужен ли sudo (слово "sudo" как отдельный токен).
+    bool needs_sudo = false;
+    {
+        std::string t = cmd;
+        // простая проверка: ищем "sudo" с границами
+        size_t pos = 0;
+        while ((pos = t.find("sudo", pos)) != std::string::npos) {
+            bool left_ok = (pos == 0) || (!std::isalnum((unsigned char)t[pos-1]) && t[pos-1] != '_');
+            size_t end = pos + 4;
+            bool right_ok = (end >= t.size()) || (!std::isalnum((unsigned char)t[end]) && t[end] != '_');
+            if (left_ok && right_ok) { needs_sudo = true; break; }
+            pos = end;
+        }
+    }
+
+    std::string password;
+    if (needs_sudo) {
+        password = ask_sudo_password(cmd);
+        if (password.empty()) {
+            return {"error: sudo password not provided (cancelled or unavailable)", true};
+        }
+    }
+
+    // Запуск команды (с опциональным sudo -S через stdin).
+    int out_pipe[2];
+    if (pipe(out_pipe) != 0) return {"error: pipe failed", true};
+    int in_pipe[2] = {-1, -1};
+    if (needs_sudo) {
+        if (pipe(in_pipe) != 0) {
+            close(out_pipe[0]); close(out_pipe[1]);
+            return {"error: pipe failed", true};
+        }
+    }
 
     pid_t pid = fork();
     if (pid < 0) {
-        close(pipefd[0]); close(pipefd[1]);
+        close(out_pipe[0]); close(out_pipe[1]);
+        if (needs_sudo) { close(in_pipe[0]); close(in_pipe[1]); }
         return {"error: fork failed", true};
     }
     if (pid == 0) {
         setpgid(0, 0);
-        close(pipefd[0]);
-        dup2(pipefd[1], STDOUT_FILENO);
-        dup2(pipefd[1], STDERR_FILENO);
-        close(pipefd[1]);
-        execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)NULL);
+        close(out_pipe[0]);
+        dup2(out_pipe[1], STDOUT_FILENO);
+        dup2(out_pipe[1], STDERR_FILENO);
+        close(out_pipe[1]);
+        if (needs_sudo) {
+            close(in_pipe[1]);
+            dup2(in_pipe[0], STDIN_FILENO);
+            close(in_pipe[0]);
+            execlp("sudo", "sudo", "-S", "sh", "-c", cmd.c_str(), (char*)NULL);
+        } else {
+            execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)NULL);
+        }
         _exit(127);
     }
-    close(pipefd[1]);
+
+    // Родитель.
+    close(out_pipe[1]);
+    if (needs_sudo) {
+        close(in_pipe[0]);
+        std::string pdata = password + "\n";
+        // записываем пароль (может быть частичная запись)
+        size_t written = 0;
+        while (written < pdata.size()) {
+            ssize_t n = write(in_pipe[1], pdata.c_str() + written, pdata.size() - written);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            written += (size_t)n;
+        }
+        close(in_pipe[1]);
+    }
 
     std::string out;
     char buf[4096];
@@ -146,7 +243,7 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         int remaining = timeout_ms - (int)elapsed;
         if (remaining <= 0) { timed_out = true; break; }
         struct pollfd pfd;
-        pfd.fd = pipefd[0];
+        pfd.fd = out_pipe[0];
         pfd.events = POLLIN;
         int rc = poll(&pfd, 1, std::min(remaining, 1000));
         if (rc < 0) {
@@ -155,18 +252,27 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         }
         if (rc == 0) continue;
         if (pfd.revents & POLLIN) {
-            ssize_t n = read(pipefd[0], buf, sizeof(buf));
+            ssize_t n = read(out_pipe[0], buf, sizeof(buf));
             if (n > 0) out.append(buf, n);
             else if (n == 0) break;
             else if (errno != EINTR) break;
         }
         if (pfd.revents & (POLLHUP | POLLERR)) {
             ssize_t n;
-            while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) out.append(buf, n);
+            while ((n = read(out_pipe[0], buf, sizeof(buf))) > 0) out.append(buf, n);
             break;
         }
     }
-    close(pipefd[0]);
+    close(out_pipe[0]);
+
+    // Фильтруем пароль из вывода.
+    if (needs_sudo && !password.empty()) {
+        size_t pos = 0;
+        while ((pos = out.find(password, pos)) != std::string::npos) {
+            out.replace(pos, password.size(), "***");
+            pos += 3;
+        }
+    }
 
     if (timed_out) {
         kill(-pid, SIGKILL);
@@ -659,6 +765,7 @@ ToolResult tool_session_resume(const Json& a, const std::string& root) {
     std::string content = ss.str();
     if (content.size() > 12000) content = content.substr(0, 12000) + "\\n...[truncated]";
 
+    std::lock_guard<std::mutex> lk(g_history_mtx);
     // Сбрасываем историю и кладём контекст сессии как системное сообщение.
     g_history = Json::array();
     Json sys = Json::object();
@@ -674,9 +781,128 @@ ToolResult tool_session_resume(const Json& a, const std::string& root) {
 
 ToolResult tool_session_new(const Json& a, const std::string& root) {
     (void)a; (void)root;
-    g_history = Json::array();
+    {
+        std::lock_guard<std::mutex> lk(g_history_mtx);
+        g_history = Json::array();
+    }
     save_history();
-    return {"started new session (history cleared)", false};
+    // Логгером владеет plugin_main: без ротации «новая сессия» продолжала
+    // бы писать в старый лог, а счётчик Sessions не увеличивался.
+    if (request_new_session) request_new_session();
+    return {"started new session (history cleared, new log on next message)", false};
+}
+
+// --- Архив контекста (результат сжатия) ---
+
+// Найти файл архива по локатору "<session>:<stamp>-<seq>". Локатор не
+// зависит от kind, поэтому поиск идёт по суффиксу имени файла.
+static bool read_archive_by_id(const std::string& archive_id, std::string* out) {
+    if (out == nullptr) return false;
+    const size_t colon = archive_id.find(':');
+    if (colon == std::string::npos) return false;
+    const std::string sid = archive_id.substr(0, colon);
+    const std::string rest = archive_id.substr(colon + 1);
+    const size_t dash = rest.rfind('-');
+    if (dash == std::string::npos) return false;
+    const std::string stamp = rest.substr(0, dash);
+    const std::string seq = rest.substr(dash + 1);
+
+    fs::path dir = fs::path(data_dir) / "tim_coder" / "archive" / sid;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return false;
+    const std::string suffix = "_" + stamp + "_" + seq + ".txt";
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file()) continue;
+        const std::string fn = e.path().filename().string();
+        if (fn.size() >= suffix.size() &&
+            fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            *out = read_file(e.path().string(), nullptr);
+            return true;
+        }
+    }
+    return false;
+}
+
+ToolResult tool_archive_search(const Json& a, const std::string& root) {
+    (void)root;
+
+    // Точный режим: по archive_id отдаём исходный файл целиком. Это нужно,
+    // когда модель уже видит локатор в сводке и не хочет зависеть от
+    // эмбеддингов/семантического поиска.
+    const std::string archive_id = json_string(a, "archive_id");
+    if (!archive_id.empty()) {
+        std::string text;
+        if (!read_archive_by_id(archive_id, &text)) {
+            return {"error: archive not found: " + archive_id, true};
+        }
+        constexpr size_t kMaxArchiveChars = 30000;
+        if (text.size() > kMaxArchiveChars) {
+            text = text.substr(0, kMaxArchiveChars) +
+                   "\n...[archive truncated; search with a narrower query]";
+        }
+        return {text, false};
+    }
+
+    if (!rag_search_ex) {
+        return {"error: RAG search is not available; pass archive_id to read "
+                "an archived file directly",
+                true};
+    }
+    const std::string query = json_string(a, "query");
+    if (query.empty()) {
+        return {"error: missing query (or pass archive_id)", true};
+    }
+
+    int k = static_cast<int>(json_int(a, "k", 6));
+    if (k <= 0) k = 6;
+    if (k > 20) k = 20;
+
+    std::string path_filter = json_string(a, "path_filter");
+    const std::string session = json_string(a, "session");
+    const bool all_sessions = a.get("all_sessions").as_bool(false);
+    if (path_filter.empty() && !all_sessions) {
+        const std::string sid = !session.empty() ? session : session_id;
+        if (!sid.empty() && sid != "default") {
+            // path_filter — подстрока пути; так поиск ограничивается
+            // каталогом нужной сессии, а не всем архивом плагина.
+            path_filter = (fs::path("tim_coder") / "archive" / sid).string();
+        }
+    }
+
+    std::string resp = rag_search_ex(kArchiveScope, query, k, path_filter);
+    Json j;
+    std::string perr;
+    if (!Json::parse(resp, j, &perr)) {
+        return {"error: bad RAG response: " + perr, true};
+    }
+    if (!j.get("ok").as_bool(false)) {
+        std::string code = j.get("error").as_string();
+        if (code.empty()) code = j.get("code").as_string();
+        std::string msg = "archive search failed";
+        if (!code.empty()) msg += " (" + code + ")";
+        return {msg, true};
+    }
+
+    const Json& chunks = j.get("chunks");
+    if (!chunks.is_array() || chunks.size() == 0) {
+        return {"no archive results" +
+                    (path_filter.empty() ? std::string()
+                                         : " for filter: " + path_filter),
+                false};
+    }
+
+    std::ostringstream os;
+    os << "[archive hits: " << chunks.size() << "]";
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const Json& c = chunks.at(i);
+        os << "\n---\n";
+        std::string fp = c.get("file_path").as_string();
+        int line = c.get("start_line").as_int(0);
+        os << fp;
+        if (line > 0) os << ":" << line;
+        os << "\n" << c.get("content").as_string();
+    }
+    return {os.str(), false};
 }
 
 
@@ -704,6 +930,8 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"query":{"type":"string"},"k":{"type":"integer"}},"required":["query"]})"},
          {"memory_index", "Index past session logs into long-term memory (RAG). No args.",
           R"({"type":"object","properties":{}})"},
+         {"archive_search", "Retrieve details compacted out of the context: search the RAG archive, or pass an archive_id (shown in compaction summaries) to read that archived transcript directly.",
+          R"({"type":"object","properties":{"query":{"type":"string"},"archive_id":{"type":"string"},"session":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"},"all_sessions":{"type":"boolean"}}})"},
          {"session_list", "List saved session logs (filenames + first user message).",
           R"({"type":"object","properties":{}})"},
          {"session_resume", "Load a saved session log into conversation context.",
@@ -794,6 +1022,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "rag_query") r = tool_rag_query(args, root);
     else if (name == "memory_search") r = tool_memory_search(args, root);
     else if (name == "memory_index") r = tool_memory_index(args, root);
+    else if (name == "archive_search") r = tool_archive_search(args, root);
     else if (name == "session_list") r = tool_session_list(args, root);
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);

@@ -524,6 +524,21 @@ struct LlamaHostApi {
     void (*window_set_menu_group)(LlamaPluginHost* host,
                                   LlamaPluginWindow* window,
                                   const char* group);
+
+    /* --- Ввод текста (append-only, проверка offsetof) ---
+     *
+     * Открывает модальный диалог с полем ввода одной строки. callback
+     * вызывается один раз — с введённым текстом или "" при отмене.
+     * Если password != 0, ввод маскируется (звёздочки) — для паролей
+     * (sudo и т.п.).
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * наличие через offsetof(LlamaHostApi, dialog_input).
+     */
+    void (*dialog_input)(LlamaPluginHost* host, const char* title,
+                         const char* message, const char* default_value,
+                         int password,
+                         LlamaPluginPathCallback callback, void* user_data);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

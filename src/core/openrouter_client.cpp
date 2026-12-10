@@ -423,6 +423,12 @@ std::string build_completion_body(const OpenRouterRequestParams& params) {
     }
 
     request_body["stream"] = params.stream;
+    /* OpenAI-совместимые облака присылают usage в streaming-режиме только
+     * по явному запросу. Без него плагин получает нулевые prompt/completion
+     * токены и его счётчики выглядят «замершими». */
+    if (params.stream) {
+        request_body["stream_options"] = {{"include_usage", true}};
+    }
 
     return request_body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }

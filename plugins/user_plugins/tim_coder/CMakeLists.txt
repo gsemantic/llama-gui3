@@ -27,6 +27,7 @@ set(TIM_CODER_SOURCES
     src/tools.cpp
     src/skills.cpp
     src/toolcall_text.cpp
+    src/compaction.cpp
     src/agent.cpp
 )
 
@@ -119,6 +120,7 @@ if(TIM_CODER_BUILD_TESTS)
         src/json.cpp
         src/tools.cpp
         src/toolcall_text.cpp
+        src/compaction.cpp
     )
     target_include_directories(tim_coder_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}

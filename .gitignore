@@ -114,3 +114,18 @@ logs/
 # Temporary files
 *.tmp
 *.bak
+
+# Local sites (copies for refactoring)
+sites/
+# Симлинк sites -> /home/alex/sites: шаблон sites/ ловит только каталоги.
+/sites
+
+# Runtime-данные tim_coder (сессии, архив, история) и сгенерированные
+# деплоем артефакты в plugins/ (skills и манифест рядом с libtim_coder.so).
+# Source of truth — plugins/user_plugins/tim_coder/.
+/tim_coder/
+/plugins/tim_coder/
+/plugins/tim_coder.json
+
+# Раскладка окон ImGui — runtime-артефакт интерфейса
+imgui.ini

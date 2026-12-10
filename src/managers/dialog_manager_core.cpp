@@ -38,6 +38,23 @@ void DialogManager::showConfirmation(const std::string& title, const std::string
     addDialog(std::move(dialog));
 }
 
+void DialogManager::showInput(const std::string& title, const std::string& message,
+                             const std::string& default_value, bool password,
+                             std::function<void(const std::string&)> callback) {
+    Dialog dialog;
+    dialog.type = DialogType::Input;
+    dialog.title = title;
+    dialog.message = message;
+    dialog.input_text = default_value;
+    dialog.input_password = password;
+    dialog.input_callback = callback;
+    dialog.visible = true;
+    dialog.modal = true;
+    memset(dialog.input_buf, 0, sizeof(dialog.input_buf));
+    strncpy(dialog.input_buf, default_value.c_str(), sizeof(dialog.input_buf) - 1);
+    addDialog(std::move(dialog));
+}
+
 void DialogManager::showHelpDialog() {
     showDialog(DialogType::Help, "Help", "Llama GUI - Chat Interface for Language Models");
 }
@@ -116,6 +133,9 @@ void DialogManager::render() {
                 break;
             case DialogType::Confirmation:
                 renderConfirmationDialog(dialog);
+                break;
+            case DialogType::Input:
+                renderInputDialog(dialog);
                 break;
             case DialogType::Info:
                 renderInfoDialog(dialog);
@@ -252,6 +272,35 @@ const Dialog* DialogManager::findDialog(DialogType type) const {
         }
     }
     return nullptr;
+}
+
+void DialogManager::renderInputDialog(Dialog& dialog) {
+#ifdef USE_IMGUI
+    if (!dialog.popup_opened) {
+        ImGui::OpenPopup(dialog.title.c_str());
+        dialog.popup_opened = true;
+    }
+    if (ImGui::BeginPopupModal(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("%s", dialog.message.c_str());
+        ImGui::Separator();
+        ImGuiInputTextFlags flags = dialog.input_password ? ImGuiInputTextFlags_Password : 0;
+        ImGui::InputText("##input", dialog.input_buf, sizeof(dialog.input_buf), flags);
+        ImGui::Separator();
+        if (ImGui::Button("OK")) {
+            dialog.input_text = dialog.input_buf;
+            if (dialog.input_callback) dialog.input_callback(dialog.input_text);
+            dialog.visible = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            if (dialog.input_callback) dialog.input_callback("");
+            dialog.visible = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+#endif
 }
 
 Dialog DialogManager::createDialog(DialogType type, const std::string& title, const std::string& message) {

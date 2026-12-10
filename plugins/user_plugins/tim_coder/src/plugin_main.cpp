@@ -42,6 +42,28 @@ struct SessionLogger {
 
     const std::string& log_path() const { return path; }
 
+    // Имя текущей сессии без расширения — попадает в локаторы архива.
+    std::string session_name() {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (path.empty()) return std::string();
+        return fs::path(path).stem().string();
+    }
+
+    // Закрыть текущий лог, чтобы следующий ход создал новый файл. Нужно и
+    // кнопке «New session», и инструменту session_new: иначе они чистили бы
+    // историю, но продолжали писать в тот же лог, а Sessions не рос.
+    void rotate() {
+        std::lock_guard<std::mutex> lk(mtx);
+        if (out.is_open()) {
+            out << "\n=== session rotated ===\n";
+            out.flush();
+            out.close();
+        }
+        enabled = false;
+        session_open = false;
+        path.clear();
+    }
+
     std::string data_dir() const {
         if (g_api && g_api->path_data_dir) {
             const char* p = g_api->path_data_dir(g_host);
@@ -169,12 +191,20 @@ struct TimMetrics {
     std::atomic<long long> prompt_tokens{0};
     std::atomic<long long> completion_tokens{0};
     std::atomic<int> sessions{0};
+    // Пользовательские ходы в текущей сессии.
+    std::atomic<long long> turns{0};
     // Токены prompt последнего обращения к модели (≈ размер контекста).
     std::atomic<long long> last_prompt_tokens{0};
-    // Максимальный prompt за текущую сессию — «расход» окна.
+    // Максимальный prompt за текущую сессию — «пик» окна.
     std::atomic<long long> peak_prompt_tokens{0};
     // Размер окна контекста текущей модели (токены), кэш из хоста.
     std::atomic<long long> context_window{0};
+    // Сжатия контекста: сколько раз, сколько сообщений ушло в архив и
+    // размер контекста до/после последнего сжатия.
+    std::atomic<long long> compactions{0};
+    std::atomic<long long> archived_messages{0};
+    std::atomic<long long> last_compact_before{0};
+    std::atomic<long long> last_compact_after{0};
 };
 static TimMetrics g_metrics;
 
@@ -192,6 +222,56 @@ std::string get_setting(const std::string& key, const std::string& def) {
     std::string s(v);
     if (g_api->free_string) g_api->free_string(g_host, v);
     return s.empty() ? def : s;
+}
+
+int get_setting_int(const std::string& key, int def) {
+    const std::string s = get_setting(key, "");
+    if (s.empty()) return def;
+    try {
+        return std::stoi(s);
+    } catch (...) {
+        return def;
+    }
+}
+
+double get_setting_double(const std::string& key, double def) {
+    const std::string s = get_setting(key, "");
+    if (s.empty()) return def;
+    try {
+        return std::stod(s);
+    } catch (...) {
+        return def;
+    }
+}
+
+bool get_setting_bool(const std::string& key, bool def) {
+    const std::string s = get_setting(key, "");
+    if (s.empty()) return def;
+    return s == "1" || s == "true" || s == "on" || s == "yes";
+}
+
+// Лимиты текущей модели из каталога хоста. 0 — хост не сообщил.
+void read_model_limits(long long* context, long long* max_output) {
+    if (context) *context = 0;
+    if (max_output) *max_output = 0;
+    if (!g_api || !g_host || !g_api->model_current) return;
+    const size_t need = offsetof(LlamaHostApi, model_current) +
+                        sizeof(g_api->model_current);
+    if (static_cast<size_t>(g_api->size) < need) return;
+
+    char* raw = g_api->model_current(g_host);
+    if (!raw) return;
+    const std::string s(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+
+    tim::Json j;
+    std::string err;
+    if (!tim::Json::parse(s, j, &err)) return;
+    long long c = j.get("context").as_int(0);
+    if (c <= 0) c = j.get("context_window").as_int(0);
+    long long mo = j.get("max_output").as_int(0);
+    if (context) *context = c;
+    if (max_output) *max_output = mo;
 }
 
 std::string resolve_skills_dir() {
@@ -219,7 +299,8 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     tim::AgentConfig cfg;
     cfg.root = get_setting("tim_coder.project_root", ".");
     cfg.skills_dir = resolve_skills_dir();
-    cfg.max_steps = 30;
+    cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
+    if (cfg.max_steps <= 0) cfg.max_steps = 30;
     // Текстовый fallback вызовов — по умолчанию ВЫКЛ. Быстро включить:
     // настройка tim_coder.textual_tool_calls=1 или env
     // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
@@ -231,15 +312,40 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
         cfg.textual_tool_calls = (tv == "1" || tv == "true" || tv == "on");
     }
 
+    // Сжатие контекста: лимиты модели + пользовательские настройки.
+    cfg.compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
+    cfg.compact_threshold = get_setting_double("tim_coder.compact_threshold", 0.75);
+    cfg.compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
+    long long ctx_window = 0, max_output = 0;
+    read_model_limits(&ctx_window, &max_output);
+    cfg.context_window = ctx_window;
+    cfg.max_output_tokens = max_output;
+    g_metrics.context_window.store(ctx_window, std::memory_order_relaxed);
+
     const std::string msg = user_message ? user_message : "";
     bool new_session = g_session_logger.start(msg, cfg.root, cfg.skills_dir, cfg.max_steps);
 
+    // Архив привязан к имени лог-файла; без этого все сессии писали бы
+    // локаторы в один каталог.
+    tim::session_id = g_session_logger.session_name();
+    if (tim::session_id.empty()) tim::session_id = "default";
+
     if (new_session) {
         ++g_metrics.sessions;
+        g_metrics.turns.store(0, std::memory_order_relaxed);
         g_metrics.last_prompt_tokens.store(0, std::memory_order_relaxed);
         g_metrics.peak_prompt_tokens.store(0, std::memory_order_relaxed);
+        g_metrics.compactions.store(0, std::memory_order_relaxed);
+        g_metrics.archived_messages.store(0, std::memory_order_relaxed);
     }
+    g_metrics.turns.fetch_add(1, std::memory_order_relaxed);
+
     cfg.history = tim::g_history;
+    // Сжатая история должна вернуться в плагин, иначе следующее сообщение
+    // снова принесёт весь старый контекст и сжатие будет повторяться.
+    tim::Json working_history = tim::Json::array();
+    cfg.history_out = &working_history;
+
     cfg.on_usage = [](long long p, long long c) {
         g_metrics.prompt_tokens.fetch_add(p, std::memory_order_relaxed);
         g_metrics.completion_tokens.fetch_add(c, std::memory_order_relaxed);
@@ -249,6 +355,15 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
                !g_metrics.peak_prompt_tokens.compare_exchange_weak(
                    cur, p, std::memory_order_relaxed, std::memory_order_relaxed)) {
         }
+    };
+    cfg.on_compaction = [](const tim::CompactStats& st) {
+        g_metrics.compactions.fetch_add(1, std::memory_order_relaxed);
+        g_metrics.archived_messages.fetch_add(st.archived_messages,
+                                              std::memory_order_relaxed);
+        g_metrics.last_compact_before.store(st.tokens_before,
+                                            std::memory_order_relaxed);
+        g_metrics.last_compact_after.store(st.tokens_after,
+                                           std::memory_order_relaxed);
     };
 
     cfg.log = [](const std::string& m) {
@@ -264,19 +379,40 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     tim::Agent agent(g_host, g_api, cfg);
     std::string result = agent.run(msg, g_cancel);
 
-    // Сохраняем ход в историю диалога (чтобы агент помнил предыдущие вопросы).
+    // Сохраняем уже сжатую историю и финальный ответ. Так следующий ход
+    // начинает с сводки/хвоста, а не с полного старого транскрипта.
     {
-        tim::Json u = tim::Json::object();
-        u.set("role", tim::Json(std::string("user")));
-        u.set("content", tim::Json(msg));
-        tim::g_history.push_back(u);
-        tim::Json a = tim::Json::object();
-        a.set("role", tim::Json(std::string("assistant")));
-        a.set("content", tim::Json(result));
-        tim::g_history.push_back(a);
-        if (tim::g_history.size() > 100) {
+        std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+        if (working_history.is_array()) tim::g_history = working_history;
+
+        bool already_saved = false;
+        if (tim::g_history.size() > 0) {
+            const tim::Json& last = tim::g_history.at(tim::g_history.size() - 1);
+            already_saved =
+                last.get("role").as_string_or("") == "assistant" &&
+                last.get("content").as_string_or("") == result;
+        }
+        if (!already_saved) {
+            tim::Json a = tim::Json::object();
+            a.set("role", tim::Json(std::string("assistant")));
+            a.set("content", tim::Json(result));
+            tim::g_history.push_back(a);
+        }
+
+        // Ограничиваем историю, но режем только по границе пользовательского
+        // хода, чтобы не разорвать пару tool_call/tool_result.
+        const size_t kMaxHistoryMessages = 100;
+        if (tim::g_history.size() > kMaxHistoryMessages) {
+            size_t start = tim::g_history.size() - kMaxHistoryMessages;
+            while (start < tim::g_history.size() &&
+                   tim::g_history.at(start).get("role").as_string_or("") != "user") {
+                ++start;
+            }
+            if (start >= tim::g_history.size()) {
+                start = tim::g_history.size() - kMaxHistoryMessages;
+            }
             tim::Json trimmed = tim::Json::array();
-            for (size_t i = tim::g_history.size() - 100; i < tim::g_history.size(); ++i) {
+            for (size_t i = start; i < tim::g_history.size(); ++i) {
                 trimmed.push_back(tim::g_history.at(i));
             }
             tim::g_history = trimmed;
@@ -354,6 +490,18 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         tim::data_dir = ".";
     }
 
+    // Хост и API для dialog_input (sudo и т.п.).
+    tim::g_host = host;
+    tim::g_api = api;
+
+    // Инструмент session_new чистит историю сам; здесь — только ротация
+    // лога, чтобы следующая сессия получила новый файл и новый каталог
+    // архива.
+    tim::request_new_session = []() {
+        g_session_logger.rotate();
+        tim::session_id = "default";
+    };
+
     // Восстанавливаем историю диалога из локального файла (если есть).
     tim::load_history();
 
@@ -399,6 +547,14 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     // memory_search без ручного вызова memory_index.
     std::thread([]() {
         std::this_thread::sleep_for(std::chrono::seconds(2));
+        // Если RAG недоступен в хосте — ничего не индексируем.
+        if (!tim::rag_index_document_ex && !tim::rag_process_document) {
+            if (g_api && g_host && g_api->log) {
+                g_api->log(g_host, LLAMA_LOG_INFO,
+                           "tim_coder: RAG unavailable, skip auto memory_index");
+            }
+            return;
+        }
         try {
             tim::Json args = tim::Json::object();
             tim::ToolResult r = tim::execute_tool("memory_index", args, ".");
@@ -433,6 +589,9 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     static char buf_skills[512] = "plugins/tim_coder/skills";
     static int max_steps = 30;
     static bool textual = true;
+    static bool compact_enabled = true;
+    static float compact_threshold = 0.75f;
+    static int compact_keep_turns = 4;
     static bool loaded = false;
 
     if (!loaded) {
@@ -442,11 +601,17 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         std::string s = get_setting("tim_coder.skills_dir", "plugins/tim_coder/skills");
         std::strncpy(buf_skills, s.c_str(), sizeof(buf_skills) - 1);
         buf_skills[sizeof(buf_skills) - 1] = '\0';
-        std::string ms = get_setting("tim_coder.max_steps", "30");
-        try { max_steps = std::stoi(ms); } catch (...) { max_steps = 30; }
+        max_steps = get_setting_int("tim_coder.max_steps", 30);
         if (max_steps <= 0) max_steps = 30;
-        std::string tv = get_setting("tim_coder.textual_tool_calls", "1");
-        textual = (tv == "1" || tv == "true" || tv == "on");
+        textual = get_setting_bool("tim_coder.textual_tool_calls", true);
+        compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
+        compact_threshold = static_cast<float>(
+            get_setting_double("tim_coder.compact_threshold", 0.75));
+        if (compact_threshold < 0.5f) compact_threshold = 0.5f;
+        if (compact_threshold > 0.95f) compact_threshold = 0.95f;
+        compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
+        if (compact_keep_turns < 1) compact_keep_turns = 1;
+        if (compact_keep_turns > 20) compact_keep_turns = 20;
         loaded = true;
     }
 
@@ -479,7 +644,22 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     }, buf_skills);
                 }
                 ImGui::InputInt("Max steps", &max_steps);
+                if (max_steps <= 0) max_steps = 1;
                 ImGui::Checkbox("Textual tool calls (fallback)", &textual);
+
+                ImGui::Separator();
+                ImGui::TextUnformatted("Context compaction");
+                ImGui::Checkbox("Enabled", &compact_enabled);
+                ImGui::SliderFloat("Threshold", &compact_threshold, 0.5f, 0.95f,
+                                   "%.2f of usable context");
+                ImGui::InputInt("Keep recent turns", &compact_keep_turns);
+                if (compact_keep_turns < 1) compact_keep_turns = 1;
+                if (compact_keep_turns > 20) compact_keep_turns = 20;
+                ImGui::TextWrapped(
+                    "When the history reaches the threshold, old turns are "
+                    "replaced by a summary, large tool outputs are archived, "
+                    "and details stay reachable via archive_search.");
+
                 if (ImGui::Button("Save")) {
                     if (g_api->settings_set) {
                         g_api->settings_set(g_host, "tim_coder.project_root", buf_root);
@@ -488,19 +668,37 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                                             std::to_string(max_steps).c_str());
                         g_api->settings_set(g_host, "tim_coder.textual_tool_calls",
                                             textual ? "1" : "0");
+                        g_api->settings_set(g_host, "tim_coder.compact_enabled",
+                                            compact_enabled ? "1" : "0");
+                        g_api->settings_set(g_host, "tim_coder.compact_threshold",
+                                            std::to_string(compact_threshold).c_str());
+                        g_api->settings_set(g_host, "tim_coder.compact_keep_turns",
+                                            std::to_string(compact_keep_turns).c_str());
                     }
                 }
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Metrics")) {
-                ImGui::Text("Sessions: %d", g_metrics.sessions.load(std::memory_order_relaxed));
-                ImGui::Text("Prompt tokens: %lld", (long long)g_metrics.prompt_tokens.load(std::memory_order_relaxed));
-                ImGui::Text("Completion tokens: %lld", (long long)g_metrics.completion_tokens.load(std::memory_order_relaxed));
-                ImGui::Text("Total tokens: %lld",
-                            (long long)(g_metrics.prompt_tokens.load(std::memory_order_relaxed) +
-                                        g_metrics.completion_tokens.load(std::memory_order_relaxed)));
+                const long long prompt_total =
+                    g_metrics.prompt_tokens.load(std::memory_order_relaxed);
+                const long long completion_total =
+                    g_metrics.completion_tokens.load(std::memory_order_relaxed);
+                const long long last_prompt =
+                    g_metrics.last_prompt_tokens.load(std::memory_order_relaxed);
+                const long long peak_prompt =
+                    g_metrics.peak_prompt_tokens.load(std::memory_order_relaxed);
 
-                // Размер окна модели и степень его расхода.
+                ImGui::Text("Sessions: %d", g_metrics.sessions.load(std::memory_order_relaxed));
+                ImGui::Text("Turns: %lld", (long long)g_metrics.turns.load(std::memory_order_relaxed));
+                ImGui::Text("Prompt tokens: %lld", (long long)prompt_total);
+                ImGui::Text("Completion tokens: %lld", (long long)completion_total);
+                ImGui::Text("Total tokens: %lld", (long long)(prompt_total + completion_total));
+                ImGui::Text("Last prompt: %lld", (long long)last_prompt);
+                ImGui::Text("Peak prompt: %lld", (long long)peak_prompt);
+
+                // Размер окна модели и степень его расхода. Текущий расход —
+                // это ПОСЛЕДНИЙ prompt, а не пик: пик упирается в максимум и
+                // выглядит как «счётчик перестал расти».
                 ImGui::Separator();
                 static long long cached_window = 0;
                 static std::chrono::steady_clock::time_point cached_at{};
@@ -508,25 +706,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 auto now = std::chrono::steady_clock::now();
                 if (!cached_valid || (now - cached_at) > std::chrono::seconds(2)) {
                     long long w = 0;
-                    if (g_api && g_host && g_api->size >=
-                            (uint32_t)(offsetof(LlamaHostApi, model_current) +
-                                       sizeof(g_api->model_current)) &&
-                        g_api->model_current) {
-                        char* raw = g_api->model_current(g_host);
-                        if (raw) {
-                            std::string s(raw);
-                            if (g_api->free_string) g_api->free_string(g_host, raw);
-                            tim::Json j;
-                            std::string err;
-                            if (tim::Json::parse(s, j, &err)) {
-                                w = j.get("context").as_int(0);
-                                if (w <= 0) {
-                                    // Запасной ключ, если хост отдал иначе.
-                                    w = j.get("context_window").as_int(0);
-                                }
-                            }
-                        }
-                    }
+                    long long mo = 0;
+                    read_model_limits(&w, &mo);
                     cached_window = w;
                     cached_at = now;
                     cached_valid = true;
@@ -536,14 +717,49 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 if (window <= 0) window = g_metrics.context_window.load(std::memory_order_relaxed);
 
                 ImGui::Text("Model context window: %lld tokens", window);
-                long long used = g_metrics.peak_prompt_tokens.load(std::memory_order_relaxed);
-                if (used <= 0) used = g_metrics.last_prompt_tokens.load(std::memory_order_relaxed);
                 if (window > 0) {
-                    double pct = 100.0 * static_cast<double>(used) /
+                    double pct = 100.0 * static_cast<double>(last_prompt) /
                                  static_cast<double>(window);
-                    ImGui::Text("Window usage: %lld tokens (%.1f%%)", used, pct);
+                    ImGui::Text("Current window usage: %lld tokens (%.1f%%)",
+                                (long long)last_prompt, pct);
                 } else {
-                    ImGui::Text("Window usage: unknown (model window unavailable)");
+                    ImGui::Text("Current window usage: %lld tokens (window unknown)",
+                                (long long)last_prompt);
+                }
+
+                ImGui::Separator();
+                ImGui::Text("Compactions: %lld",
+                            (long long)g_metrics.compactions.load(std::memory_order_relaxed));
+                ImGui::Text("Archived messages: %lld",
+                            (long long)g_metrics.archived_messages.load(std::memory_order_relaxed));
+                ImGui::Text("Last compaction: %lld -> %lld tokens",
+                            (long long)g_metrics.last_compact_before.load(std::memory_order_relaxed),
+                            (long long)g_metrics.last_compact_after.load(std::memory_order_relaxed));
+
+                if (ImGui::Button("Compact history now")) {
+                    tim::CompactConfig cc;
+                    long long ctx = 0, mo = 0;
+                    read_model_limits(&ctx, &mo);
+                    cc.context_tokens = ctx;
+                    cc.max_output_tokens = mo;
+                    cc.threshold = compact_threshold;
+                    cc.keep_recent_turns = compact_keep_turns;
+                    cc.enabled = true;
+                    tim::CompactStats st;
+                    {
+                        std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+                        st = tim::compact_messages(tim::g_history, std::string(), cc);
+                    }
+                    if (st.changed) {
+                        tim::save_history();
+                        g_metrics.compactions.fetch_add(1, std::memory_order_relaxed);
+                        g_metrics.archived_messages.fetch_add(
+                            st.archived_messages, std::memory_order_relaxed);
+                        g_metrics.last_compact_before.store(
+                            st.tokens_before, std::memory_order_relaxed);
+                        g_metrics.last_compact_after.store(
+                            st.tokens_after, std::memory_order_relaxed);
+                    }
                 }
                 ImGui::EndTabItem();
             }
@@ -556,10 +772,18 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 ImGui::TextWrapped("Sessions are saved per request in tim_coder/sessions.");
                 ImGui::TextWrapped("Use session_list to see them and session_resume <file> to load one into context.");
                 ImGui::TextWrapped("Conversation history is persisted to session_state.json and restored on startup.");
-                ImGui::Text("History messages: %d", (int)tim::g_history.size());
+                ImGui::Text("History messages: %d", (int)([&]{ std::lock_guard<std::mutex> lk(tim::g_history_mtx); return tim::g_history.size(); }()));
+                ImGui::Text("Current session: %s", tim::session_id.c_str());
                 if (ImGui::Button("New session (clear history)")) {
-                    tim::g_history = tim::Json::array();
+                    {
+                        std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+                        tim::g_history = tim::Json::array();
+                    }
                     tim::save_history();
+                    // Ротация лога: следующий ход создаст новый файл и
+                    // каталог архива, а счётчик Sessions увеличится.
+                    g_session_logger.rotate();
+                    tim::session_id = "default";
                 }
                 ImGui::EndTabItem();
             }

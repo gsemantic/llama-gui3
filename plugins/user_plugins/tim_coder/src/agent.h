@@ -1,6 +1,7 @@
 // agent.h — агент-цикл tim_coder: LLM ↔ инструменты до финального ответа.
 #pragma once
 
+#include "compaction.h"
 #include "json.h"
 #include "llm.h"
 
@@ -15,6 +16,19 @@ struct AgentConfig {
     std::string skills_dir; // каталог markdown-навыков
     int max_steps = 30;     // предохранитель от бесконечного цикла
     Json history = Json::array(); // история предыдущих ходов (для памяти в рамках сессии)
+    // Если задан — после прогона сюда кладётся фактическая история с учётом
+    // сжатия (сводка + хвост). Без этого плагин сохранял бы исходную
+    // историю, и сжатие пришлось бы повторять на каждом ходе.
+    Json* history_out = nullptr;
+
+    // Сжатие контекста. context_window/max_output берутся из
+    // host_model_current; 0 — хост не сообщил, тогда работает запасной
+    // порог по символам.
+    long long context_window = 0;
+    long long max_output_tokens = 0;
+    bool compact_enabled = true;
+    double compact_threshold = 0.75;
+    int compact_keep_turns = 4;
     // Разбирать ТЕКСТОВЫЕ вызовы инструментов (fallback для моделей без
     // нативных tool_calls). По умолчанию ВЫКЛ — нативный путь основной.
     bool textual_tool_calls = true;
@@ -25,6 +39,9 @@ struct AgentConfig {
     std::function<void(const std::string&)> push_event;
     // Учёт использования токенов (prompt, completion).
     std::function<void(long long, long long)> on_usage;
+    // Результат сжатия — для вкладки Metrics (до/после, архив, число
+    // сообщений).
+    std::function<void(const CompactStats&)> on_compaction;
 };
 
 class Agent {

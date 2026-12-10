@@ -418,6 +418,28 @@ void host_dialog_pick_directory(LlamaPluginHost* host, const char* title,
         start_dir ? start_dir : "");
 }
 
+void host_dialog_input(LlamaPluginHost* host, const char* title,
+                       const char* message, const char* default_value,
+                       int password,
+                       LlamaPluginPathCallback callback, void* user_data) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager) {
+        if (callback) callback(user_data, "");
+        return;
+    }
+    auto* dm = pd->manager->subsystems.dialog_manager;
+    if (!dm) {
+        if (callback) callback(user_data, "");
+        return;
+    }
+    dm->showInput(
+        title ? title : "", message ? message : "",
+        default_value ? default_value : "", password != 0,
+        [callback, user_data](const std::string& text) {
+            if (callback) callback(user_data, text.c_str());
+        });
+}
+
 char* host_settings_get(LlamaPluginHost* host, const char* key) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager || !key) return nullptr;
@@ -880,6 +902,32 @@ bool cloud_is_configured(core::Settings* settings) {
     if (!settings) return false;
     const auto& cp = settings->cloud_provider();
     return cp.enabled && !cp.model_id.empty();
+}
+
+/* Грубая оценка prompt-токенов для строки состояния. Провайдеры (особенно
+ * локальный llama-server и часть OpenAI-совместимых облаков) часто не
+ * присылают usage в streaming-режиме. Без этой оценки счётчик prompt в
+ * строке состояния агента оставался нулевым, хотя контекст реально рос.
+ * Точность здесь не важна: это индикатор, а не биллинг. */
+int estimate_prompt_tokens(const core::ChatCompletionRequest& req) {
+    long long chars = 0;
+    for (const auto& m : req.messages) {
+        chars += static_cast<long long>(m.content.size());
+        chars += static_cast<long long>(m.reasoning.size());
+        for (const auto& c : m.tool_calls) {
+            chars += static_cast<long long>(c.name.size()) +
+                     static_cast<long long>(c.arguments.size());
+        }
+    }
+    for (const auto& t : req.tools) {
+        chars += static_cast<long long>(t.name.size()) +
+                 static_cast<long long>(t.description.size());
+        if (!t.parameters.is_null()) {
+            chars += static_cast<long long>(t.parameters.dump().size());
+        }
+    }
+    if (chars <= 0) return 0;
+    return static_cast<int>(std::max<long long>(1, chars / 3.5));
 }
 
 /* Ключ облачного провайдера из окружения/профилей. Пусто — запрос в
@@ -1423,7 +1471,9 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
      * плагину два события Finish и два хвоста в истории. */
     auto done_sent = std::make_shared<std::atomic<bool>>(false);
     const auto stream_start = std::chrono::steady_clock::now();
-    auto finish = [bridge, done_sent, user_data, on_done, stream_start, pd](const std::string& err) {
+    const int estimated_prompt_tokens = estimate_prompt_tokens(local_req);
+    auto finish = [bridge, done_sent, user_data, on_done, stream_start, pd,
+                   estimated_prompt_tokens](const std::string& err) {
         bool expected = false;
         if (!done_sent->compare_exchange_strong(expected, true)) return;
         unregister_stream(user_data);
@@ -1436,7 +1486,9 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
                 if (j.value("ok", 0) == 1) {
                     int pt = j.value("prompt_tokens", 0);
                     int ct = j.value("completion_tokens", 0);
-                    // Если провайдер не прислал usage, оцениваем по длине ответа.
+                    // Если провайдер не прислал usage, оцениваем обе части:
+                    // иначе строка состояния замирает на нуле.
+                    if (pt <= 0) pt = estimated_prompt_tokens;
                     if (ct <= 0) {
                         std::string content = j.value("content", std::string());
                         if (!content.empty()) {
@@ -2099,6 +2151,7 @@ const LlamaHostApi& host_api_table() {
         a.site_latest = host_site_latest;
         a.site_parser_clear = host_site_parser_clear;
         a.dialog_pick_directory = host_dialog_pick_directory;
+    a.dialog_input = host_dialog_input;
         a.window_set_menu_group = host_window_set_menu_group;
         return a;
     }();

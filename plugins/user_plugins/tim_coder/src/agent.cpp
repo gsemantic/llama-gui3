@@ -1,9 +1,12 @@
 // agent.cpp — реализация агент-цикла.
 #include "agent.h"
+#include "compaction.h"
 #include "json.h"
 #include "skills.h"
 #include "toolcall_text.h"
 #include "tools.h"
+
+#include <algorithm>
 
 namespace tim {
 
@@ -21,6 +24,7 @@ std::string base_prompt() {
 - Не выдумывай содержимое файлов: сначала прочитай.
 - Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
 - Как только информации достаточно — внеси изменения через edit/write и запусти проверки, затем дай итоговый ответ БЕЗ вызова инструментов.
+- Завершая задачу, всегда давай краткий итог: что изменено, какие проверки запущены и что осталось сделать.
 - Не останавливайся на фразе-плане («Let me inspect…»): если нужно прочитать файл, вызови read в этом же ходе.)";
 }
 
@@ -29,32 +33,52 @@ std::string tools_request() {
            ",\"tool_choice\":\"auto\"}";
 }
 
-// Бюджет истории запроса. Без него длинная сессия (cat/read целых файлов
-// на каждом шаге) переoverflow-ит окно модели, и провайдер начинает
-// отклонять запросы. Старые результаты инструментов при переполнении
-// заменяются меткой: свежий контекст и парность tool_call_id сохраняются.
-constexpr size_t kMaxMessageChars = 160000;
+// Большие результаты инструментов не выбрасываются: полный текст уходит
+// в RAG-архив, а в контекст — короткий фрагмент со ссылкой, по которой
+// модель может достать оригинал через archive_search.
 constexpr size_t kMaxToolResultChars = 12000;
-
-void prune_old_tool_results(Json& messages) {
-    if (!messages.is_array()) return;
-    size_t total = messages.dump().size();
-    if (total <= kMaxMessageChars) return;
-    for (size_t i = 0; i < messages.size() && total > kMaxMessageChars; ++i) {
-        Json& m = messages.at(i);
-        if (m.get("role").as_string_or("") != "tool") continue;
-        const std::string c = m.get("content").as_string_or("");
-        if (c.size() <= 200) continue;
-        const std::string repl = "[old tool result cleared to save context]";
-        if (total >= c.size()) total -= c.size();
-        total += repl.size();
-        m.set("content", Json(repl));
-    }
-}
 
 std::string clip_tool_result(const std::string& text) {
     if (text.size() <= kMaxToolResultChars) return text;
-    return text.substr(0, kMaxToolResultChars) + "\n...[truncated]";
+    bool indexed = false;
+    const std::string id = archive_text(text, "tool-result", "clip", &indexed);
+    std::string out = text.substr(0, kMaxToolResultChars);
+    out += "\n...[truncated, total " + std::to_string(text.size()) +
+           " chars]";
+    if (!id.empty()) {
+        out += "\n[full output archived: " + id;
+        out += indexed ? "; use archive_search to retrieve it]"
+                       : "; RAG index unavailable]";
+    }
+    return out;
+}
+
+// Оценка completion-токенов, когда провайдер не прислал usage. Считаем по
+// видимому тексту и аргументам вызовов: этого достаточно, чтобы счётчик
+// метрик рос, а не замирал на нуле.
+long long estimate_completion_tokens(const LlmTurn& turn) {
+    long long chars = turn.content.size();
+    for (const auto& c : turn.tool_calls) {
+        chars += c.name.size() + c.arguments.size();
+    }
+    if (chars <= 0) return 0;
+    return std::max<long long>(1, static_cast<long long>(chars / 3.5));
+}
+
+std::string trim_text(const std::string& s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+// Модель может прислать вызов инструмента текстом, даже когда tools уже
+// отключены (финализация). Такую разметку нельзя ни исполнять, ни показывать
+// пользователю как итоговый ответ.
+bool has_tool_markup(const std::string& s) {
+    return s.find("<tool_call") != std::string::npos ||
+           s.find("<function=") != std::string::npos ||
+           s.find("invoke name=") != std::string::npos;
 }
 
 } // namespace
@@ -68,7 +92,10 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         "memory_index. Используй memory_search, когда пользователь ссылается "
         "на предыдущие задачи/решения/файлы из прошлых сессий, чтобы "
         "подгрузить только релевантные фрагменты, а не всю историю. "
-        "memory_index переиндексирует логи сессий. " +
+        "memory_index переиндексирует логи сессий. "
+        "Когда контекст сжимается, старая часть диалога и большие выводы "
+        "инструментов уходят в архив; используй archive_search, если нужны "
+        "детали, которых нет в сводке. " +
         "session_list покажет сохранённые сессии, session_resume загрузит " +
         "выбранную в контекст для продолжения работы, session_new начнёт " +
         "новую сессию (очистит историю). История диалога сохраняется " +
@@ -92,12 +119,48 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         messages.push_back(u);
     }
 
+    // Возвращаем наружу уже сжатую историю при любом выходе из run().
+    struct HistorySink {
+        Json* out;
+        const Json* src;
+        ~HistorySink() {
+            if (out && src) *out = *src;
+        }
+    } history_sink{cfg_.history_out, &messages};
+
     bool tools_enabled = true;
     std::string last_text;
     std::string last_sig;
     int same_streak = 0;
     int nudge_count = 0;
     bool require_tool_next = false;
+    int finalize_attempts = 0;
+    std::vector<std::string> changed_files;
+
+    auto remember_change = [&](const std::string& path) {
+        if (path.empty()) return;
+        if (std::find(changed_files.begin(), changed_files.end(), path) ==
+            changed_files.end()) {
+            changed_files.push_back(path);
+        }
+    };
+
+    // Гарантированный отчёт, если модель так и не выдала текстовый итог.
+    auto final_report = [&]() -> std::string {
+        std::string out = "Модель не дала итоговый ответ.";
+        if (!changed_files.empty()) {
+            out += " Изменены файлы: ";
+            for (size_t i = 0; i < changed_files.size(); ++i) {
+                if (i) out += ", ";
+                out += changed_files[i];
+            }
+            out += ". Проверьте изменения и продолжите диалог.";
+        } else {
+            out += " Изменения не зафиксированы. Уточните задачу или "
+                   "продолжите диалог.";
+        }
+        return out;
+    };
 
     auto push_event = [&](const std::string& s) {
         if (cfg_.push_event) cfg_.push_event(s);
@@ -110,7 +173,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
     // останавливались на исследовании с отключёнными инструментами.
     const int hard_limit = (initial_limit * 2 < 120) ? initial_limit * 2 : 120;
 
-    for (int step = 0; step < max_steps + 1; ++step) {
+    for (int step = 0; step <= max_steps + finalize_attempts; ++step) {
         if (cancel.load()) {
             if (cfg_.log) cfg_.log("cancelled");
             return "cancelled";
@@ -119,7 +182,28 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                                 " messages_chars: " +
                                 std::to_string(messages.dump().size()));
 
-        prune_old_tool_results(messages);
+        // Сжатие до запроса: сначала архив/сводка старой части, затем —
+        // если всё ещё тесно — архив старых tool-результатов.
+        if (cfg_.compact_enabled) {
+            CompactConfig cc;
+            cc.context_tokens = cfg_.context_window;
+            cc.max_output_tokens = cfg_.max_output_tokens;
+            cc.threshold = cfg_.compact_threshold;
+            cc.keep_recent_turns = cfg_.compact_keep_turns;
+            cc.enabled = true;
+            const CompactStats st = compact_messages(messages, system_prompt, cc);
+            if (st.changed) {
+                if (cfg_.log) {
+                    cfg_.log("compaction: " +
+                             std::to_string(st.tokens_before) + " -> " +
+                             std::to_string(st.tokens_after) + " tokens, archived=" +
+                             std::to_string(st.archived_messages) +
+                             (st.archive_id.empty() ? std::string() :
+                              ", id=" + st.archive_id));
+                }
+                if (cfg_.on_compaction) cfg_.on_compaction(st);
+            }
+        }
         std::string request_json = tools_enabled ? full_tools : std::string("{}");
         if (require_tool_next && tools_enabled) {
             // Принудительно требуем вызов инструмента после заглушки.
@@ -138,13 +222,29 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             if (cfg_.log) cfg_.log("RETURN error: " + turn.error);
             return "error: " + turn.error;
         }
-        if (cfg_.on_usage) cfg_.on_usage(turn.prompt_tokens, turn.completion_tokens);
+        {
+            // Многие OpenAI-совместимые потоковые провайдеры не присылают
+            // usage (особенно локальный llama-server). Раньше из-за этого
+            // счётчики на вкладке Metrics просто переставали расти.
+            // Измеренное значение всегда важнее оценки.
+            long long p = turn.prompt_tokens;
+            long long c = turn.completion_tokens;
+            if (p <= 0) {
+                p = estimate_tokens(system_prompt) + estimate_tokens(messages) +
+                    static_cast<long long>(messages.size()) * 4;
+            }
+            if (c <= 0) c = estimate_completion_tokens(turn);
+            if (cfg_.on_usage) cfg_.on_usage(p, c);
+        }
         // Если нативных вызовов нет, но модель написала вызов ТЕКСТОМ
         // (некоторые провайдеры/модели так делают) — разбираем и выполняем.
         // По умолчанию ВЫКЛЮЧЕНО: нативный путь основной. Включается
         // настройкой tim_coder.textual_tool_calls=1 или env
         // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
-        if (cfg_.textual_tool_calls && turn.tool_calls.empty()) {
+        // Во время финализации (tools выключены) текстовые вызовы НЕ
+        // разбираем: иначе модель, которой уже запретили инструменты,
+        // снова «зовёт» их текстом, и пользователь не получает отчёт.
+        if (tools_enabled && cfg_.textual_tool_calls && turn.tool_calls.empty()) {
             const std::string raw = !turn.content.empty() ? turn.content : streamed;
             if (raw.find("<tool_call") != std::string::npos ||
                 raw.find("<function=") != std::string::npos) {
@@ -161,10 +261,9 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
         // Fallback выключен, а модель всё равно написала вызов текстом —
         // не показываем сырую разметку, а даём понятную подсказку.
-        if (!cfg_.textual_tool_calls && turn.tool_calls.empty()) {
+        if (tools_enabled && !cfg_.textual_tool_calls && turn.tool_calls.empty()) {
             const std::string raw = !turn.content.empty() ? turn.content : streamed;
-            if (raw.find("<tool_call") != std::string::npos ||
-                raw.find("<function=") != std::string::npos) {
+            if (has_tool_markup(raw)) {
                 turn.content =
                     "Модель вернула вызов инструмента в текстовом формате, "
                     "но текстовый fallback выключен. Включите его настройкой "
@@ -176,8 +275,24 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             }
         }
 
-        if (!turn.content.empty()) last_text = turn.content;
-        else if (!streamed.empty() && turn.tool_calls.empty()) last_text = streamed;
+        // Финализация: tools отключены, но модель всё равно прислала
+        // текстовую разметку — вырезаем её, чтобы она не попала в ответ.
+        if (!tools_enabled && has_tool_markup(turn.content)) {
+            turn.content = strip_tool_call_blocks(turn.content);
+            if (cfg_.log) cfg_.log("tools off: stripped textual tool call");
+        }
+        if (!tools_enabled && turn.content.empty() && has_tool_markup(streamed)) {
+            turn.content = strip_tool_call_blocks(streamed);
+        }
+
+        // Текст именно текущего хода. Пустые/пробельные ответы не считаем
+        // итогом: иначе в чат уходит пустая строка вместо отчёта.
+        std::string current_text = trim_text(turn.content);
+        if (current_text.empty() && turn.tool_calls.empty()) {
+            const std::string s = trim_text(streamed);
+            if (!has_tool_markup(s)) current_text = s;
+        }
+        if (!current_text.empty()) last_text = current_text;
 
         // Показываем рассуждение модели (если есть) как статус, чтобы
         // пользователь видел, что агент делает, а не только финальный ответ.
@@ -200,7 +315,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             cfg_.log("step " + std::to_string(step) +
                      ": tools_enabled=" + (tools_enabled ? "1" : "0") +
                      ", tool_calls=" + std::to_string(turn.tool_calls.size()) +
-                     ", content=" + std::to_string(last_text.size()) +
+                     ", content=" + std::to_string(current_text.size()) +
                      ", tools_rejected=" + (turn.tools_rejected ? "1" : "0"));
 
         // Провайдер отказал в tools — дальше идём без них (текстовый режим).
@@ -210,12 +325,43 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         }
 
         if (turn.tool_calls.empty()) {
+            // Финализация: tools выключены. Даём модели ещё пару попыток
+            // ответить текстом; если она снова «зовёт» инструменты или
+            // возвращает пустоту — отдаём детерминированный отчёт.
+            if (!tools_enabled) {
+                if (!current_text.empty()) {
+                    if (cfg_.log) cfg_.log("FINAL (tools off): " + current_text);
+                    return current_text;
+                }
+                if (finalize_attempts < 2) {
+                    ++finalize_attempts;
+                    if (cfg_.log)
+                        cfg_.log("finalize retry " +
+                                 std::to_string(finalize_attempts) +
+                                 ": empty text, asking for a text answer");
+                    Json n = Json::object();
+                    n.set("role", Json(std::string("user")));
+                    n.set("content", Json(std::string(
+                        "Дай финальный отчёт пользователю обычным текстом. "
+                        "Инструменты недоступны: не выводи <tool_call>, "
+                        "<function> или JSON-вызов. Напиши, что изменено и "
+                        "какие проверки выполнены.")));
+                    messages.push_back(n);
+                    continue;
+                }
+                const std::string report = final_report();
+                if (cfg_.log) cfg_.log("RETURN final_report (tools off)");
+                return report;
+            }
+
             // Модель иногда останавливается на фразе-плане («Let me inspect…»)
             // без реальных правок. Подталкиваем её продолжить и применить изменения.
+            const std::string answer =
+                current_text.empty() ? last_text : current_text;
             const bool looks_like_stub =
-                last_text.find("Let me") != std::string::npos ||
-                last_text.find("inspect") != std::string::npos ||
-                last_text.size() < 80;
+                answer.find("Let me") != std::string::npos ||
+                answer.find("inspect") != std::string::npos ||
+                answer.size() < 80;
             if (looks_like_stub && nudge_count < 5 && step < max_steps) {
                 ++nudge_count;
                 require_tool_next = true;
@@ -230,20 +376,42 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                 messages.push_back(n);
                 continue;
             }
-            if (cfg_.log) cfg_.log("FINAL (no tool calls): " + last_text);
-            return last_text;
+            if (!current_text.empty()) {
+                if (cfg_.log) cfg_.log("FINAL (no tool calls): " + current_text);
+                return current_text;
+            }
+            if (!last_text.empty()) {
+                if (cfg_.log) cfg_.log("FINAL (last text): " + last_text);
+                return last_text;
+            }
+            const std::string report = final_report();
+            if (cfg_.log) cfg_.log("RETURN final_report (empty answer)");
+            return report;
         }
 
-        // Инструменты уже выключены, а модель всё равно зовёт их — завершаемся,
-        // чтобы не крутить бесконечный цикл.
+        // Инструменты уже выключены, а модель всё равно зовёт их — не
+        // исполняем, но и не теряем отчёт: если текста нет, просим его ещё
+        // раз, затем отдаём детерминированный отчёт.
         if (!tools_enabled) {
-            if (cfg_.log) cfg_.log("tool_calls while tools off -> stop");
-            if (cfg_.log) cfg_.log("RETURN tools_off: " + last_text);
-            return last_text.empty()
-                       ? "Модель не приняла вызов инструментов. Выберите модель с "
-                         "поддержкой нативных tool calls (например, облачную через "
-                         "kilo gateway)."
-                       : last_text;
+            if (!current_text.empty()) {
+                if (cfg_.log) cfg_.log("RETURN tools_off text: " + current_text);
+                return current_text;
+            }
+            if (finalize_attempts < 2) {
+                ++finalize_attempts;
+                if (cfg_.log)
+                    cfg_.log("tool_calls while tools off -> retry " +
+                             std::to_string(finalize_attempts));
+                Json n = Json::object();
+                n.set("role", Json(std::string("user")));
+                n.set("content", Json(std::string(
+                    "Инструменты недоступны. Не вызывай их. Дай финальный "
+                    "отчёт обычным текстом: что изменено и что проверено.")));
+                messages.push_back(n);
+                continue;
+            }
+            if (cfg_.log) cfg_.log("tool_calls while tools off -> final report");
+            return final_report();
         }
 
         // Ассистентский ход с нативными вызовами.
@@ -328,6 +496,11 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             }
 
             ToolResult r = execute_tool(c.name, call_args[k], cfg_.root);
+            if (!r.is_error) {
+                if (c.name == "edit" || c.name == "write") {
+                    remember_change(call_args[k].get("path").as_string_or(""));
+                }
+            }
             if (cfg_.log)
                 cfg_.log("  result " + c.name + " (" +
                          (r.is_error ? "error" : "ok") + "): " + r.text);

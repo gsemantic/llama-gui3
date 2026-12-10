@@ -5,10 +5,12 @@
 #pragma once
 
 #include "json.h"
+#include "plugins/plugin_api.h"
 
 #include <functional>
 #include <string>
 #include <vector>
+#include <mutex>
 
 namespace tim {
 
@@ -31,6 +33,10 @@ std::string build_tools_json();
 ToolResult execute_tool(const std::string& name, const Json& args,
                         const std::string& root);
 
+// Запросить пароль sudo у пользователя через host dialog_input (блокирующий).
+// Возвращает пароль или "" при отмене/недоступности.
+std::string ask_sudo_password(const std::string& command);
+
 // --- Мост к RAG хоста (заполняется plugin_main при init) ---
 extern std::function<std::string(const std::string& scope,
                                 const std::string& query, int k,
@@ -47,8 +53,22 @@ extern std::function<bool(const std::string& path)> rag_process_document;
 // Каталог данных хоста (заполняется plugin_main при init).
 extern std::string data_dir;
 
+// Текущая сессия (имя лог-файла без расширения). Нужна архиву, чтобы
+// локаторы и очистка были привязаны к сессии, а не ко всему плагину.
+extern std::string session_id;
+
+// Запросить у хоста новый лог-файл сессии (кнопка/инструмент «New
+// session»). Реализация ставится plugin_main: сам tools.cpp логгером не
+// владеет.
+extern std::function<void()> request_new_session;
+
+// Хост и API (заполняются plugin_main при init) — для dialog_input и т.п.
+extern LlamaPluginHost* g_host;
+extern const LlamaHostApi* g_api;
+
 // История диалога (память между запросами) — общая для плагина.
 extern Json g_history;
+extern std::mutex g_history_mtx;
 
 // Сохранить/загрузить историю диалога в локальный файл (session_state.json).
 void save_history();
