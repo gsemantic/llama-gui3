@@ -485,6 +485,8 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         messages.push_back(am);
 
         // Выполняем инструменты и кладём результаты.
+        bool session_switched = false;
+        std::string switch_text;
         for (size_t k = 0; k < turn.tool_calls.size(); ++k) {
             const auto& c = turn.tool_calls[k];
             if (cfg_.log) cfg_.log("  call " + c.name + " args: " + stored_args[k]);
@@ -506,6 +508,13 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                 if (c.name == "edit" || c.name == "write") {
                     remember_change(call_args[k].get("path").as_string_or(""));
                 }
+                // Переключение сессии/проекта завершает текущий ход: старый
+                // контекст больше не актуален, а следующий ход начнётся уже
+                // с восстановленной истории.
+                if (c.name == "session_resume" || c.name == "session_new") {
+                    session_switched = true;
+                    switch_text = r.text;
+                }
             }
             if (cfg_.log)
                 cfg_.log("  result " + c.name + " (" +
@@ -524,6 +533,11 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                                    c.name + "(" + args + ") -> " + safe + "\n```";
                 push_event(line);
             }
+        }
+
+        if (session_switched) {
+            if (cfg_.log) cfg_.log("session switched; ending the turn");
+            return switch_text;
         }
 
         // Защита от вырожденного цикла: одна и та же пачка вызовов повторяется

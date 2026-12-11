@@ -231,6 +231,99 @@ int main() {
         tim::session_id = "default";
     }
 
+    // session resume: разбор лога, переключение проекта, отсутствие deadlock
+    {
+        const std::string data = root + "/data";
+        tim::data_dir = data;
+        tim::session_id = "default";
+        fs::create_directories(data + "/tim_coder/sessions");
+
+        const std::string log =
+            "=== tim_coder session ===\n"
+            "started: 2026-12-09 16:54:23\n"
+            "user_message: first question\n"
+            "root: /home/alex/sites/amedia\n"
+            "=========================\n\n"
+            "[16:54:23] start: root=/home/alex/sites/amedia, skills=2\n"
+            "[16:54:23] user_message: first question\n"
+            "[16:54:23] system_prompt:\n"
+            "line one of the system prompt\n"
+            "[16:54:25] assistant content: looking around\n"
+            "[16:54:25]   call bash args: {\"command\": \"ls\"}\n"
+            "[16:54:26]   result bash (ok): a.txt\n"
+            "b.txt\n"
+            "[16:54:27] TURN RESULT: done\n";
+        {
+            std::ofstream f(data + "/tim_coder/sessions/session_20261209_165423_0.log");
+            f << log;
+        }
+
+        std::string resumed_name, resumed_root;
+        tim::request_resume_session =
+            [&](const std::string& n, const std::string& r) {
+                resumed_name = n;
+                resumed_root = r;
+            };
+
+        const tim::SessionLogInfo info = tim::parse_session_log(log);
+        check(info.root == "/home/alex/sites/amedia", "session log root parsed");
+        check(info.first_user_message == "first question",
+              "session first user message parsed");
+        check(info.history.size() >= 3, "session history reconstructed");
+        check(info.history.at(0).get("role").as_string() == "user",
+              "history starts with a user message");
+        bool has_tool = false;
+        bool has_system = false;
+        for (size_t i = 0; i < info.history.size(); ++i) {
+            const tim::Json& m = info.history.at(i);
+            const std::string text = m.get("content").as_string();
+            if (text.find("bash(") != std::string::npos &&
+                text.find("a.txt") != std::string::npos) {
+                has_tool = true;
+            }
+            if (m.get("role").as_string() == "system") has_system = true;
+        }
+        check(has_tool, "tool call and result replayed");
+        check(!has_system, "system prompt is not replayed as a message");
+
+        // Раньше вывод session_list содержал литералы \n вместо переводов строк.
+        const tim::ToolResult lr =
+            tim::execute_tool("session_list", tim::Json::object(), root);
+        check(lr.text.find("\n- ") != std::string::npos,
+              "session_list uses real newlines");
+
+        // До фикса resume зависал на повторном захвате g_history_mtx.
+        const tim::ToolResult rr =
+            tim::resume_session("session_20261209_165423_0.log");
+        check(!rr.is_error, "resume_session ok");
+        check(resumed_name == "session_20261209_165423_0.log",
+              "resume switches the active session");
+        check(resumed_root == "/home/alex/sites/amedia",
+              "resume switches the project root");
+        check(tim::g_history.size() >= 3, "resume loads history into memory");
+        check(fs::exists(data + "/tim_coder/session_state.json"),
+              "resume persists session state");
+
+        // Сохранённое состояние сессии точнее реконструкции по логу.
+        {
+            std::ofstream f(
+                data + "/tim_coder/session_state.session_20261209_165423_0.json");
+            f << "[{\"role\":\"user\",\"content\":\"saved state marker\"}]";
+        }
+        tim::g_history = tim::Json::array();
+        const tim::ToolResult rr2 =
+            tim::resume_session("session_20261209_165423_0.log");
+        check(!rr2.is_error && tim::g_history.size() == 1 &&
+                  tim::g_history.at(0).get("content").as_string() ==
+                      "saved state marker",
+              "resume prefers the saved session state");
+
+        tim::request_resume_session = nullptr;
+        tim::g_history = tim::Json::array();
+        tim::data_dir = ".";
+        tim::session_id = "default";
+    }
+
     // textual tool-call parsing (models that don't use native tool_calls)
     {
         const std::string xml = R"(text <tool_call>

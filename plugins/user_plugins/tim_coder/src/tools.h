@@ -62,6 +62,29 @@ extern std::string session_id;
 // владеет.
 extern std::function<void()> request_new_session;
 
+// Переключиться на ранее сохранённую сессию: plugin_main ротирует лог,
+// закрепляет session_id за выбранной сессией и меняет project_root.
+extern std::function<void(const std::string& session_name,
+                          const std::string& root)>
+    request_resume_session;
+
+// Что удалось восстановить из лога сессии.
+struct SessionLogInfo {
+    std::string root;              // project_root из заголовка (пусто, если не записан)
+    std::string first_user_message;
+    Json history = Json::array();  // восстановленные сообщения (user/assistant)
+};
+
+// Разобрать лог сессии: заголовок (root, первое сообщение) и историю.
+// Служебные строки (system_prompt, шаги, сжатие) пропускаются.
+SessionLogInfo parse_session_log(const std::string& content);
+
+// Загрузить сессию по имени лог-файла: восстановить историю (из
+// сохранённого состояния, иначе из лога), переключить project root и
+// активную сессию. Используется инструментом session_resume и кнопкой
+// Resume в окне Sessions.
+ToolResult resume_session(const std::string& name);
+
 // Хост и API (заполняются plugin_main при init) — для dialog_input и т.п.
 extern LlamaPluginHost* g_host;
 extern const LlamaHostApi* g_api;

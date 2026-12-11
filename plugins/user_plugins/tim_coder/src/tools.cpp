@@ -37,6 +37,7 @@ std::function<bool(const std::string&)> rag_process_document;
 std::string data_dir = ".";
 std::string session_id = "default";
 std::function<void()> request_new_session;
+std::function<void(const std::string&, const std::string&)> request_resume_session;
 
 LlamaPluginHost* g_host = nullptr;
 const LlamaHostApi* g_api = nullptr;
@@ -711,6 +712,286 @@ ToolResult tool_memory_index(const Json& a, const std::string& root) {
     return {s.str(), failed > 0 && ok == 0};
 }
 
+namespace {
+
+bool starts_with(const std::string& s, const char* prefix) {
+    return s.rfind(prefix, 0) == 0;
+}
+
+// Строка лога с меткой времени: "[HH:MM:SS] ...".
+bool is_timestamped_line(const std::string& line) {
+    if (line.size() < 12 || line[0] != '[') return false;
+    for (size_t i = 1; i <= 8; ++i) {
+        const char c = line[i];
+        if (i == 3 || i == 6) {
+            if (c != ':') return false;
+        } else if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    return line[9] == ']' && line[10] == ' ';
+}
+
+std::string trim_copy(const std::string& s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+// Имя сессии как компонент пути (то же правило, что у архива в compaction).
+std::string file_component(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        out.push_back(ok ? c : '_');
+    }
+    return out.empty() ? std::string("default") : out;
+}
+
+// Ограничения на восстановление: длинная сессия не должна сама по себе
+// раздувать контекст до запроса. Подробности остаются в логе/архиве.
+constexpr size_t kMaxReplayMessageChars = 8000;
+constexpr size_t kMaxReplayMessages = 200;
+
+} // namespace
+
+SessionLogInfo parse_session_log(const std::string& content) {
+    SessionLogInfo info;
+    std::istringstream in(content);
+    std::string line;
+
+    enum class Ev { None, Skip, User, Assistant, Call, Result };
+    Ev ev = Ev::None;
+    std::string buf;
+    std::string call_name;
+    std::string pending_call;
+
+    auto emit = [&](const std::string& role, std::string text) {
+        text = trim_copy(text);
+        if (text.empty()) return;
+        if (text.size() > kMaxReplayMessageChars) {
+            text = text.substr(0, kMaxReplayMessageChars) +
+                   "\n...[truncated when restoring the session]";
+        }
+        // Заголовок и первая строка хода дублируют user_message.
+        if (role == "user" && info.history.size() > 0) {
+            const Json& last = info.history.at(info.history.size() - 1);
+            if (last.get("role").as_string_or("") == "user" &&
+                last.get("content").as_string_or("") == text) {
+                return;
+            }
+        }
+        Json m = Json::object();
+        m.set("role", Json(role));
+        m.set("content", Json(text));
+        info.history.push_back(m);
+        if (role == "user" && info.first_user_message.empty())
+            info.first_user_message = text;
+    };
+
+    auto flush = [&]() {
+        switch (ev) {
+            case Ev::User:
+                emit("user", buf);
+                break;
+            case Ev::Assistant:
+                emit("assistant", buf);
+                break;
+            case Ev::Call:
+                // Предыдущий вызов без результата не теряем.
+                if (!pending_call.empty()) emit("assistant", pending_call);
+                pending_call = call_name + "(" + trim_copy(buf) + ")";
+                break;
+            case Ev::Result: {
+                std::string text = "```text\n";
+                text += pending_call.empty() ? std::string("tool result")
+                                             : pending_call;
+                text += " -> ";
+                text += trim_copy(buf);
+                text += "\n```";
+                emit("assistant", text);
+                pending_call.clear();
+                break;
+            }
+            case Ev::Skip:
+            case Ev::None:
+                break;
+        }
+        ev = Ev::None;
+        buf.clear();
+        call_name.clear();
+    };
+
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        if (!is_timestamped_line(line)) {
+            // Заголовок сессии/хода. root пишется в каждом ходе: берём
+            // последний, то есть проект, в котором сессию оставили.
+            if (starts_with(line, "root: ")) {
+                info.root = trim_copy(line.substr(6));
+                continue;
+            }
+            if (starts_with(line, "user_message: ")) {
+                flush();
+                ev = Ev::User;
+                buf = line.substr(14);
+                continue;
+            }
+            if (starts_with(line, "===") || starts_with(line, "time: ") ||
+                starts_with(line, "skills_dir: ") ||
+                starts_with(line, "max_steps: ") ||
+                starts_with(line, "log_file: ") ||
+                starts_with(line, "started: ")) {
+                continue;
+            }
+            // Продолжение предыдущего события (многострочный контент).
+            if (ev != Ev::None && ev != Ev::Skip) {
+                buf += "\n";
+                buf += line;
+            }
+            continue;
+        }
+
+        flush();
+        const std::string body = line.substr(11);
+        if (starts_with(body, "user_message: ")) {
+            ev = Ev::User;
+            buf = body.substr(14);
+        } else if (starts_with(body, "assistant content: ")) {
+            ev = Ev::Assistant;
+            buf = body.substr(19);
+        } else if (starts_with(body, "  call ")) {
+            const std::string rest = body.substr(7);
+            const size_t args_pos = rest.find(" args: ");
+            if (args_pos == std::string::npos) {
+                ev = Ev::Skip;
+            } else {
+                call_name = rest.substr(0, args_pos);
+                buf = rest.substr(args_pos + 7);
+                ev = Ev::Call;
+            }
+        } else if (starts_with(body, "  result ")) {
+            const std::string rest = body.substr(9);
+            const size_t sep = rest.find("):");
+            if (sep == std::string::npos) {
+                ev = Ev::Skip;
+            } else {
+                buf = rest.substr(sep + 2);
+                ev = Ev::Result;
+            }
+        } else if (starts_with(body, "TURN RESULT: ")) {
+            ev = Ev::Assistant;
+            buf = body.substr(13);
+        } else {
+            // step/finish_reason/compaction/system_prompt и прочее.
+            ev = Ev::Skip;
+        }
+    }
+    flush();
+
+    // Слишком длинную историю режем по границе пользовательского хода.
+    if (info.history.size() > kMaxReplayMessages) {
+        size_t start = info.history.size() - kMaxReplayMessages;
+        while (start < info.history.size() &&
+               info.history.at(start).get("role").as_string_or("") != "user") {
+            ++start;
+        }
+        if (start >= info.history.size())
+            start = info.history.size() - kMaxReplayMessages;
+        Json trimmed = Json::array();
+        for (size_t i = start; i < info.history.size(); ++i)
+            trimmed.push_back(info.history.at(i));
+        info.history = trimmed;
+    }
+    return info;
+}
+
+ToolResult resume_session(const std::string& name) {
+    if (name.empty()) return {"error: missing session filename", true};
+
+    fs::path p = fs::path(data_dir) / "tim_coder" / "sessions" / name;
+    std::error_code ec;
+    if (!fs::exists(p, ec)) {
+        // Попробуем как абсолютный путь.
+        p = name;
+        if (!fs::exists(p, ec))
+            return {"error: session not found: " + name, true};
+    }
+
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return {"error: cannot open session: " + name, true};
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string content = ss.str();
+
+    const SessionLogInfo info = parse_session_log(content);
+    const std::string stem = p.stem().string();
+
+    // Сохранённое при прошлом уходе из этой сессии состояние точнее
+    // реконструкции по логу: в нём уже есть сжатая история.
+    Json restored = Json::array();
+    const fs::path state_path =
+        fs::path(data_dir) / "tim_coder" /
+        ("session_state." + file_component(stem) + ".json");
+    if (fs::exists(state_path, ec)) {
+        std::ifstream sf(state_path, std::ios::binary);
+        if (sf) {
+            std::ostringstream state_ss;
+            state_ss << sf.rdbuf();
+            Json j;
+            std::string err;
+            if (Json::parse(state_ss.str(), j, &err) && j.is_array()) {
+                restored = j;
+            }
+        }
+    }
+    if (restored.size() == 0) restored = info.history;
+    if (restored.size() == 0) {
+        // Совсем ничего не разобрали: оставляем хотя бы заголовок лога.
+        Json sys = Json::object();
+        sys.set("role", Json(std::string("system")));
+        sys.set("content",
+                Json("Resumed session " + name +
+                     (info.root.empty() ? std::string()
+                                        : " (project root: " + info.root + ")") +
+                     ":\n" + content.substr(0, 12000) + "\n...[truncated]"));
+        restored.push_back(sys);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(g_history_mtx);
+        // Текущую историю не теряем: кладём её в отдельный файл, из
+        // которого её можно восстановить повторным resume.
+        std::error_code wec;
+        fs::path dir = fs::path(data_dir) / "tim_coder";
+        fs::create_directories(dir, wec);
+        const std::string cur =
+            (session_id.empty() || session_id == "default")
+                ? std::string("previous")
+                : session_id;
+        std::ofstream backup(dir / ("session_state." + file_component(cur) +
+                                    ".json"),
+                             std::ios::binary | std::ios::trunc);
+        if (backup) backup << g_history.dump();
+        g_history = restored;
+    }
+    // Без блокировки: раньше save_history() вызывался под g_history_mtx
+    // и брал тот же мьютекс повторно (deadlock).
+    save_history();
+
+    if (request_resume_session) request_resume_session(name, info.root);
+
+    std::ostringstream out;
+    out << "resumed session " << name << ": " << restored.size()
+        << " messages restored";
+    if (!info.root.empty()) out << ", project root: " << info.root;
+    return {out.str(), false};
+}
+
 ToolResult tool_session_list(const Json& a, const std::string& root) {
     (void)a; (void)root;
     fs::path base = fs::path(data_dir) / "tim_coder" / "sessions";
@@ -729,7 +1010,7 @@ ToolResult tool_session_list(const Json& a, const std::string& root) {
     std::ostringstream os;
     os << "[sessions: " << files.size() << "]";
     for (const auto& fn : files) {
-        os << "\\n- " << fn;
+        os << "\n- " << fn;
         // Извлекаем первую строку user_message для удобства.
         std::ifstream f(base / fn);
         std::string line;
@@ -747,36 +1028,7 @@ ToolResult tool_session_list(const Json& a, const std::string& root) {
 
 ToolResult tool_session_resume(const Json& a, const std::string& root) {
     (void)root;
-    std::string name = json_string(a, "session");
-    if (name.empty()) return {"error: missing session filename", true};
-
-    fs::path p = fs::path(data_dir) / "tim_coder" / "sessions" / name;
-    std::error_code ec;
-    if (!fs::exists(p, ec)) {
-        // Попробуем как абсолютный путь.
-        p = name;
-        if (!fs::exists(p, ec)) return {"error: session not found: " + name, true};
-    }
-
-    std::ifstream f(p);
-    if (!f) return {"error: cannot open session: " + name, true};
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    std::string content = ss.str();
-    if (content.size() > 12000) content = content.substr(0, 12000) + "\\n...[truncated]";
-
-    std::lock_guard<std::mutex> lk(g_history_mtx);
-    // Сбрасываем историю и кладём контекст сессии как системное сообщение.
-    g_history = Json::array();
-    Json sys = Json::object();
-    sys.set("role", Json(std::string("system")));
-    sys.set("content", Json("Resumed session " + name + ":\\n" + content));
-    g_history.push_back(sys);
-
-    // Сохраняем восстановленную историю на диск.
-    save_history();
-
-    return {"loaded session " + name + " into context", false};
+    return resume_session(json_string(a, "session"));
 }
 
 ToolResult tool_session_new(const Json& a, const std::string& root) {
@@ -934,7 +1186,7 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"query":{"type":"string"},"archive_id":{"type":"string"},"session":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"},"all_sessions":{"type":"boolean"}}})"},
          {"session_list", "List saved session logs (filenames + first user message).",
           R"({"type":"object","properties":{}})"},
-         {"session_resume", "Load a saved session log into conversation context.",
+         {"session_resume", "Resume an earlier session: restore its history and switch the project root to the one recorded in its log.",
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
