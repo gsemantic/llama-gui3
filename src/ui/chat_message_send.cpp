@@ -705,8 +705,10 @@ void ChatInterface::send_message_via_openrouter() {
     params.max_tokens = cp.max_output_tokens;
     params.reasoning_enabled = cp.reasoning_enabled;
     params.reasoning_budget = cp.reasoning_budget;
-    params.temperature = settings_.chat().temperature;
-    params.top_p = settings_.chat().top_p;
+    // Sampling облака берётся из настроек соединения, а не из локальной
+    // chat-модели: < 0 означает «дефолт провайдера» (см. CloudProviderSettings).
+    params.temperature = cp.temperature;
+    params.top_p = cp.top_p;
     params.stream = false;
     
     // Дополнительные параметры (поддерживаются не всеми моделями)

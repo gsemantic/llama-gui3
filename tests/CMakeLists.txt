@@ -8,6 +8,13 @@ target_include_directories(test_framework INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 # Core tests (no SDL2 dependency)
 # ============================================================================
 
+# Cloud provider sampling settings: сохранение в профиле и обратная
+# совместимость (< 0 = дефолт провайдера, локальная температура не течёт).
+add_executable(test_cloud_settings core/test_cloud_settings.cpp)
+target_link_libraries(test_cloud_settings PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_cloud_settings PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME CloudSettings COMMAND test_cloud_settings)
+
 # OpenRouter Model Parser tests
 add_executable(test_openrouter_model_parser core/test_openrouter_model_parser.cpp)
 target_link_libraries(test_openrouter_model_parser PRIVATE core nlohmann_json::nlohmann_json)

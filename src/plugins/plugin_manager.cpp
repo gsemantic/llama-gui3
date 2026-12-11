@@ -1142,8 +1142,8 @@ int host_llm_complete_local_or_cloud(LlamaPluginHost* host, PluginHostData* pd,
     core::OpenRouterRequestParams params;
     params.model = cp.model_id;
     params.max_tokens = cp.max_output_tokens > 0 ? cp.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
-    params.temperature = settings->chat().temperature;
-    params.top_p = settings->chat().top_p;
+    params.temperature = cp.temperature;
+    params.top_p = cp.top_p;
     params.stream = false;
 
     if (!system_prompt.empty()) {
@@ -1300,8 +1300,8 @@ char* host_llm_chat_messages(LlamaPluginHost* host, const char* system_prompt,
                 core::OpenRouterRequestParams params;
                 params.model = cp.model_id;
                 params.max_tokens = cp.max_output_tokens > 0 ? cp.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
-                params.temperature = settings->chat().temperature;
-                params.top_p = settings->chat().top_p;
+                params.temperature = cp.temperature;
+                params.top_p = cp.top_p;
                 params.stream = false;
 
                 if (system_prompt && system_prompt[0]) {
@@ -1584,13 +1584,13 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
          * OpenRouterRequestParams означает «не слать max_tokens» —
          * OpenRouterHttpClient добавляет поле только при max_tokens > 0. */
         params.max_tokens = agent_max_tokens_sent ? agent_max_tokens : 0;
-        /* temperature: плагин важнее хостового дефолта. Без присланного
-         * значения остаётся chat.temperature (0.6), как было; облачный
-         * дефолт плагина (0) приходит именно этим ключом. */
+        /* temperature: явное значение плагина важнее. Без него берём
+         * настройку облачного соединения; < 0 означает «не слать» и
+         * оставить дефолт провайдера (SubQ принимает только 1). */
         params.temperature = agent_temperature_sent
                                  ? agent_temperature
-                                 : settings->chat().temperature;
-        params.top_p = settings->chat().top_p;
+                                 : cp.temperature;
+        params.top_p = cp.top_p;
         params.stream = true;
 
         if (system_prompt && system_prompt[0]) {

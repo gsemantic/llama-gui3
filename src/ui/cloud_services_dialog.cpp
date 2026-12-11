@@ -39,6 +39,7 @@ const std::vector<CloudServicesDialog::ProviderPreset>& CloudServicesDialog::get
         {"OVH AI Endpoints", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", false},
         {"Qwen (DashScope)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", true},
         {"Alibaba Token Plan", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", true},
+        {"SubQ",             "https://api.subq.ai/v1",                         true},
         {"Custom",           "",                                               true},
     };
     return presets;
@@ -115,6 +116,8 @@ void CloudServicesDialog::load_from_settings() {
 
     timeout_ms_ = cp.timeout_ms > 0 ? cp.timeout_ms : 60000;
     max_output_tokens_ = cp.max_output_tokens;
+    temperature_ = cp.temperature;
+    top_p_ = cp.top_p;
     reasoning_enabled_ = cp.reasoning_enabled;
     reasoning_budget_ = cp.reasoning_budget;
     auto_price_ = cp.auto_price;
@@ -137,6 +140,8 @@ void CloudServicesDialog::save_to_settings() {
     cp.context_length = (ctx_it != model_context_map_.end()) ? ctx_it->second : 0;
     cp.timeout_ms = timeout_ms_;
     cp.max_output_tokens = max_output_tokens_ < 0 ? 0 : max_output_tokens_;
+    cp.temperature = temperature_;
+    cp.top_p = top_p_;
     cp.reasoning_enabled = reasoning_enabled_;
     cp.reasoning_budget = reasoning_budget_ < 0 ? 0 : reasoning_budget_;
     cp.auto_price = auto_price_;
@@ -208,6 +213,8 @@ bool CloudServicesDialog::load_saved_provider(const llama_gui::core::CloudSavedP
     model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
     timeout_ms_ = sp.timeout_ms > 0 ? sp.timeout_ms : 60000;
     max_output_tokens_ = sp.max_output_tokens;
+    temperature_ = sp.temperature;
+    top_p_ = sp.top_p;
     use_tor_ = sp.use_tor;
     std::strncpy(socks5_proxy_host_buf_, sp.socks5_proxy_host.c_str(), sizeof(socks5_proxy_host_buf_) - 1);
     socks5_proxy_host_buf_[sizeof(socks5_proxy_host_buf_) - 1] = '\0';
@@ -251,6 +258,8 @@ void CloudServicesDialog::save_provider_as() {
     sp.model_id = model_id_buf_;
     sp.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
     sp.max_output_tokens = max_output_tokens_;
+    sp.temperature = temperature_;
+    sp.top_p = top_p_;
     sp.use_tor = use_tor_;
     sp.socks5_proxy_host = socks5_proxy_host_buf_;
 
@@ -801,6 +810,10 @@ void CloudServicesDialog::render() {
                         std::strncpy(model_id_buf_, "openai-fast", sizeof(model_id_buf_) - 1);
                         model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
                     }
+                    if (key_name == "CUSTOM_CLOUD_API_KEY_SUBQ" && model_id_buf_[0] == '\0') {
+                        std::strncpy(model_id_buf_, "subq-savant-1.4", sizeof(model_id_buf_) - 1);
+                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                    }
                     models_loaded_ = false; // Invalidate model list on provider change
                     settings_modified_ = true;
                 } else if (current_idx >= saved_base && current_idx < (int)names.size()) {
@@ -956,6 +969,51 @@ void CloudServicesDialog::render() {
         ImGui::TextDisabled(max_output_tokens_ == 0 ? "(unlimited)" : "");
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("0 = no limit (the model/provider decides its own maximum)");
+        }
+
+        // Sampling облака. По умолчанию поля не отправляются: у моделей
+        // бывают жёсткие ограничения (SubQ Savant принимает только
+        // temperature = 1), и локальные chat-настройки их ломали.
+        ImGui::Separator();
+        ImGui::Text("Sampling overrides (cloud):");
+
+        bool temp_override = temperature_ >= 0.0f;
+        if (ImGui::Checkbox("Override temperature##cloud_temp_override", &temp_override)) {
+            temperature_ = temp_override ? 1.0f : -1.0f;
+            settings_modified_ = true;
+        }
+        if (temp_override) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(180.0f);
+            if (ImGui::SliderFloat("##cloud_temperature", &temperature_, 0.0f, 2.0f, "%.2f")) {
+                settings_modified_ = true;
+            }
+        } else {
+            ImGui::SameLine();
+            ImGui::TextDisabled("provider default");
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("When off, temperature is not sent at all and the provider/model default applies.\n"
+                              "SubQ Savant only accepts temperature = 1, so leave this off for it.");
+        }
+
+        bool top_p_override = top_p_ >= 0.0f;
+        if (ImGui::Checkbox("Override top_p##cloud_top_p_override", &top_p_override)) {
+            top_p_ = top_p_override ? 1.0f : -1.0f;
+            settings_modified_ = true;
+        }
+        if (top_p_override) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(180.0f);
+            if (ImGui::SliderFloat("##cloud_top_p", &top_p_, 0.0f, 1.0f, "%.2f")) {
+                settings_modified_ = true;
+            }
+        } else {
+            ImGui::SameLine();
+            ImGui::TextDisabled("provider default");
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("When off, top_p is not sent at all and the provider/model default applies.");
         }
 
         // Reasoning / thinking mode (для поддерживающих моделей: GLM, DeepSeek, o-серия)

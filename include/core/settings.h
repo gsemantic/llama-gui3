@@ -116,6 +116,11 @@ struct CloudSavedProvider {
     std::string model_id;        // Выбранная модель (id)
     int timeout_ms = 60000;      // Таймаут запросов
     int max_output_tokens = 0;   // Лимит токенов вывода (0 = не ограничено)
+    // Sampling облака: < 0 = не задано, поле не отправляется и действует
+    // дефолт провайдера. У части моделей (SubQ Savant) temperature жёстко
+    // равен 1, и локальное значение из chat-настроек ломало запрос.
+    float temperature = -1.0f;
+    float top_p = -1.0f;
     bool use_tor = false;        // Прокси (Tor)
     std::string socks5_proxy_host = "127.0.0.1:9050";
 };
@@ -133,6 +138,12 @@ struct CloudProviderSettings {
     int context_length = 0;                  // Контекстное окно выбранной модели (из /models, 0 = неизвестно)
     int timeout_ms = 60000;                  // Таймаут запросов (60s default for cloud providers)
     int max_output_tokens = 0;               // Лимит токенов вывода (0 = не ограничено, полагаемся на модель/провайдера)
+    // Sampling облака: < 0 = не задано, поле не отправляется и действует
+    // дефолт провайдера. Локальные chat/sampling-настройки к облаку не
+    // применяются: у SubQ Savant temperature зафиксирован на 1, и 0.6 из
+    // профиля локальной модели давала 400 unsupported_value.
+    float temperature = -1.0f;
+    float top_p = -1.0f;
     bool reasoning_enabled = false;          // Режим размышлений/thinking (для поддерживающих моделей: GLM, DeepSeek, o-серия)
     int reasoning_budget = 0;                // Бюджет токенов на reasoning (0 = по умолчанию провайдера/модели)
     bool free_models_only = false;           // Показывать только бесплатные модели

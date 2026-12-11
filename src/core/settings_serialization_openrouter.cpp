@@ -47,6 +47,8 @@ void Settings::serializeOpenRouterSettings(json& j) const {
         {"context_length", openrouter_settings_.context_length},
         {"timeout_ms", openrouter_settings_.timeout_ms},
         {"max_output_tokens", openrouter_settings_.max_output_tokens},
+        {"temperature", openrouter_settings_.temperature},
+        {"top_p", openrouter_settings_.top_p},
         {"reasoning_enabled", openrouter_settings_.reasoning_enabled},
         {"reasoning_budget", openrouter_settings_.reasoning_budget},
         {"free_models_only", openrouter_settings_.free_models_only},
@@ -75,6 +77,8 @@ void Settings::serializeOpenRouterSettings(json& j) const {
             {"model_id", s.model_id},
             {"timeout_ms", s.timeout_ms},
             {"max_output_tokens", s.max_output_tokens},
+            {"temperature", s.temperature},
+            {"top_p", s.top_p},
             {"use_tor", s.use_tor},
             {"socks5_proxy_host", s.socks5_proxy_host}
         });
@@ -93,6 +97,8 @@ void Settings::deserializeOpenRouterSettings(const json& j) {
         openrouter_settings_.context_length = o.value("context_length", 0);
         openrouter_settings_.timeout_ms = o.value("timeout_ms", 30000);
         openrouter_settings_.max_output_tokens = o.value("max_output_tokens", 0);
+        openrouter_settings_.temperature = o.value("temperature", -1.0f);
+        openrouter_settings_.top_p = o.value("top_p", -1.0f);
         openrouter_settings_.reasoning_enabled = o.value("reasoning_enabled", false);
         openrouter_settings_.reasoning_budget = o.value("reasoning_budget", 0);
         openrouter_settings_.free_models_only = o.value("free_models_only", false);
@@ -114,6 +120,8 @@ void Settings::deserializeOpenRouterSettings(const json& j) {
                 s.model_id = item.value("model_id", "");
                 s.timeout_ms = item.value("timeout_ms", 60000);
                 s.max_output_tokens = item.value("max_output_tokens", 0);
+                s.temperature = item.value("temperature", -1.0f);
+                s.top_p = item.value("top_p", -1.0f);
                 s.use_tor = item.value("use_tor", false);
                 s.socks5_proxy_host = item.value("socks5_proxy_host", "127.0.0.1:9050");
                 if (!s.name.empty()) {

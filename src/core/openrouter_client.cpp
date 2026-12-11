@@ -350,10 +350,13 @@ std::string build_completion_body(const OpenRouterRequestParams& params) {
     if (params.max_tokens > 0) {
         request_body["max_tokens"] = params.max_tokens;
     }
-    if (params.temperature != 0.7f) {
+    /* Отрицательное значение — «не задано»: шлём только явные настройки,
+     * иначе провайдер со строгими ограничениями (SubQ: temperature = 1)
+     * отверг бы запрос из-за значения, которого пользователь не выбирал. */
+    if (params.temperature >= 0.0f) {
         request_body["temperature"] = round_sampling_param(params.temperature);
     }
-    if (params.top_p != 0.9f) {
+    if (params.top_p >= 0.0f) {
         request_body["top_p"] = round_sampling_param(params.top_p);
     }
     if (params.presence_penalty != 0.0f) {

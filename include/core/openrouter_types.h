@@ -84,8 +84,12 @@ struct OpenRouterRequestParams {
     std::string model;
     std::string prompt;
     int max_tokens = 1024;
-    float temperature = 0.7f;
-    float top_p = 0.9f;
+    /* < 0 = «не задано»: поле не уходит в тело запроса, действует дефолт
+     * провайдера. Облачные модели бывают со строгими ограничениями
+     * (SubQ Savant: temperature обязан быть 1), поэтому локальные
+     * sampling-настройки сюда не подставляются. */
+    float temperature = -1.0f;
+    float top_p = -1.0f;
     int top_k = 40;  // Не используется в OpenRouter API
     bool stream = false;
 
