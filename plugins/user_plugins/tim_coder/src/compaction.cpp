@@ -338,6 +338,7 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
     long long used = history_tokens(messages, system_prompt);
     stats.tokens_before = used;
     if (used < trigger) return stats;
+    stats.attempted = true;
 
     std::vector<size_t> starts;
     collect_turn_starts(messages, &starts);
@@ -438,6 +439,10 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
     }
 
     stats.tokens_after = used;
+    // «Результативно» — не просто что-то изменили, а вернули контекст под
+    // порог. Иначе следующая попытка снова сработает на том же месте, и
+    // счётчик выглядит так, будто каждый раз начинается заново.
+    stats.effective = stats.changed && used < trigger;
     if (!stats.changed) {
         stats.error = "nothing to compact safely";
     }

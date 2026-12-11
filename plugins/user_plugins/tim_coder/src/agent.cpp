@@ -198,11 +198,17 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                              std::to_string(st.tokens_before) + " -> " +
                              std::to_string(st.tokens_after) + " tokens, archived=" +
                              std::to_string(st.archived_messages) +
+                             (st.effective ? ", effective" : ", still above trigger") +
                              (st.archive_id.empty() ? std::string() :
                               ", id=" + st.archive_id));
                 }
-                if (cfg_.on_compaction) cfg_.on_compaction(st);
+            } else if (st.attempted && cfg_.log) {
+                cfg_.log("compaction attempted but nothing to compact safely: " +
+                         std::to_string(st.tokens_before) + " tokens");
             }
+            // Считаем и неудачные попытки: иначе видно только успех, а
+            // повторная работа на каждом шаге остаётся незамеченной.
+            if (st.attempted && cfg_.on_compaction) cfg_.on_compaction(st);
         }
         std::string request_json = tools_enabled ? full_tools : std::string("{}");
         if (require_tool_next && tools_enabled) {

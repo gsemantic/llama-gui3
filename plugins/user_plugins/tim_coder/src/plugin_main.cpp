@@ -199,14 +199,36 @@ struct TimMetrics {
     std::atomic<long long> peak_prompt_tokens{0};
     // Размер окна контекста текущей модели (токены), кэш из хоста.
     std::atomic<long long> context_window{0};
-    // Сжатия контекста: сколько раз, сколько сообщений ушло в архив и
-    // размер контекста до/после последнего сжатия.
-    std::atomic<long long> compactions{0};
+    // Сжатия контекста: попытки, из них результативные (контекст ушёл под
+    // порог), сколько сообщений ушло в архив и размер контекста до/после
+    // последнего сжатия.
+    std::atomic<long long> compaction_attempts{0};
+    std::atomic<long long> effective_compactions{0};
     std::atomic<long long> archived_messages{0};
     std::atomic<long long> last_compact_before{0};
     std::atomic<long long> last_compact_after{0};
+    // last_prompt после ручного сжатия — оценка по истории, а не usage
+    // последнего запроса. UI помечает это, чтобы цифра не выглядела точной.
+    std::atomic<bool> last_prompt_from_compaction{false};
 };
 static TimMetrics g_metrics;
+
+// Единая точка учёта сжатия: и автоматического (agent loop), и ручного
+// (кнопка). Попытка считается всегда, когда история была выше порога;
+// остальные поля обновляются только при реальном изменении.
+void record_compaction_metrics(const tim::CompactStats& st) {
+    if (!st.attempted) return;
+    g_metrics.compaction_attempts.fetch_add(1, std::memory_order_relaxed);
+    if (!st.changed) return;
+    if (st.effective)
+        g_metrics.effective_compactions.fetch_add(1, std::memory_order_relaxed);
+    g_metrics.archived_messages.fetch_add(st.archived_messages,
+                                          std::memory_order_relaxed);
+    g_metrics.last_compact_before.store(st.tokens_before,
+                                        std::memory_order_relaxed);
+    g_metrics.last_compact_after.store(st.tokens_after,
+                                       std::memory_order_relaxed);
+}
 
 // История диалога в рамках текущей работы плагина (память между сообщениями).
 // tim::tim::g_history используется (см. tools.cpp)
@@ -332,11 +354,18 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
 
     if (new_session) {
         ++g_metrics.sessions;
+        // Метрики «за сессию». Prompt/completion-токены намеренно остаются
+        // накопительными за всё время работы плагина.
         g_metrics.turns.store(0, std::memory_order_relaxed);
         g_metrics.last_prompt_tokens.store(0, std::memory_order_relaxed);
         g_metrics.peak_prompt_tokens.store(0, std::memory_order_relaxed);
-        g_metrics.compactions.store(0, std::memory_order_relaxed);
+        g_metrics.compaction_attempts.store(0, std::memory_order_relaxed);
+        g_metrics.effective_compactions.store(0, std::memory_order_relaxed);
         g_metrics.archived_messages.store(0, std::memory_order_relaxed);
+        g_metrics.last_compact_before.store(0, std::memory_order_relaxed);
+        g_metrics.last_compact_after.store(0, std::memory_order_relaxed);
+        g_metrics.last_prompt_from_compaction.store(false,
+                                                    std::memory_order_relaxed);
     }
     g_metrics.turns.fetch_add(1, std::memory_order_relaxed);
 
@@ -350,6 +379,8 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
         g_metrics.prompt_tokens.fetch_add(p, std::memory_order_relaxed);
         g_metrics.completion_tokens.fetch_add(c, std::memory_order_relaxed);
         g_metrics.last_prompt_tokens.store(p, std::memory_order_relaxed);
+        g_metrics.last_prompt_from_compaction.store(false,
+                                                    std::memory_order_relaxed);
         long long cur = g_metrics.peak_prompt_tokens.load(std::memory_order_relaxed);
         while (p > cur &&
                !g_metrics.peak_prompt_tokens.compare_exchange_weak(
@@ -357,13 +388,7 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
         }
     };
     cfg.on_compaction = [](const tim::CompactStats& st) {
-        g_metrics.compactions.fetch_add(1, std::memory_order_relaxed);
-        g_metrics.archived_messages.fetch_add(st.archived_messages,
-                                              std::memory_order_relaxed);
-        g_metrics.last_compact_before.store(st.tokens_before,
-                                            std::memory_order_relaxed);
-        g_metrics.last_compact_after.store(st.tokens_after,
-                                           std::memory_order_relaxed);
+        record_compaction_metrics(st);
     };
 
     cfg.log = [](const std::string& m) {
@@ -687,14 +712,24 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     g_metrics.last_prompt_tokens.load(std::memory_order_relaxed);
                 const long long peak_prompt =
                     g_metrics.peak_prompt_tokens.load(std::memory_order_relaxed);
+                const bool last_prompt_estimate =
+                    g_metrics.last_prompt_from_compaction.load(
+                        std::memory_order_relaxed);
 
-                ImGui::Text("Sessions: %d", g_metrics.sessions.load(std::memory_order_relaxed));
-                ImGui::Text("Turns: %lld", (long long)g_metrics.turns.load(std::memory_order_relaxed));
-                ImGui::Text("Prompt tokens: %lld", (long long)prompt_total);
-                ImGui::Text("Completion tokens: %lld", (long long)completion_total);
-                ImGui::Text("Total tokens: %lld", (long long)(prompt_total + completion_total));
-                ImGui::Text("Last prompt: %lld", (long long)last_prompt);
-                ImGui::Text("Peak prompt: %lld", (long long)peak_prompt);
+                // Явно различаем накопительные (за всё время) и
+                // посессионные счётчики: после сжатия первые только растут,
+                // а вторые показывают текущее состояние.
+                ImGui::Text("Sessions (total): %d",
+                            g_metrics.sessions.load(std::memory_order_relaxed));
+                ImGui::Text("Turns (session): %lld",
+                            (long long)g_metrics.turns.load(std::memory_order_relaxed));
+                ImGui::Text("Prompt tokens (total): %lld", (long long)prompt_total);
+                ImGui::Text("Completion tokens (total): %lld",
+                            (long long)completion_total);
+                ImGui::Text("Total tokens (total): %lld",
+                            (long long)(prompt_total + completion_total));
+                ImGui::Text("Last prompt (session): %lld", (long long)last_prompt);
+                ImGui::Text("Peak prompt (session): %lld", (long long)peak_prompt);
 
                 // Размер окна модели и степень его расхода. Текущий расход —
                 // это ПОСЛЕДНИЙ prompt, а не пик: пик упирается в максимум и
@@ -717,22 +752,35 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 if (window <= 0) window = g_metrics.context_window.load(std::memory_order_relaxed);
 
                 ImGui::Text("Model context window: %lld tokens", window);
+                const char* usage_note =
+                    last_prompt_estimate ? " (history estimate after manual compaction)"
+                                         : "";
                 if (window > 0) {
                     double pct = 100.0 * static_cast<double>(last_prompt) /
                                  static_cast<double>(window);
-                    ImGui::Text("Current window usage: %lld tokens (%.1f%%)",
-                                (long long)last_prompt, pct);
+                    ImGui::Text("Current window usage: %lld tokens (%.1f%%)%s",
+                                (long long)last_prompt, pct, usage_note);
                 } else {
-                    ImGui::Text("Current window usage: %lld tokens (window unknown)",
-                                (long long)last_prompt);
+                    ImGui::Text("Current window usage: %lld tokens (window unknown)%s",
+                                (long long)last_prompt, usage_note);
                 }
 
                 ImGui::Separator();
-                ImGui::Text("Compactions: %lld",
-                            (long long)g_metrics.compactions.load(std::memory_order_relaxed));
-                ImGui::Text("Archived messages: %lld",
+                ImGui::Text("Compaction attempts (session): %lld",
+                            (long long)g_metrics.compaction_attempts.load(
+                                std::memory_order_relaxed));
+                ImGui::Text("Effective compactions (session): %lld",
+                            (long long)g_metrics.effective_compactions.load(
+                                std::memory_order_relaxed));
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip(
+                        "Attempts that brought the context below the trigger "
+                        "threshold. Attempts that only prune a little keep the "
+                        "context above it and will run again on the next step.");
+                }
+                ImGui::Text("Archived messages (session): %lld",
                             (long long)g_metrics.archived_messages.load(std::memory_order_relaxed));
-                ImGui::Text("Last compaction: %lld -> %lld tokens",
+                ImGui::Text("Last compaction (session): %lld -> %lld tokens",
                             (long long)g_metrics.last_compact_before.load(std::memory_order_relaxed),
                             (long long)g_metrics.last_compact_after.load(std::memory_order_relaxed));
 
@@ -750,15 +798,20 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                         std::lock_guard<std::mutex> lk(tim::g_history_mtx);
                         st = tim::compact_messages(tim::g_history, std::string(), cc);
                     }
-                    if (st.changed) {
-                        tim::save_history();
-                        g_metrics.compactions.fetch_add(1, std::memory_order_relaxed);
-                        g_metrics.archived_messages.fetch_add(
-                            st.archived_messages, std::memory_order_relaxed);
-                        g_metrics.last_compact_before.store(
-                            st.tokens_before, std::memory_order_relaxed);
-                        g_metrics.last_compact_after.store(
-                            st.tokens_after, std::memory_order_relaxed);
+                    if (st.attempted) {
+                        if (st.changed) {
+                            tim::save_history();
+                            // Сразу обновляем текущий размер контекста, иначе
+                            // «Current window usage» остаётся старым до
+                            // следующего запроса к модели. Это оценка по
+                            // истории (без system prompt/tools) — UI её
+                            // помечает.
+                            g_metrics.last_prompt_tokens.store(
+                                st.tokens_after, std::memory_order_relaxed);
+                            g_metrics.last_prompt_from_compaction.store(
+                                true, std::memory_order_relaxed);
+                        }
+                        record_compaction_metrics(st);
                     }
                 }
                 ImGui::EndTabItem();

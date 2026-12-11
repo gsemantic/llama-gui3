@@ -43,6 +43,11 @@ struct CompactConfig {
 
 struct CompactStats {
     bool changed = false;
+    // Сжатие вообще запускалось (история была выше порога). Нужно, чтобы
+    // метрика отличала попытки от результативных сжатий.
+    bool attempted = false;
+    // После сжатия контекст опустился ниже порога — цель достигнута.
+    bool effective = false;
     bool pruned_tool_results = false;
     bool summarized = false;
     int archived_messages = 0;

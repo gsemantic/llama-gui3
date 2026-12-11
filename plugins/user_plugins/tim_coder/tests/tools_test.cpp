@@ -181,7 +181,11 @@ int main() {
 
         const size_t before = hist.size();
         tim::CompactStats st = tim::compact_messages(hist, "", cc);
+        check(st.attempted, "compaction reports the attempt");
         check(st.changed && st.summarized, "compaction summarized the head");
+        check(st.effective, "compaction brought context below the trigger");
+        check(!tim::needs_compaction(hist, "", cc),
+              "effective compaction does not retrigger immediately");
         check(st.archived_messages >= 2, "compaction archived old messages");
         check(hist.size() < before, "compaction reduced message count");
         check(hist.size() > 0 &&
@@ -208,7 +212,20 @@ int main() {
         tim::CompactConfig cc0 = cc;
         cc0.keep_recent_turns = 0;
         tim::CompactStats st0 = tim::compact_messages(h2, "", cc0);
+        check(st0.attempted, "keep_recent_turns=0 reports the attempt");
         check(st0.changed, "keep_recent_turns=0 compacts safely");
+
+        // История выше порога, но сокращать нечего: попытка есть, эффекта нет.
+        tim::Json h3 = tim::Json::array();
+        h3.push_back(msg("user", std::string(6000, 'x')));
+        h3.push_back(msg("assistant", std::string(6000, 'y')));
+        h3.push_back(msg("user", "last"));
+        tim::CompactConfig ccKeep = cc;
+        ccKeep.keep_recent_turns = 10; // не сворачивать голову
+        tim::CompactStats stKeep = tim::compact_messages(h3, "", ccKeep);
+        check(stKeep.attempted, "over-threshold history reports the attempt");
+        check(!stKeep.changed, "nothing to compact safely means no change");
+        check(!stKeep.effective, "ineffective attempt is not counted as effective");
 
         tim::data_dir = ".";
         tim::session_id = "default";
