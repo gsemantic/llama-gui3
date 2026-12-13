@@ -8,6 +8,7 @@
 
 #include "config.h"
 #include "json.h"
+#include "translit.h"
 
 namespace news_rewriter {
 
@@ -36,9 +37,12 @@ bool write_text_file(const fs::path& p, const std::string& content) {
 } // namespace
 
 std::string profile_slug(const std::string& name) {
+    // Кириллицу транслитерируем: раньше каждый байт UTF-8 становился '_',
+    // и в проводнике профили выглядели как «______________.json».
+    const std::string latin = transliterate_to_latin(name);
     std::string out;
-    out.reserve(name.size());
-    for (char c : name) {
+    out.reserve(latin.size());
+    for (char c : latin) {
         const unsigned char uc = static_cast<unsigned char>(c);
         if ((uc >= 'a' && uc <= 'z') || (uc >= 'A' && uc <= 'Z') ||
             (uc >= '0' && uc <= '9') || c == '-' || c == '_') {
@@ -47,8 +51,44 @@ std::string profile_slug(const std::string& name) {
             out += '_';
         }
     }
-    if (out.empty()) out = "default";
-    return out;
+    // Схлопываем повторы '_' (пробелы/точки/прочие разделители) и убираем
+    // их по краям, чтобы имя оставалось читаемым.
+    std::string norm;
+    for (char c : out) {
+        if (c == '_' && (norm.empty() || norm.back() == '_')) continue;
+        norm += c;
+    }
+    while (!norm.empty() && norm.back() == '_') norm.pop_back();
+    if (norm.empty()) norm = "default";
+    return norm;
+}
+
+void migrate_profile_files(const std::string& data_dir) {
+    const std::string dir = profiles_dir(data_dir);
+    if (dir.empty()) return;
+    std::error_code ec;
+    if (!fs::exists(dir, ec)) return;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        const std::string fname = entry.path().filename().string();
+        if (fname == "active.json") continue;
+        if (fname.size() < 6 ||
+            fname.compare(fname.size() - 5, 5, ".json") != 0) {
+            continue;
+        }
+        const std::string raw = read_text_file(entry.path());
+        if (raw.empty()) continue;
+        bool ok = false;
+        const Json j = Json::parse(raw, &ok);
+        if (!ok) continue;
+        const std::string name = j.get("name").as_string();
+        if (name.empty()) continue;
+        const std::string want = profile_slug(name) + ".json";
+        if (want == fname) continue;
+        const fs::path target = fs::path(dir) / want;
+        if (fs::exists(target, ec)) continue;  // не перезаписываем чужой профиль
+        fs::rename(entry.path(), target, ec);
+    }
 }
 
 std::string profiles_dir(const std::string& data_dir) {

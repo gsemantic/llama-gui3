@@ -85,6 +85,21 @@
                 "provider_name": "SubQ"
             },
             {
+                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "id": "qwen4-35b-a3b",
+                "provider_name": "Qwen (DashScope)"
+            },
+            {
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "id": "reflection/beam-contributor",
+                "provider_name": "kilo gateway"
+            },
+            {
+                "endpoint_url": "https://api.subq.ai/v1/",
+                "id": "subq-savant-1.4",
+                "provider_name": "SubQ"
+            },
+            {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "deepseek-flash",
                 "provider_name": "yenisei"
@@ -93,11 +108,6 @@
                 "endpoint_url": "https://api.orcarouter.ai/v1/",
                 "id": "deepseek/deepseek-v4.1-flash-free",
                 "provider_name": "orca"
-            },
-            {
-                "endpoint_url": "https://api.subq.ai/v1/",
-                "id": "subq-savant-1.4",
-                "provider_name": "SubQ"
             },
             {
                 "endpoint_url": "https://api.orcarouter.ai/v1/",
@@ -113,11 +123,6 @@
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 "id": "qwen4-max",
                 "provider_name": "Qwen (DashScope)"
-            },
-            {
-                "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "reflection/beam-contributor",
-                "provider_name": "kilo gateway"
             }
         ],
         "saved_providers": [
@@ -336,16 +341,16 @@
     },
     "model_performance": {
         "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf": {
-            "avg_context_used": 104,
-            "avg_response_time_ms": 371.97,
-            "avg_tokens_generated": 57,
-            "avg_tokens_per_second": 1361.78,
-            "first_used": "Fri Dec 11 14:05:04 2026",
-            "last_used": "Fri Dec 11 14:05:04 2026",
+            "avg_context_used": 99,
+            "avg_response_time_ms": 335.87,
+            "avg_tokens_generated": 51,
+            "avg_tokens_per_second": 1280.15,
+            "first_used": "Sat Dec 12 21:55:16 2026",
+            "last_used": "Sat Dec 12 21:55:16 2026",
             "model_name": "gemma-3-1b-it-UD-Q8_K_XL",
             "model_path": "/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf",
             "total_context": 4096,
-            "total_generations": 81
+            "total_generations": 82
         }
     },
     "output": {

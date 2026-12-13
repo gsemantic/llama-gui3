@@ -62,6 +62,45 @@ void input_int_min0(const char* label, int& value) {
     if (ImGui::InputInt(label, &value) && value < 0) value = 0;
 }
 
+bool has_selector_scheme(const SourceExtract& e) {
+    return !e.title_selector.empty() || !e.body_selector.empty() ||
+           !e.image_selector.empty() || !e.author_selector.empty() ||
+           !e.date_selector.empty();
+}
+
+// Попап «Схема источника»: селекторы (точный формат), маркеры и стратегия.
+void source_schema_button(SourceConfig& s, std::size_t i) {
+    const std::string popup = "Схема источника##schema_" + std::to_string(i);
+    const std::string button = "Схема##schema_btn_" + std::to_string(i);
+    ImGui::SameLine();
+    if (ImGui::Button(button.c_str())) ImGui::OpenPopup(popup.c_str());
+    if (!ImGui::BeginPopup(popup.c_str())) return;
+
+    ImGui::TextDisabled("Заполненный CSS-селектор имеет приоритет над маркерами.");
+    ImGui::Separator();
+    ImGui::TextUnformatted("CSS-селекторы (точный формат):");
+    input_text("Контейнер статьи (body_selector)", s.extract.body_selector);
+    input_text("Конец тела (body_end_selector)", s.extract.body_end_selector);
+    input_text("Заголовок (title_selector)", s.extract.title_selector);
+    input_text("Обложка (image_selector)", s.extract.image_selector);
+    input_text("Автор (author_selector)", s.extract.author_selector);
+    input_text("Дата (date_selector)", s.extract.date_selector);
+    input_text("Удалить из тела (CSS через запятую)", s.extract.remove_selectors);
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Старый формат: маркеры и стратегия");
+    input_text("title_marker", s.extract.title_marker);
+    input_text("body_marker", s.extract.body_marker);
+    int strategy = s.extract.strategy;
+    if (ImGui::InputInt("strategy (-1 = авто)", &strategy)) {
+        s.extract.strategy = strategy < -1 ? -1 : strategy;
+    }
+
+    ImGui::Separator();
+    if (ImGui::Button("Закрыть")) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 // Список чисел (id) через запятую <-> JSON-массив (для categories/tags WP).
 std::string int_list_to_csv(const Json& arr) {
     std::string out;
@@ -187,6 +226,20 @@ void render_settings_sources([[maybe_unused]] UiDeps& deps, Config& draft) {
         llama_gui::ui::InputTextContextMenu();
         std::snprintf(label, sizeof(label), "Удалить##%zu", i);
         if (ImGui::Button(label)) remove_index = static_cast<int>(i);
+        source_schema_button(s, i);
+        ImGui::SameLine();
+        if (has_selector_scheme(s.extract)) {
+            ImGui::TextDisabled("схема: селекторы");
+        } else if (s.extract.strategy >= 0) {
+            ImGui::TextDisabled("схема: %d", s.extract.strategy);
+        } else {
+            ImGui::TextDisabled("схема: авто");
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Схема выбирается агентом в чате (extraction_save) "
+                              "или вручную в режиме предпросмотра. Авто = "
+                              "эвристика плотности текста.");
+        }
     }
     if (remove_index >= 0) {
         draft.sources.erase(draft.sources.begin() + remove_index);
@@ -562,9 +615,13 @@ void render_news_rewriter_window(UiDeps& deps) {
     // дальше редактируется пользователем. «Сбросить» возвращает его из воркера.
     static Config draft;
     static bool draft_loaded = false;
+    static std::uint64_t draft_gen = 0;
+    const std::uint64_t gen =
+        deps.config_generation ? deps.config_generation() : 0;
     if (!draft_loaded) {
-        draft = cfg;
+        draft = deps.config_load ? deps.config_load() : cfg;
         draft_loaded = true;
+        draft_gen = gen;
     }
 
     // Размер/позиция окна управляются хостом через WindowCoordinator и
@@ -591,6 +648,23 @@ void render_news_rewriter_window(UiDeps& deps) {
     ImGui::BeginChild("scroll", ImVec2(0, 0), false);
 
     ImGui::TextUnformatted("Агент: обход адресов, рерайт новостей через LLM, сохранение локально");
+
+    // Конфиг изменился в обход формы (агент в чате, смена профиля). Молча
+    // перезаписывать черновик нельзя — в нём могут быть несохранённые правки;
+    // поэтому предлагаем пользователю выбрать.
+    if (gen != draft_gen) {
+        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.0f, 1.0f),
+                           "Настройки изменены извне (агент или профиль).");
+        ImGui::SameLine();
+        if (ImGui::Button("Обновить форму##cfg_refresh")) {
+            draft = deps.config_load ? deps.config_load() : cfg;
+            draft_gen = gen;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Оставить мои правки##cfg_keep")) {
+            draft_gen = gen;  // решаем сознательно: черновик не трогаем
+        }
+    }
     ImGui::Separator();
 
     // Статус воркера
@@ -657,6 +731,9 @@ void render_news_rewriter_window(UiDeps& deps) {
     // Настройки
     if (ImGui::CollapsingHeader("Настройки", ImGuiTreeNodeFlags_DefaultOpen)) {
         render_settings(deps, draft);
+        // «Сохранить» сам меняет поколение конфига — не показываем после него
+        // предупреждение «изменено извне».
+        if (deps.config_generation) draft_gen = deps.config_generation();
         ImGui::Separator();
     }
 

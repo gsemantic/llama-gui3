@@ -40,6 +40,15 @@ std::vector<ExternalLink> extract_external_links(const std::string& html,
 ExtractedArticle extract_page(const std::string& html, const std::string& base_url,
                               const SourceExtract& cfg);
 
+// extract_page с учётом сохранённой агентом стратегии: strategy >= 0 выбирает
+// вариант из extract_page_candidates (по id, иначе по индексу), иначе — обычная
+// эвристика/маркеры. Нужна worker'у, чтобы одобренная агентом схема работала
+// и в обычном обходе, а не только в предпросмотре.
+ExtractedArticle extract_page_by_strategy(const std::string& html,
+                                          const std::string& base_url,
+                                          const SourceExtract& cfg,
+                                          int strategy);
+
 // Первое «содержательное» изображение статьи: пропускает логотипы, иконки,
 // превью для соцсетей (og/social/preview/teaser) и прочий декор, оставляя
 // чистое фото из тела материала. Используется extract_page вместо og:image,

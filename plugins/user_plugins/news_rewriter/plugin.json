@@ -1,7 +1,7 @@
 {
     "$schema": "../plugin.schema.json",
     "name": "news_rewriter",
-    "version": "0.1.1",
+    "version": "0.2.0",
     "description": "Агент: сбор новостей с указанных адресов, рерайт через LLM, сохранение локально",
     "author": "llama-gui",
     "api_version": "1.0.0",
@@ -9,12 +9,16 @@
     "permissions": [
         "network",
         "filesystem_write",
-        "llm_access"
+        "llm_access",
+        "chat_access",
+        "rag_access",
+        "rag_write"
     ],
     "capabilities": [
         "news_rewriter",
         "ui_window",
-        "scheduler"
+        "scheduler",
+        "agent"
     ],
     "tags": ["news", "rewrite", "agent", "rss"],
     "platforms": ["linux"]

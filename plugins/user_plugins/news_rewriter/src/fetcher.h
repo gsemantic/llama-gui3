@@ -30,6 +30,7 @@ struct FetchResult {
     std::string html;                    // для type="page" (сырой HTML)
     std::vector<FeedItem> items;         // для rss/atom
     bool permanent = false;              // сбой не повторяемый (ретраи бессмысленны)
+    bool used_headless = false;          // HTML получен после рендера в Chromium
 };
 
 // Интерфейс загрузки (внедряется в Worker; тесты подставляют фейк).

@@ -991,7 +991,9 @@ bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t
         a.status = TaskStatus::Extracting;
         set_status(a, "извлечение текста: " + src.url);
         a.link_internal_related = want_internal;
-        const ExtractedArticle ex = extract_page(res.html, src.url, src.extract);
+        const ExtractedArticle ex =
+            extract_page_by_strategy(res.html, src.url, src.extract,
+                                     src.extract.strategy);
         a.title_original = ex.title;
         a.body_original = ex.body;
         a.source_image = resolve_url(ex.image, src.url);
@@ -1060,7 +1062,11 @@ bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t
             a.status = TaskStatus::Extracting;
             set_status(a, "извлечение текста: " + src.url);
             a.link_internal_related = want_internal;
-            const ExtractedArticle& ex = items.front();
+            // Стратегия извлечения (если агент её сохранил) применяется и к
+            // одиночной странице; иначе items.front() — та же эвристика.
+            const ExtractedArticle ex =
+                extract_page_by_strategy(res.html, src.url, src.extract,
+                                         src.extract.strategy);
             a.title_original = ex.title;
             a.body_original = ex.body;
             // Относительную ссылку на фото резолвим в абсолютную по URL источника.
@@ -1151,7 +1157,8 @@ bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t
             if (!item.url.empty()) {
                 const FetchResult ar = fetcher_->fetch(item.url, "page", cfg.network);
                 if (ar.ok) {
-                    ex = extract_page(ar.html, item.url, src.extract);
+                    ex = extract_page_by_strategy(ar.html, item.url, src.extract,
+                                                  src.extract.strategy);
                     article_html = ar.html;
                 }
                 // иначе оставляем сниппет с листинга
@@ -1228,7 +1235,8 @@ bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t
         if (!item.link.empty()) {
             const FetchResult ar = fetcher_->fetch(item.link, "page", cfg.network);
             if (ar.ok) {
-                const ExtractedArticle fx = extract_page(ar.html, item.link, src.extract);
+                const ExtractedArticle fx = extract_page_by_strategy(
+                    ar.html, item.link, src.extract, src.extract.strategy);
                 // Подменяем текст из ленты только если страница дала не пустой
                 // и не короче исходного (не ухудшаем полный текст ленты
                 // возможным неудачным извлечением со страницы).
@@ -1394,7 +1402,9 @@ bool Worker::recon_and_confirm(const Config& cfg, const SourceConfig& src,
             ExtractedArticle full = cand;
             if (!cand.url.empty()) {
                 const FetchResult ar = fetcher_->fetch(cand.url, "page", cfg.network);
-                if (ar.ok) full = extract_page(ar.html, cand.url, src.extract);
+                if (ar.ok)
+                    full = extract_page_by_strategy(ar.html, cand.url, src.extract,
+                                                    src.extract.strategy);
             }
             full.url = strip_tracking_params(cand.url);
             full.image = full.image.empty() ? cand.image : full.image;
@@ -1434,13 +1444,18 @@ bool Worker::recon_and_confirm(const Config& cfg, const SourceConfig& src,
         return false;
     }
 
-    // Ставим «обученную» для этого хоста стратегию первой — чтобы при
-    // повторном предпросмотре сразу предложить одобренный ранее вариант.
+    // Ставим первой сохранённую в источнике стратегию (её выбрал агент или
+    // пользователь), иначе «обученную» для этого хоста — чтобы при повторном
+    // предпросмотре сразу предложить одобренный ранее вариант.
     const std::string host = host_of(src.url);
-    const auto lit = learned_strategy_.find(host);
-    if (lit != learned_strategy_.end()) {
+    int preferred = src.extract.strategy;
+    if (preferred < 0) {
+        const auto lit = learned_strategy_.find(host);
+        if (lit != learned_strategy_.end()) preferred = lit->second;
+    }
+    if (preferred >= 0) {
         for (std::size_t i = 0; i < cands.size(); ++i) {
-            if (cands[i].strategy == lit->second) {
+            if (cands[i].strategy == preferred) {
                 std::swap(cands[0], cands[i]);
                 break;
             }

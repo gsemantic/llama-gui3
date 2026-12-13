@@ -12,9 +12,14 @@
 #include "plugins/plugin_api.h"
 
 #include <memory>
+#include <mutex>
 #include <string>
 
+#include "agent_bridge.h"
+#include "agent_core/tools.h"
+#include "agent_mode.h"
 #include "config.h"
+#include "config_store.h"
 #include "profile.h"
 #include "sink.h"
 #include "ui.h"
@@ -30,12 +35,15 @@ static LlamaPluginMenu* g_menu = nullptr;
 
 static std::unique_ptr<Worker> g_worker;
 static UiDeps g_ui_deps;
-static Config g_config;
+// Единый конфиг для форм UI, агента в чате и worker (см. config_store.h).
+static std::unique_ptr<ConfigStore> g_config_store;
 
 // Каталог данных (data_dir) для автономных профилей настроек и Storage.
 static std::string g_profiles_data_dir;
-// Имя активного профиля настроек плагина.
+// Имя активного профиля настроек плагина. Читается/меняется и из UI-потока
+// (окно), и из потока агента (persist после settings_set) — под мьютексом.
 static std::string g_active_profile;
+static std::mutex g_profile_mutex;
 
 // ============================================================================
 // Конфигурация (persist в профилях плагина, автономно от профилей хоста)
@@ -77,11 +85,16 @@ static Config load_config() {
 
 static void save_config(const Config& cfg) {
     if (g_profiles_data_dir.empty()) return;
-    if (g_active_profile.empty()) {
-        g_active_profile = active_profile_name(g_profiles_data_dir);
+    std::string profile;
+    {
+        std::lock_guard<std::mutex> lk(g_profile_mutex);
+        if (g_active_profile.empty()) {
+            g_active_profile = active_profile_name(g_profiles_data_dir);
+        }
+        if (g_active_profile.empty()) g_active_profile = "default";
+        profile = g_active_profile;
     }
-    if (g_active_profile.empty()) g_active_profile = "default";
-    save_profile(g_profiles_data_dir, g_active_profile, cfg);
+    save_profile(g_profiles_data_dir, profile, cfg);
 }
 
 // ============================================================================
@@ -122,7 +135,7 @@ LLAMA_PLUGIN_EXPORT const char* ll_plugin_api_version(void) {
 LLAMA_PLUGIN_EXPORT const LlamaPluginInfo* ll_plugin_info(void) {
     static const LlamaPluginInfo info = {
         "news_rewriter",
-        "0.1.1",
+        "0.2.0",
         "Агент: сбор новостей с указанных адресов, рерайт через LLM, "
         "сохранение локально",
         "llama-gui"
@@ -149,16 +162,30 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
         }
     }
 
+    // Старые профили с кириллическими именами хранились как «______.json»
+    // (каждый байт UTF-8 → '_'). Переименовываем до чтения конфига.
+    migrate_profile_files(g_profiles_data_dir);
+
     // Конфигурация (persist в профилях плагина, автономно от профилей хоста).
-    g_config = load_config();
+    // Один ConfigStore на формы UI, агента чата и worker.
+    const Config initial_config = load_config();
+    g_config_store = std::make_unique<ConfigStore>();
+    g_config_store->set(initial_config);
+    g_config_store->set_persist([](const Config& cfg) {
+        save_config(cfg);
+        if (g_worker) {
+            g_worker->post(Command{CmdType::ReloadConfig, config_to_json(cfg).dump()});
+        }
+    });
     if (g_api->log) {
         g_api->log(g_host, LLAMA_LOG_DEBUG,
-                   ("news_rewriter: источников: " + std::to_string(g_config.sources.size())).c_str());
+                   ("news_rewriter: источников: " +
+                    std::to_string(initial_config.sources.size())).c_str());
     }
 
     // Воркер: фоновый поток, очередь команд. Хост-настройки не вызывает.
     g_worker = std::make_unique<Worker>();
-    g_worker->set_config(g_config);
+    g_worker->set_config(initial_config);
 
     // Каталог данных (для Storage/Sink). path_data_dir доступен всегда.
     if (g_api->path_data_dir) {
@@ -226,12 +253,10 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     g_worker->start();
 
     g_ui_deps.worker = g_worker.get();
+    // Форма сохраняет так же, как агент: через ConfigStore. Persist-колбэк
+    // пишет профиль и перезагружает конфиг воркера.
     g_ui_deps.on_save = [](const Config& cfg) {
-        g_config = cfg;
-        save_config(cfg);
-        if (g_worker) {
-            g_worker->post(Command{CmdType::ReloadConfig, config_to_json(cfg).dump()});
-        }
+        if (g_config_store) g_config_store->set(cfg);
     };
     g_ui_deps.on_close = []() {
         if (g_api && g_host && g_window) {
@@ -245,23 +270,43 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
         return list_profiles(g_profiles_data_dir);
     };
     g_ui_deps.profile_load = [](const std::string& name) -> Config {
-        g_active_profile = name;
+        {
+            std::lock_guard<std::mutex> lk(g_profile_mutex);
+            g_active_profile = name;
+        }
         set_active_profile(g_profiles_data_dir, name);
-        return load_profile(g_profiles_data_dir, name);
+        const Config cfg = load_profile(g_profiles_data_dir, name);
+        // Профиль — это и есть конфиг плагина: держим ConfigStore в синхроне,
+        // чтобы агент в чате видел те же значения, что и форма. set() зовёт
+        // persist → save_config, поэтому мьютекс выше уже отпущен.
+        if (g_config_store) g_config_store->set(cfg);
+        return cfg;
     };
     g_ui_deps.profile_save = [](const std::string& name, const Config& cfg) {
-        g_active_profile = name;
+        {
+            std::lock_guard<std::mutex> lk(g_profile_mutex);
+            g_active_profile = name;
+        }
         save_profile(g_profiles_data_dir, name, cfg);
+        if (g_config_store) g_config_store->set(cfg);
     };
     g_ui_deps.profile_delete = [](const std::string& name) {
         delete_profile(g_profiles_data_dir, name);
+        std::lock_guard<std::mutex> lk(g_profile_mutex);
         if (name == g_active_profile) {
             const std::vector<std::string> list = list_profiles(g_profiles_data_dir);
             g_active_profile = list.empty() ? "" : list[0];
         }
     };
     g_ui_deps.profile_active = []() {
+        std::lock_guard<std::mutex> lk(g_profile_mutex);
         return g_active_profile;
+    };
+    g_ui_deps.config_generation = []() -> std::uint64_t {
+        return g_config_store ? g_config_store->generation() : 0;
+    };
+    g_ui_deps.config_load = []() -> Config {
+        return g_config_store ? g_config_store->get() : default_config();
     };
 
     // Команды
@@ -286,6 +331,69 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     // Окно (рисуется в ll_plugin_render)
     g_window = g_api->window_register(g_host, "news_rewriter", "News Rewriter");
 
+    // --- Агент в чате (режим News Rewriter) --------------------------------
+    // Мост к ядру плагина для предметных инструментов агента.
+    agent_bridge::set_config_store(g_config_store.get());
+    agent_bridge::set_worker(g_worker.get());
+    agent_bridge::set_host(host, api);
+
+    // Глобалы скопированного ядра tim_coder (namespace tim): хост, каталог
+    // данных, RAG-мост. Пути внутри ядра переименованы в news_rewriter/agent,
+    // поэтому с настоящим tim_coder ничего не пересекается.
+    tim::g_host = host;
+    tim::g_api = api;
+    tim::data_dir =
+        g_profiles_data_dir.empty() ? std::string(".") : g_profiles_data_dir;
+    tim::session_id = "default";
+    {
+        auto take = [host, api](char* p) -> std::string {
+            if (!p) return "";
+            std::string s(p);
+            if (api->free_string) api->free_string(host, p);
+            return s;
+        };
+        if (api->rag_search_ex) {
+            tim::rag_search_ex = [take](const std::string& scope,
+                                        const std::string& query, int k,
+                                        const std::string& pf) -> std::string {
+                if (!g_api || !g_host) return "";
+                return take(g_api->rag_search_ex(
+                    g_host, scope.c_str(), query.c_str(), k,
+                    pf.empty() ? nullptr : pf.c_str()));
+            };
+        }
+        if (api->rag_index_document_ex) {
+            tim::rag_index_document_ex =
+                [take](const std::string& scope, const std::string& path,
+                       const std::string& opts) -> std::string {
+                if (!g_api || !g_host) return "";
+                return take(g_api->rag_index_document_ex(
+                    g_host, scope.c_str(), path.c_str(), opts.c_str()));
+            };
+        }
+        if (api->rag_scope_info) {
+            tim::rag_scope_info = [take](const std::string& scope) -> std::string {
+                if (!g_api || !g_host) return "";
+                return take(g_api->rag_scope_info(g_host, scope.c_str()));
+            };
+        }
+        if (api->rag_scope_clear) {
+            tim::rag_scope_clear = [](const std::string& scope) -> int {
+                if (!g_api || !g_host) return 0;
+                return g_api->rag_scope_clear(g_host, scope.c_str());
+            };
+        }
+        if (api->rag_process_document) {
+            tim::rag_process_document = [](const std::string& path) -> bool {
+                if (!g_api || !g_host) return false;
+                return g_api->rag_process_document(g_host, path.c_str()) == 1;
+            };
+        }
+    }
+    tim::load_history();
+
+    register_agent_mode(host, api);
+
     return 0;
 }
 
@@ -296,14 +404,22 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 }
 
 LLAMA_PLUGIN_EXPORT void ll_plugin_shutdown(void) {
+    // Сначала дождаться агентского хода: колбэки llm_chat_stream не должны
+    // прийти в выгруженный код.
+    shutdown_agent_mode();
+    tim::save_history();
     if (g_worker) {
         g_worker->stop_and_join();
         g_worker.reset();
     }
     if (g_api && g_host) {
-        save_config(g_config);
+        if (g_config_store) save_config(g_config_store->get());
         g_api->log(g_host, LLAMA_LOG_INFO, "news_rewriter: выгрузка");
     }
+    agent_bridge::set_config_store(nullptr);
+    agent_bridge::set_worker(nullptr);
+    agent_bridge::set_host(nullptr, nullptr);
+    g_config_store.reset();
     g_host = nullptr;
     g_api = nullptr;
     g_window = nullptr;

@@ -24,6 +24,14 @@ Json source_to_json(const SourceConfig& s) {
     Json extract = Json::object();
     extract["title_marker"] = s.extract.title_marker;
     extract["body_marker"] = s.extract.body_marker;
+    extract["strategy"] = s.extract.strategy;
+    extract["title_selector"] = s.extract.title_selector;
+    extract["body_selector"] = s.extract.body_selector;
+    extract["body_end_selector"] = s.extract.body_end_selector;
+    extract["image_selector"] = s.extract.image_selector;
+    extract["author_selector"] = s.extract.author_selector;
+    extract["date_selector"] = s.extract.date_selector;
+    extract["remove_selectors"] = s.extract.remove_selectors;
     j["extract"] = extract;
     j["preview"] = s.preview;
     return j;
@@ -37,6 +45,14 @@ SourceConfig source_from_json(const Json& j) {
     const Json& e = j.get("extract");
     s.extract.title_marker = e.get("title_marker").as_string();
     s.extract.body_marker = e.get("body_marker").as_string();
+    s.extract.strategy = static_cast<int>(e.get("strategy").as_int(-1));
+    s.extract.title_selector = e.get("title_selector").as_string();
+    s.extract.body_selector = e.get("body_selector").as_string();
+    s.extract.body_end_selector = e.get("body_end_selector").as_string();
+    s.extract.image_selector = e.get("image_selector").as_string();
+    s.extract.author_selector = e.get("author_selector").as_string();
+    s.extract.date_selector = e.get("date_selector").as_string();
+    s.extract.remove_selectors = e.get("remove_selectors").as_string();
     s.preview = j.get("preview").as_bool(false);
     return s;
 }

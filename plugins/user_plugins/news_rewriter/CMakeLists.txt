@@ -46,12 +46,15 @@ set(NEWS_REWRITER_CORE_SOURCES
     src/common.cpp
     src/json.cpp
     src/config.cpp
+    src/config_store.cpp
     src/profile.cpp
     src/http.cpp
     src/xml.cpp
     src/fetcher.cpp
+    src/html_dom.cpp
     src/extractor.cpp
     src/rewriter.cpp
+    src/recon.cpp
     src/scheduler.cpp
     src/storage.cpp
     src/dotenv.cpp
@@ -73,25 +76,71 @@ find_package(Threads REQUIRED)
 target_link_libraries(news_rewriter_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS} headless_browser)
 target_compile_options(news_rewriter_core PRIVATE -Wall -Wextra)
 
+# --- Агент в чате (копия ядра tim_coder + предметные инструменты) ----------
+# Копия, а не линковка с tim_coder: каждый плагин самодостаточен, оригинал
+# tim_coder не трогается. См. docs/PLAN_AGENT.md.
+set(NEWS_REWRITER_AGENT_SOURCES
+    src/agent_mode.cpp
+    src/agent_bridge.cpp
+    src/news_tools.cpp
+    src/agent_core/json.cpp
+    src/agent_core/llm.cpp
+    src/agent_core/skills.cpp
+    src/agent_core/toolcall_text.cpp
+    src/agent_core/compaction.cpp
+    src/agent_core/agent.cpp
+    src/agent_core/tools.cpp
+)
+
 # --- Плагин (.so) ----------------------------------------------------------
 add_library(news_rewriter SHARED
     src/plugin_main.cpp
     src/ui.cpp
+    ${NEWS_REWRITER_AGENT_SOURCES}
 )
 target_include_directories(news_rewriter PRIVATE ${NEWS_REWRITER_INCLUDES})
 target_link_libraries(news_rewriter PRIVATE news_rewriter_core)
-target_compile_options(news_rewriter PRIVATE -Wall -Wextra)
+# Скрываем внутренние символы: в плагине живёт КОПИЯ ядра tim_coder
+# (namespace tim), и с дефолтной видимостью одинаковые символы двух плагинов
+# интерпонировались бы через динамический линкер. Экспортируются только
+# ll_plugin_* (у них явный LLAMA_PLUGIN_EXPORT).
+target_compile_options(news_rewriter PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_compile_definitions(news_rewriter PRIVATE
+    NEWS_REWRITER_SKILLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skills"
+)
 
 set_target_properties(news_rewriter PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
 )
 
-# Манифест копируется рядом с .so под именем <plugin>.json (ищет PluginManager)
+# Манифест копируется рядом с .so под именем <plugin>.json (ищет PluginManager);
+# рядом кладутся навыки агента (<plugins>/news_rewriter/skills).
 add_custom_command(TARGET news_rewriter POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json"
         "${CMAKE_BINARY_DIR}/plugins/news_rewriter.json"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/skills"
+        "${CMAKE_BINARY_DIR}/plugins/news_rewriter/skills"
 )
+
+# Runtime-деплой в дерево репозитория: приложение запускается из корня и
+# грузит плагины из <root>/plugins (как tim_coder). В автономной сборке
+# CMAKE_BINARY_DIR != проектного корня, поэтому копирование выполняется.
+if(NOT CMAKE_BINARY_DIR STREQUAL "${PROJECT_ROOT}")
+    add_custom_command(TARGET news_rewriter POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:news_rewriter>"
+            "${PROJECT_ROOT}/plugins/libnews_rewriter.so"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json"
+            "${PROJECT_ROOT}/plugins/news_rewriter.json"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/skills"
+            "${PROJECT_ROOT}/plugins/news_rewriter/skills"
+        COMMENT "news_rewriter: .so, манифест и skills в plugins/"
+    )
+endif()
 
 # --- Тесты (опционально) ---------------------------------------------------
 option(BUILD_NEWS_REWRITER_TESTS "Build news_rewriter unit tests" OFF)
@@ -101,6 +150,7 @@ if(BUILD_NEWS_REWRITER_TESTS)
         tests/test_json.cpp
         tests/test_common.cpp
         tests/test_config.cpp
+        tests/test_config_store.cpp
         tests/test_profile.cpp
         tests/test_encoding.cpp
         tests/test_headless.cpp
@@ -109,6 +159,8 @@ if(BUILD_NEWS_REWRITER_TESTS)
         tests/test_xml.cpp
         tests/test_fetcher.cpp
         tests/test_extractor.cpp
+        tests/test_html_dom.cpp
+        tests/test_recon.cpp
         tests/test_material_author.cpp
         tests/test_rewriter.cpp
         tests/test_scheduler.cpp

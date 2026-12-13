@@ -40,8 +40,16 @@ static void test_config_from_json_defaults() {
 
 static void test_config_source_roundtrip() {
     Config cfg = default_config();
-    cfg.sources.push_back(SourceConfig{"https://c.example/atom", "atom",
-                                       SourceExtract{"<h1>", "<p>"}, false});
+    SourceExtract sx;
+    sx.title_marker = "<h1>";
+    sx.body_marker = "<p>";
+    sx.strategy = 2;
+    cfg.sources.push_back(
+        SourceConfig{"https://c.example/atom", "atom", sx, false});
+    cfg.sources[1].extract.body_selector = "article .body";
+    cfg.sources[1].extract.body_end_selector = ".comments";
+    cfg.sources[1].extract.image_selector = "meta[property=\"og:image\"]";
+    cfg.sources[1].extract.remove_selectors = ".ad, .promo";
     const Config back = config_from_json(config_to_json(cfg));
     TEST_ASSERT_EQUAL(back.sources.size(), std::size_t(2));
     TEST_ASSERT_EQUAL(back.sources[1].url, "https://c.example/atom");
@@ -49,6 +57,12 @@ static void test_config_source_roundtrip() {
     TEST_ASSERT_FALSE(back.sources[1].enabled);
     TEST_ASSERT_EQUAL(back.sources[1].extract.title_marker, "<h1>");
     TEST_ASSERT_EQUAL(back.sources[1].extract.body_marker, "<p>");
+    TEST_ASSERT_EQUAL(back.sources[1].extract.strategy, 2);
+    TEST_ASSERT_EQUAL(back.sources[1].extract.body_selector, "article .body");
+    TEST_ASSERT_EQUAL(back.sources[1].extract.body_end_selector, ".comments");
+    TEST_ASSERT_EQUAL(back.sources[1].extract.image_selector,
+                      "meta[property=\"og:image\"]");
+    TEST_ASSERT_EQUAL(back.sources[1].extract.remove_selectors, ".ad, .promo");
 }
 
 static void test_config_network_roundtrip() {

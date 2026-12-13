@@ -39,4 +39,9 @@ bool delete_profile(const std::string& data_dir, const std::string& name);
 // Безопасный slug имени файла (буквы/цифры/дефис/подчёркивание, иначе '_').
 std::string profile_slug(const std::string& name);
 
+// Однократная миграция имён файлов профилей: старые имена, где каждый байт
+// не-ASCII заменялся на '_' (кириллица → «______.json»), переименовываются в
+// читаемые транслитерированные. Существующие целевые файлы не перезаписываются.
+void migrate_profile_files(const std::string& data_dir);
+
 } // namespace news_rewriter

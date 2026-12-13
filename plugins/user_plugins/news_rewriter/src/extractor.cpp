@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "common.h"  // parse_feed_time — для разбора <time datetime> и ISO-дат
+#include "html_dom.h"
 
 namespace news_rewriter {
 
@@ -1909,9 +1910,147 @@ BodyResult extract_body(const std::string& html) {
 
 } // namespace
 
+namespace {
+
+bool has_selector_scheme(const SourceExtract& cfg) {
+    return !cfg.title_selector.empty() || !cfg.body_selector.empty() ||
+           !cfg.image_selector.empty() || !cfg.author_selector.empty() ||
+           !cfg.date_selector.empty();
+}
+
+std::vector<std::string> split_selector_list(const std::string& text) {
+    std::vector<std::string> out;
+    std::string tok;
+    for (char c : text) {
+        if (c == ',') {
+            const std::string t = tok;
+            if (!t.empty()) out.push_back(t);
+            tok.clear();
+        } else if (!std::isspace(static_cast<unsigned char>(c)) || !tok.empty()) {
+            tok += c;
+        }
+    }
+    if (!tok.empty()) out.push_back(tok);
+    return out;
+}
+
+const DomNode* find_selector(const DomNode& root, const std::string& text) {
+    if (text.empty()) return nullptr;
+    CssSelector sel;
+    std::string err;
+    if (!CssSelector::parse(text, &sel, &err)) return nullptr;
+    return dom_find_first(root, sel);
+}
+
+std::string node_image_url(const DomNode& n, const std::string& base) {
+    std::string v;
+    if (n.tag == "meta") {
+        v = n.attr("content");
+    } else if (n.tag == "link") {
+        v = n.attr("href");
+    } else {
+        v = n.attr("src");
+        if (v.empty()) v = n.attr("data-src");
+        if (v.empty()) v = n.attr("data-original");
+        if (v.empty()) v = n.attr("href");
+    }
+    if (v.empty() || v.find("data:") == 0) return v;
+    return resolve_url(v, base);
+}
+
+void collect_selector_body(const DomNode& n, bool is_root,
+                           const CssSelector* end_sel,
+                           const std::vector<CssSelector>& removes,
+                           bool& stopped, std::string& out) {
+    if (stopped) return;
+    if (!is_root && end_sel && end_sel->matches(n)) {
+        stopped = true;
+        return;
+    }
+    for (const CssSelector& r : removes) {
+        if (r.matches(n)) return;
+    }
+    const bool block = dom_is_block_tag(n.tag);
+    if (block && !out.empty() && out.back() != '\n') out += '\n';
+    out += n.text;
+    for (const auto& c : n.children) {
+        collect_selector_body(*c, false, end_sel, removes, stopped, out);
+    }
+    if (block && !out.empty() && out.back() != '\n') out += '\n';
+}
+
+// Извлечение по селекторной схеме. Недостающие поля добираются эвристикой,
+// чтобы частичная схема не давала пустую статью.
+ExtractedArticle extract_by_selectors(const std::string& html,
+                                      const std::string& base_url,
+                                      const SourceExtract& cfg) {
+    ExtractedArticle result;
+    DomDocument doc = DomDocument::parse(html);
+
+    if (const DomNode* n = find_selector(*doc.root, cfg.title_selector))
+        result.title = dom_text(*n);
+    if (const DomNode* n = find_selector(*doc.root, cfg.image_selector))
+        result.image = node_image_url(*n, base_url);
+    if (const DomNode* n = find_selector(*doc.root, cfg.author_selector))
+        result.author = dom_text(*n);
+    if (const DomNode* n = find_selector(*doc.root, cfg.date_selector)) {
+        std::string v = n->attr("datetime");
+        if (v.empty()) v = dom_text(*n);
+        result.published_at = parse_feed_time(v);
+    }
+
+    if (!cfg.body_selector.empty()) {
+        if (const DomNode* body = find_selector(*doc.root, cfg.body_selector)) {
+            CssSelector end_sel;
+            bool has_end = false;
+            if (!cfg.body_end_selector.empty()) {
+                std::string err;
+                has_end = CssSelector::parse(cfg.body_end_selector, &end_sel, &err);
+            }
+            std::vector<CssSelector> removes;
+            for (const std::string& part : split_selector_list(cfg.remove_selectors)) {
+                CssSelector sel;
+                std::string err;
+                if (CssSelector::parse(part, &sel, &err)) removes.push_back(std::move(sel));
+            }
+            std::string text;
+            bool stopped = false;
+            collect_selector_body(*body, true, has_end ? &end_sel : nullptr,
+                                  removes, stopped, text);
+            result.body = normalize_text(text);
+        }
+    }
+
+    if (result.body.empty() || result.title.empty()) {
+        const std::string cleaned =
+            strip_listing_regions(strip_non_article_regions(html));
+        const BodyResult body_res = extract_body(cleaned);
+        if (result.body.empty()) result.body = body_res.text;
+        if (result.title.empty())
+            result.title = extract_title(cleaned, body_res.start, body_res.end);
+    }
+    if (result.image.empty()) {
+        const std::string cleaned =
+            strip_listing_regions(strip_non_article_regions(html));
+        result.image = first_content_image(cleaned);
+        if (result.image.empty()) result.image = extract_image_url(html);
+        if (!result.image.empty() && result.image.find("data:") != 0)
+            result.image = resolve_url(result.image, base_url);
+    }
+    if (result.author.empty()) result.author = extract_author(html);
+    return result;
+}
+
+} // namespace
+
 ExtractedArticle extract_page(const std::string& html, const std::string& base_url,
                             const SourceExtract& cfg) {
     ExtractedArticle result;
+
+    // План 0: селекторная схема (точная, задаётся агентом или в UI).
+    if (has_selector_scheme(cfg)) {
+        return extract_by_selectors(html, base_url, cfg);
+    }
 
     // План A: заданы маркеры — берём текст между ними.
     if (!cfg.body_marker.empty() || !cfg.title_marker.empty()) {
@@ -1962,11 +2101,29 @@ ExtractedArticle extract_page(const std::string& html, const std::string& base_u
     return result;
 }
 
+ExtractedArticle extract_page_by_strategy(const std::string& html,
+                                          const std::string& base_url,
+                                          const SourceExtract& cfg,
+                                          int strategy) {
+    if (strategy < 0) return extract_page(html, base_url, cfg);
+    const std::vector<ExtractionProposal> cands =
+        extract_page_candidates(html, base_url, cfg);
+    if (cands.empty()) return extract_page(html, base_url, cfg);
+    for (const ExtractionProposal& c : cands) {
+        if (c.strategy == strategy) return c.article;
+    }
+    const std::size_t idx = static_cast<std::size_t>(strategy) < cands.size()
+                                ? static_cast<std::size_t>(strategy)
+                                : cands.size() - 1;
+    return cands[idx].article;
+}
+
 std::vector<ExtractedArticle> extract_page_items(const std::string& html,
                                                 const std::string& base_url,
                                                 const SourceExtract& cfg) {
-    // Маркеры заданы — это одна конкретная статья, возвращаем как есть.
-    if (!cfg.body_marker.empty() || !cfg.title_marker.empty()) {
+    // Маркеры/селекторы заданы — это одна конкретная статья, возвращаем как есть.
+    if (has_selector_scheme(cfg) || !cfg.body_marker.empty() ||
+        !cfg.title_marker.empty()) {
         std::vector<ExtractedArticle> v;
         v.push_back(extract_page(html, base_url, cfg));
         return v;
@@ -1996,12 +2153,13 @@ std::vector<ExtractionProposal> extract_page_candidates(
         const SourceExtract& cfg) {
     std::vector<ExtractionProposal> out;
 
-    // Маркеры заданы — детерминированное извлечение, ровно один вариант.
-    if (!cfg.body_marker.empty() || !cfg.title_marker.empty()) {
+    // Маркеры/селекторы заданы — детерминированное извлечение, ровно один вариант.
+    if (has_selector_scheme(cfg) || !cfg.body_marker.empty() ||
+        !cfg.title_marker.empty()) {
         ExtractionProposal p;
         p.article = extract_page(html, base_url, cfg);
         p.strategy = 0;
-        p.strategy_name = "маркеры";
+        p.strategy_name = has_selector_scheme(cfg) ? "селекторы" : "маркеры";
         p.score = static_cast<double>(letter_count(p.article.body));
         out.push_back(std::move(p));
         return out;

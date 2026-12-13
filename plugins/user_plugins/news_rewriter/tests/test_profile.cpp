@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "config.h"
+#include "json.h"
 #include "profile.h"
 
 using namespace news_rewriter;
@@ -90,9 +92,43 @@ static void test_profile_slug_sanitizes() {
     TEST_ASSERT_EQUAL(profile_slug("foo.bar"), "foo_bar");
 }
 
+// Кириллическое имя профиля раньше превращалось в «__________.json»
+// (каждый байт UTF-8 → '_'). Теперь — читаемая транслитерация.
+static void test_profile_slug_transliterates_cyrillic() {
+    TEST_ASSERT_EQUAL(profile_slug("Владега"), "Vladega");
+    TEST_ASSERT_EQUAL(profile_slug("китайская грамота"), "kitaiskaya_gramota");
+    TEST_ASSERT_EQUAL(profile_slug("Люкс-Вояж"), "Lyuks-Voyazh");
+    // Только нелатинские разделители → дефолт, а не пустое имя.
+    TEST_ASSERT_EQUAL(profile_slug("中文"), "default");
+}
+
+// Старые файлы с «_»-именами переименовываются при старте в читаемые.
+static void test_profile_migration_renames_legacy_files() {
+    TmpDir dir;
+    const std::string pdir = profiles_dir(dir.str());
+    std::filesystem::create_directories(pdir);
+
+    Json j = Json::object();
+    j["name"] = "Владега";
+    j["config"] = config_to_json(default_config());
+    const std::string legacy = pdir + "/______________.json";
+    std::ofstream(legacy) << j.dump();
+
+    migrate_profile_files(dir.str());
+    TEST_ASSERT_TRUE(std::filesystem::exists(pdir + "/Vladega.json"));
+    TEST_ASSERT_FALSE(std::filesystem::exists(legacy));
+
+    // Повторный запуск ничего не портит.
+    migrate_profile_files(dir.str());
+    TEST_ASSERT_TRUE(std::filesystem::exists(pdir + "/Vladega.json"));
+    TEST_ASSERT_EQUAL(list_profiles(dir.str()).size(), std::size_t(1));
+}
+
 } // namespace
 
 REGISTER_TEST(test_profile_save_and_load_roundtrip);
 REGISTER_TEST(test_profile_multiple_and_delete);
 REGISTER_TEST(test_profile_load_missing_returns_default);
 REGISTER_TEST(test_profile_slug_sanitizes);
+REGISTER_TEST(test_profile_slug_transliterates_cyrillic);
+REGISTER_TEST(test_profile_migration_renames_legacy_files);

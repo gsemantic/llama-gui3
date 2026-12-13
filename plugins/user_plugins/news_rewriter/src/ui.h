@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 
 #include "config.h"
@@ -29,6 +30,12 @@ struct UiDeps {
     std::function<void(const std::string&, const Config&)> profile_save;  // создать/перезаписать + активировать
     std::function<void(const std::string&)> profile_delete;           // удалить профиль
     std::function<std::string()> profile_active;                      // имя активного профиля (текущее)
+
+    // Синхронизация формы с единым хранилищем: если конфиг изменил агент
+    // (или другой профиль), UI предлагает обновить черновик, не затирая
+    // несохранённые правки пользователя молча.
+    std::function<std::uint64_t()> config_generation;  // текущая версия конфига
+    std::function<Config()> config_load;                // актуальный конфиг
 };
 
 // Отрисовка окна "News Rewriter" (Dear ImGui). Вызывать из ll_plugin_render,

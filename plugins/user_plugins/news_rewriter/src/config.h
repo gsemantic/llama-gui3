@@ -10,10 +10,32 @@ namespace news_rewriter {
 // Ключ в настройках хоста, где хранится JSON-конфигурация плагина.
 constexpr const char* kConfigKey = "news_rewriter.config";
 
-// Маркеры извлечения для type="page" (пусто = эвристика).
+// Схема извлечения для type="page"/"article" (пусто = эвристика плотности).
+//
+// Маркеры (старый формат) — простые подстроки HTML: берётся текст от маркера
+// до конца документа. Селекторы (новый формат) точнее: CSS-подобный запрос к
+// DOM (`div.article__body`, `[data-post-id] .post__text`, ...), с конечным
+// селектором и удалением мусорных узлов. Если заданы селекторы, они имеют
+// приоритет над маркерами.
 struct SourceExtract {
+    // --- старый формат: подстроки HTML ---
     std::string title_marker;
     std::string body_marker;
+    // id варианта из extract_page_candidates (-1 = авто/эвристика). Позволяет
+    // агенту сохранить выбранную схему извлечения, а не только маркеры:
+    // у эвристических вариантов маркеров нет.
+    int strategy = -1;
+
+    // --- новый формат: CSS-селекторы ---
+    std::string title_selector;
+    std::string body_selector;
+    // Узел, на котором заканчивается тело (комментарии, «читайте также» и пр.).
+    std::string body_end_selector;
+    std::string image_selector;
+    std::string author_selector;
+    std::string date_selector;
+    // CSS-селекторы через запятую: поддеревья выбрасываются из тела.
+    std::string remove_selectors;
 };
 
 struct SourceConfig {

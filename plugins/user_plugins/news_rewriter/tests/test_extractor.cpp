@@ -834,4 +834,76 @@ static void test_extract_external_links_marks_source_refs() {
 
 REGISTER_TEST(test_extract_external_links_marks_source_refs);
 
+// Сохранённая агентом стратегия возвращает РОВНО тот же вариант, что показал
+// extract_page_candidates, а -1 — обычную эвристику.
+static void test_extract_page_by_strategy_matches_candidates() {
+    const std::string html =
+        "<html><head><title>Заголовок</title>"
+        "<meta property=\"og:image\" content=\"https://example.com/og.jpg\">"
+        "</head><body><header><nav><a href=\"/\">Меню</a></nav></header>"
+        "<article><h1>Заголовок статьи</h1>"
+        "<p>Первый абзац достаточно длинного текста статьи, чтобы эвристика "
+        "плотности включила его в тело материала.</p>"
+        "<p>Второй абзац продолжает текст статьи без навигационных ссылок.</p>"
+        "</article><footer>Подвал</footer></body></html>";
+
+    const std::vector<ExtractionProposal> cands = extract_page_candidates(
+        html, "https://example.com/a", SourceExtract{});
+    TEST_ASSERT_TRUE(!cands.empty());
+    for (const ExtractionProposal& c : cands) {
+        const ExtractedArticle ex = extract_page_by_strategy(
+            html, "https://example.com/a", SourceExtract{}, c.strategy);
+        TEST_ASSERT_EQUAL(ex.body, c.article.body);
+    }
+
+    const ExtractedArticle auto_ex = extract_page_by_strategy(
+        html, "https://example.com/a", SourceExtract{}, -1);
+    const ExtractedArticle plain =
+        extract_page(html, "https://example.com/a", SourceExtract{});
+    TEST_ASSERT_EQUAL(auto_ex.body, plain.body);
+}
+REGISTER_TEST(test_extract_page_by_strategy_matches_candidates);
+
+// Селекторная схема: точный контейнер статьи, обрезка по конечному
+// селектору и удаление рекламных узлов.
+static void test_extract_page_with_selectors() {
+    const std::string html =
+        "<html><head><meta property=\"og:image\" "
+        "content=\"https://example.com/hero.jpg\"></head>"
+        "<body><header><nav>Меню сайта</nav></header>"
+        "<article class=\"post\">"
+        "<h1 class=\"post-title\">Заголовок статьи</h1>"
+        "<div class=\"post-body\">"
+        "<p>Первый абзац статьи с достаточно длинным текстом.</p>"
+        "<div class=\"ad\">Реклама: купи слона со скидкой.</div>"
+        "<p>Второй абзац статьи, тоже связный текст.</p>"
+        "</div>"
+        "<div class=\"comments\"><p>Комментарий читателя.</p></div>"
+        "</article><footer>Подвал</footer></body></html>";
+
+    SourceExtract cfg;
+    cfg.title_selector = "h1.post-title";
+    cfg.body_selector = "article";
+    cfg.body_end_selector = ".comments";
+    cfg.remove_selectors = ".ad";
+    cfg.image_selector = "meta[property=\"og:image\"]";
+
+    const ExtractedArticle ex =
+        extract_page(html, "https://example.com/news/1", cfg);
+    TEST_ASSERT_EQUAL(ex.title, "Заголовок статьи");
+    TEST_ASSERT_TRUE(ex.body.find("Первый абзац") != std::string::npos);
+    TEST_ASSERT_TRUE(ex.body.find("Второй абзац") != std::string::npos);
+    TEST_ASSERT_TRUE(ex.body.find("Реклама") == std::string::npos);
+    TEST_ASSERT_TRUE(ex.body.find("Комментарий") == std::string::npos);
+    TEST_ASSERT_TRUE(ex.body.find("Меню сайта") == std::string::npos);
+    TEST_ASSERT_EQUAL(ex.image, "https://example.com/hero.jpg");
+
+    // Несуществующий body_selector не даёт пустую статью: работает fallback.
+    SourceExtract bad;
+    bad.body_selector = "div.does-not-exist";
+    const ExtractedArticle fb = extract_page(html, "", bad);
+    TEST_ASSERT_FALSE(fb.body.empty());
+}
+REGISTER_TEST(test_extract_page_with_selectors);
+
 } // namespace
