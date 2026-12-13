@@ -40,6 +40,9 @@ std::string Settings::serialize_to_json() const {
     // OpenRouter настройки
     serializeOpenRouterSettings(j);
 
+    // Генерация изображений
+    serializeImageSettings(j);
+
     // Статистика производительности моделей
     j["model_performance"] = json::parse(model_performance_manager_.to_json());
 
@@ -78,6 +81,9 @@ bool Settings::deserialize_from_json(const std::string& json_data) {
 
         // OpenRouter настройки
         deserializeOpenRouterSettings(j);
+
+        // Генерация изображений
+        deserializeImageSettings(j);
 
         // Статистика производительности моделей
         if (j.contains("model_performance")) {

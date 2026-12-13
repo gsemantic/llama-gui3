@@ -94,6 +94,11 @@ void SettingsDialog::setModelBrowseCallback(std::function<void(std::function<voi
     }
 }
 
+void SettingsDialog::setDirectoryBrowseCallback(
+    std::function<void(std::function<void(const std::string&)>)> cb) {
+    directory_browse_callback_ = std::move(cb);
+}
+
 void SettingsDialog::render() {
     if (!show_dialog_) return;
 

@@ -1,0 +1,453 @@
+#include "../../include/core/base64.h"
+#include "../../include/core/image_service.h"
+#include "../../include/core/settings.h"
+#include "../../include/core/sha256.h"
+#include "../test_framework.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+using namespace llama_gui::core;
+
+namespace fs = std::filesystem;
+
+namespace {
+
+/* 3x2 PNG, сгенерирован заранее: валидная сигнатура и IHDR с размерами.
+ * Тест не рисует картинку, ему важно, что разбор идёт по содержимому. */
+const char* const kPngB64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7"
+    "h/C5SAAAAABJRU5ErkJggg==";
+
+std::string png_bytes() {
+    std::string out;
+    TEST_ASSERT_TRUE(base64_decode(kPngB64, out));
+    return out;
+}
+
+struct TempDir {
+    fs::path path;
+    TempDir() {
+        const auto stamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
+        path = fs::temp_directory_path() /
+               ("llama_gui_image_test_" + std::to_string(stamp));
+        std::error_code ec;
+        fs::remove_all(path, ec);
+        fs::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+ImageServiceConfig base_config(const TempDir& dir) {
+    ImageServiceConfig c;
+    c.enabled = true;
+    c.provider_name = "Fake";
+    c.endpoint_url = "https://example.invalid/v1";
+    c.model_id = "fake-image";
+    c.api_key = "secret";
+    c.output_dir = dir.path.string();
+    c.timeout_ms = 1000;
+    return c;
+}
+
+ImageHttpResponse response(long status, const std::string& body) {
+    ImageHttpResponse r;
+    r.ok = true;
+    r.status = status;
+    r.body = body;
+    return r;
+}
+
+std::string b64_response() {
+    return std::string(R"({"data":[{"b64_json":")") + kPngB64 + R"("}]})";
+}
+
+ImageRequest simple_request(const std::string& prompt = "a red dot") {
+    ImageRequest r;
+    r.prompt = prompt;
+    r.size = "3x2";
+    return r;
+}
+
+}  // namespace
+
+void test_sha256_vectors() {
+    TEST_ASSERT_EQUAL(sha256_hex(""),
+                      std::string("e3b0c44298fc1c149afbf4c8996fb924"
+                                  "27ae41e4649b934ca495991b7852b855"));
+    TEST_ASSERT_EQUAL(sha256_hex("abc"),
+                      std::string("ba7816bf8f01cfea414140de5dae2223"
+                                  "b00361a396177a9cb410ff61f20015ad"));
+}
+
+void test_parse_request_json() {
+    ImageRequest r;
+    std::string error;
+    TEST_ASSERT_TRUE(ImageService::parse_request_json(
+        R"({"prompt":"cat","size":"512x512","n":1})", r, error));
+    TEST_ASSERT_EQUAL(r.prompt, std::string("cat"));
+    TEST_ASSERT_EQUAL(r.size, std::string("512x512"));
+
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(R"({"size":"1x1"})", r, error));
+    TEST_ASSERT_TRUE(error.find("prompt") != std::string::npos);
+
+    TEST_ASSERT_FALSE(ImageService::parse_request_json("not json", r, error));
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(R"({"prompt":"  "})", r, error));
+}
+
+void test_images_endpoint() {
+    TEST_ASSERT_EQUAL(ImageService::images_endpoint("https://x/v1/"),
+                      std::string("https://x/v1/images/generations"));
+    TEST_ASSERT_EQUAL(ImageService::images_endpoint("https://x/v1"),
+                      std::string("https://x/v1/images/generations"));
+    TEST_ASSERT_EQUAL(
+        ImageService::images_endpoint("https://x/v1/images/generations"),
+        std::string("https://x/v1/images/generations"));
+}
+
+void test_disabled_makes_no_request() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.enabled = false;
+    int calls = 0;
+    ImageService service(config, [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+        ++calls;
+        return response(200, b64_response());
+    });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("disabled"));
+    TEST_ASSERT_EQUAL(calls, 0);
+}
+
+void test_generates_b64_image_with_metadata() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+    std::string seen_url;
+    std::string seen_auth;
+    std::string seen_body;
+
+    ImageService service(config,
+        [&](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            seen_url = req.url;
+            seen_auth = req.authorization;
+            seen_body = req.body;
+            return response(200, b64_response());
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(seen_url, std::string("https://example.invalid/v1/images/generations"));
+    TEST_ASSERT_EQUAL(seen_auth, std::string("Bearer secret"));
+    TEST_ASSERT_TRUE(seen_body.find("\"model\":\"fake-image\"") != std::string::npos);
+    TEST_ASSERT_TRUE(seen_body.find("\"prompt\":\"a red dot\"") != std::string::npos);
+    TEST_ASSERT_TRUE(seen_body.find("\"response_format\":\"b64_json\"") !=
+                     std::string::npos);
+
+    TEST_ASSERT_EQUAL(result.files.size(), size_t(1));
+    TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
+    TEST_ASSERT_EQUAL(result.files[0].width, 3);
+    TEST_ASSERT_EQUAL(result.files[0].height, 2);
+    TEST_ASSERT_TRUE(fs::exists(result.files[0].path));
+    TEST_ASSERT_TRUE(fs::exists(result.files[0].path + ".json"));
+
+    TEST_ASSERT_TRUE(result.cost_usd.has_value());
+    TEST_ASSERT_TRUE(*result.cost_usd == 0.02);
+    TEST_ASSERT_EQUAL(result.price_source, std::string("override"));
+    TEST_ASSERT_TRUE(service.session_cost_usd() == 0.02);
+}
+
+void test_downloads_url_without_leaking_key() {
+    TempDir dir;
+    auto config = base_config(dir);
+    bool saw_get = false;
+
+    ImageService service(config,
+        [&](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (req.post) {
+                TEST_ASSERT_EQUAL(req.authorization, std::string("Bearer secret"));
+                return response(200,
+                    R"({"data":[{"url":"https://cdn.example/image.png"}]})");
+            }
+            saw_get = true;
+            TEST_ASSERT_EQUAL(req.authorization, std::string());
+            TEST_ASSERT_EQUAL(req.url, std::string("https://cdn.example/image.png"));
+            return response(200, png_bytes());
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_TRUE(saw_get);
+    TEST_ASSERT_EQUAL(result.files.size(), size_t(1));
+}
+
+/* Agnes отдаёт {"url":"...","b64_json":""}: пустой base64 не должен
+ * считаться изображением и перекрывать рабочую ссылку. */
+void test_empty_b64_falls_back_to_url() {
+    TempDir dir;
+    ImageService service(base_config(dir),
+        [](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (req.post) {
+                return response(
+                    200,
+                    R"({"data":[{"url":"https://cdn.example/i.png","b64_json":"","revised_prompt":""}],"created":1})");
+            }
+            return response(200, png_bytes());
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(result.files.size(), size_t(1));
+    TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
+}
+
+void test_dedupes_without_request() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+
+    ImageService first(config,
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        });
+    TEST_ASSERT_TRUE(first.generate(simple_request()).ok);
+
+    int calls = 0;
+    ImageService second(config,
+        [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+            ++calls;
+            return response(200, b64_response());
+        });
+    const ImageResult cached = second.generate(simple_request());
+    TEST_ASSERT_TRUE(cached.ok);
+    TEST_ASSERT_EQUAL(calls, 0);
+    TEST_ASSERT_TRUE(cached.cost_usd.has_value());
+    TEST_ASSERT_TRUE(*cached.cost_usd == 0.0);
+    TEST_ASSERT_EQUAL(cached.price_source, std::string("cached"));
+    TEST_ASSERT_TRUE(second.session_cost_usd() == 0.0);
+}
+
+void test_force_regenerates() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+    ImageService service(config,
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        });
+    TEST_ASSERT_TRUE(service.generate(simple_request()).ok);
+
+    ImageRequest again = simple_request();
+    again.force = true;
+    int calls = 0;
+    ImageService other(config,
+        [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+            ++calls;
+            return response(200, b64_response());
+        });
+    TEST_ASSERT_TRUE(other.generate(again).ok);
+    TEST_ASSERT_EQUAL(calls, 1);
+}
+
+void test_catalog_price_when_no_override() {
+    TempDir dir;
+    auto config = base_config(dir);
+    ImageService service(config,
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        },
+        [](const std::string& endpoint, const std::string& model)
+            -> std::optional<double> {
+            TEST_ASSERT_EQUAL(endpoint, std::string("https://example.invalid/v1"));
+            TEST_ASSERT_EQUAL(model, std::string("fake-image"));
+            return 0.5;
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_TRUE(result.cost_usd.has_value());
+    TEST_ASSERT_TRUE(*result.cost_usd == 0.5);
+    TEST_ASSERT_EQUAL(result.price_source, std::string("catalog"));
+}
+
+void test_unknown_price_is_null_not_zero() {
+    TempDir dir;
+    ImageService service(base_config(dir),
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_FALSE(result.cost_usd.has_value());
+    TEST_ASSERT_EQUAL(result.price_source, std::string("unknown"));
+}
+
+void test_require_known_price_refuses() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.require_known_price = true;
+    int calls = 0;
+    ImageService service(config,
+        [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+            ++calls;
+            return response(200, b64_response());
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("unknown_price"));
+    TEST_ASSERT_EQUAL(calls, 0);
+}
+
+void test_session_budget() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+    config.max_cost_per_session = 0.03;
+    ImageService service(config,
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        });
+
+    TEST_ASSERT_TRUE(service.generate(simple_request("one")).ok);
+    const ImageResult second = service.generate(simple_request("two"));
+    TEST_ASSERT_FALSE(second.ok);
+    TEST_ASSERT_EQUAL(second.code, std::string("quota"));
+}
+
+void test_provider_status_mapping() {
+    TempDir dir;
+    auto config = base_config(dir);
+    const auto run = [&](long status) {
+        ImageService service(config,
+            [status](const ImageHttpRequest&, const std::atomic<bool>*) {
+                return response(status, R"({"error":{"message":"nope"}})");
+            });
+        return service.generate(simple_request());
+    };
+
+    TEST_ASSERT_EQUAL(run(401).code, std::string("denied"));
+    TEST_ASSERT_EQUAL(run(429).code, std::string("quota"));
+    TEST_ASSERT_EQUAL(run(500).code, std::string("provider_error"));
+    TEST_ASSERT_TRUE(run(500).error.find("nope") != std::string::npos);
+}
+
+void test_unsupported_payload_is_error() {
+    TempDir dir;
+    std::string text_b64;
+    text_b64 = "aGVsbG8=";  // "hello"
+    ImageService service(base_config(dir),
+        [&text_b64](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, std::string(R"({"data":[{"b64_json":")") +
+                                     text_b64 + R"("}]})");
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("provider_error"));
+    TEST_ASSERT_TRUE(fs::directory_iterator(dir.path) == fs::directory_iterator());
+}
+
+void test_cancel_before_start() {
+    TempDir dir;
+    int calls = 0;
+    ImageService service(base_config(dir),
+        [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+            ++calls;
+            return response(200, b64_response());
+        });
+    std::atomic<bool> cancel{true};
+    const ImageResult result = service.generate(simple_request(), &cancel);
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("cancelled"));
+    TEST_ASSERT_EQUAL(calls, 0);
+}
+
+void test_path_confinement() {
+    TempDir dir;
+    TEST_ASSERT_TRUE(ImageService::is_within_directory(
+        dir.path.string(), (dir.path / "image.png").string()));
+    TEST_ASSERT_FALSE(ImageService::is_within_directory(
+        dir.path.string(), (dir.path / ".." / "escape.png").string()));
+    TEST_ASSERT_FALSE(ImageService::is_within_directory(
+        dir.path.string(), "/etc/passwd"));
+}
+
+void test_settings_roundtrip() {
+    Settings s;
+    auto& image = s.image();
+    image.enabled = true;
+    image.provider_name = "Agnes AI";
+    image.endpoint_url = "https://apihub.agnes-ai.com/v1";
+    image.model_id = "agnes-image-2.5-flash";
+    image.api_key_env = "CUSTOM_CLOUD_API_KEY_AGNES";
+    image.output_dir = "/tmp/images";
+    image.timeout_ms = 12345;
+    image.price_per_image = 0.0123;
+    image.max_cost_per_session = 1.5;
+    image.require_known_price = true;
+
+    Settings restored;
+    TEST_ASSERT_TRUE(restored.deserialize_from_json(s.serialize_to_json()));
+    TEST_ASSERT_TRUE(restored.image().enabled);
+    TEST_ASSERT_EQUAL(restored.image().model_id,
+                      std::string("agnes-image-2.5-flash"));
+    TEST_ASSERT_EQUAL(restored.image().output_dir, std::string("/tmp/images"));
+    TEST_ASSERT_EQUAL(restored.image().timeout_ms, 12345);
+    TEST_ASSERT_TRUE(restored.image().price_per_image == 0.0123);
+    TEST_ASSERT_TRUE(restored.image().max_cost_per_session == 1.5);
+    TEST_ASSERT_TRUE(restored.image().require_known_price);
+}
+
+void test_settings_ini_roundtrip() {
+    TempDir dir;
+    const fs::path ini = dir.path / "settings.ini";
+
+    Settings s;
+    s.image().enabled = true;
+    s.image().model_id = "agnes-image-2.0-flash";
+    s.image().output_dir = (dir.path / "out").string();
+    s.image().price_per_image = 0.0075;
+    s.image().max_cost_per_session = 2.0;
+    TEST_ASSERT_TRUE(s.save_to_ini(ini.string()));
+
+    Settings restored;
+    TEST_ASSERT_TRUE(restored.load_from_ini(ini.string()));
+    TEST_ASSERT_TRUE(restored.image().enabled);
+    TEST_ASSERT_EQUAL(restored.image().model_id,
+                      std::string("agnes-image-2.0-flash"));
+    TEST_ASSERT_TRUE(restored.image().price_per_image == 0.0075);
+    TEST_ASSERT_TRUE(restored.image().max_cost_per_session == 2.0);
+}
+
+int main() {
+    REGISTER_TEST(test_sha256_vectors);
+    REGISTER_TEST(test_parse_request_json);
+    REGISTER_TEST(test_images_endpoint);
+    REGISTER_TEST(test_disabled_makes_no_request);
+    REGISTER_TEST(test_generates_b64_image_with_metadata);
+    REGISTER_TEST(test_downloads_url_without_leaking_key);
+    REGISTER_TEST(test_empty_b64_falls_back_to_url);
+    REGISTER_TEST(test_dedupes_without_request);
+    REGISTER_TEST(test_force_regenerates);
+    REGISTER_TEST(test_catalog_price_when_no_override);
+    REGISTER_TEST(test_unknown_price_is_null_not_zero);
+    REGISTER_TEST(test_require_known_price_refuses);
+    REGISTER_TEST(test_session_budget);
+    REGISTER_TEST(test_provider_status_mapping);
+    REGISTER_TEST(test_unsupported_payload_is_error);
+    REGISTER_TEST(test_cancel_before_start);
+    REGISTER_TEST(test_path_confinement);
+    REGISTER_TEST(test_settings_roundtrip);
+    REGISTER_TEST(test_settings_ini_roundtrip);
+    return test::TestRunner::instance().run();
+}

@@ -7,6 +7,8 @@
 #include "../include/core/rag_manager.h"
 #include "../include/ui/localization_manager.h"
 #include "../include/ui/markdown_renderer.h"
+#include "../include/ui/chat_image_cache.h"
+#include "../include/ui/chat_image_message.h"
 #include "../external/imgui/imgui_internal.h"
 #include "imgui.h"
 #include <algorithm>
@@ -16,6 +18,12 @@
 
 namespace llama_gui {
 namespace ui {
+
+namespace {
+/* Один кэш на процесс: текстуры живут, пока жив GL-контекст, и умирать
+ * вместе с объектом ChatInterface не должны. */
+ChatImageCache g_chat_image_cache;
+}
 
 void ChatInterface::render(bool* visible) {
     // Добавляем флаги для корректного отображения окна
@@ -425,7 +433,35 @@ void ChatInterface::render_message_list() {
             select_menu_open_prev_ = menu_open_now;
         } else {
             // Рендеринг текста сообщения
-            if (message.role == "assistant" || message.role == "agent-tool") {
+            if (message.role == "agent-image") {
+                /* Сгенерированное изображение: content — JSON
+                 * {"path","caption"}. Путь показывается текстом, если
+                 * файл не прочитался (WebP stb_image не умеет, файл мог
+                 * быть удалён). */
+                std::string path;
+                std::string caption;
+                if (chat_image_message::decode(message.content, path, caption)) {
+                    int image_w = 0;
+                    int image_h = 0;
+                    const ImTextureID tex =
+                        g_chat_image_cache.texture(path, image_w, image_h);
+                    if (tex != 0 && image_w > 0 && image_h > 0) {
+                        const float avail = ImGui::GetContentRegionAvail().x;
+                        const float scale = std::min(
+                            1.0f, avail / static_cast<float>(image_w));
+                        ImGui::Image(tex, ImVec2(image_w * scale, image_h * scale));
+                    } else {
+                        ImGui::TextDisabled("[image] %s", path.c_str());
+                    }
+                    if (!caption.empty()) {
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextWrapped("%s", caption.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                } else {
+                    ImGui::TextWrapped("%s", message.content.c_str());
+                }
+            } else if (message.role == "assistant" || message.role == "agent-tool") {
                 // Для ассистента и вывода инструмента — markdown с
                 // подсветкой кода и thinking-блоками.
                 ImGui::BeginGroup();

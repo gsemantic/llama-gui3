@@ -62,6 +62,10 @@ extern std::string session_id;
 // владеет.
 extern std::function<void()> request_new_session;
 
+// «Пользователь нажал Стоп» — читается долгими инструментами (генерация
+// изображения), чтобы прервать ожидание. Пустая функция = не отменяем.
+extern std::function<bool()> is_cancelled;
+
 // Переключиться на ранее сохранённую сессию: plugin_main ротирует лог,
 // закрепляет session_id за выбранной сессией и меняет project_root.
 extern std::function<void(const std::string& session_name,

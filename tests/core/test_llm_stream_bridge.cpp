@@ -381,10 +381,37 @@ void test_new_host_api_fields_are_append_only() {
                       offsetof(LlamaHostApi, rag_index_cancel) + sizeof(void*));
     TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, rag_index_wait),
                       offsetof(LlamaHostApi, rag_index_start) + sizeof(void*));
+    /* Парсер сайтов, диалоги и группировка окон: каждое поле добавлено
+     * после RAG v2 и обязано идти строго за предыдущим. */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, site_parse),
+                      offsetof(LlamaHostApi, rag_index_wait) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, site_get),
+                      offsetof(LlamaHostApi, site_parse) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, site_list),
+                      offsetof(LlamaHostApi, site_get) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, site_latest),
+                      offsetof(LlamaHostApi, site_list) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, site_parser_clear),
+                      offsetof(LlamaHostApi, site_latest) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, dialog_pick_directory),
+                      offsetof(LlamaHostApi, site_parser_clear) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, window_set_menu_group),
+                      offsetof(LlamaHostApi, dialog_pick_directory) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, dialog_input),
+                      offsetof(LlamaHostApi, window_set_menu_group) + sizeof(void*));
+    /* Генерация изображений (P2): три поля одной возможности. */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, image_generate_start),
+                      offsetof(LlamaHostApi, dialog_input) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, image_generate_wait),
+                      offsetof(LlamaHostApi, image_generate_start) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, image_generate_cancel),
+                      offsetof(LlamaHostApi, image_generate_wait) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_push_image),
+                      offsetof(LlamaHostApi, image_generate_cancel) + sizeof(void*));
     /* Хвост структуры — последнее добавленное поле. Сюда же добавляется
      * assert для следующего поля; суть проверки — «ничего не вставлено
      * в середину». */
-    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, rag_index_wait) + sizeof(void*),
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_push_image) + sizeof(void*),
                       sizeof(LlamaHostApi));
 }
 

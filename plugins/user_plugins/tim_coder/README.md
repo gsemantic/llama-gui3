@@ -18,7 +18,7 @@ plugin.json          манифест (capabilities: agent/code_generation/ui_wi
 src/plugin_main.cpp  5 экспортов ABI + регистрация agent_mode "tim_coder"
 src/agent.cpp        агент-цикл: LLM <-> инструменты до финального ответа
 src/llm.{h,cpp}      потоковый LLM через llm_chat_stream (C-ABI), разбор tool_calls
-src/tools.{h,cpp}    bash / read / write / edit / list / glob / grep
+src/tools.{h,cpp}    bash / read / write / edit / list / glob / grep / generate_image
 src/skills.{h,cpp}   загрузка markdown-навыков и подмешивание в системный промпт
 src/json.{h,cpp}     крошечный самодостаточный JSON (разбор + сериализация)
 skills/*.md          навыки (coding, debugging), можно добавлять свои
@@ -41,6 +41,7 @@ tests/live_harness.cpp  сквозная проверка с реальной с
 | `memory_search` | поиск по долговременной памяти (прошлые сессии) |
 | `memory_index` | переиндексировать логи прошлых сессий в память |
 | `archive_search` | достать из архива то, что было сжато из контекста (по запросу или `archive_id`) |
+| `generate_image` | сгенерировать изображение моделью хоста (`[image]` в settings.ini); файл сохраняет хост, картинка появляется в чате |
 
 Все пути считаются относительно `tim_coder.project_root` (по умолчанию `.`).
 Команда `bash` тоже выполняется в `project_root` (внутри оболочки делается

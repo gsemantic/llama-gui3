@@ -70,6 +70,10 @@ void SettingsDialog::render_server_settings() {
     HelpMarker("Открыть диалог настройки облачных сервисов (OpenRouter API, выбор модели, статистика использования)");
     
     ImGui::Separator();
+
+    // Генерация изображений: та же вкладка, что облачный провайдер.
+    render_image_settings();
+
     ImGui::Text(TR("server.control"));
 
     if (ImGui::Button(TR("server.restart_with_new_model"))) {

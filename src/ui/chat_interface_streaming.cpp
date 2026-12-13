@@ -1,4 +1,5 @@
 #include "../include/ui/chat_interface.h"
+#include "../include/ui/chat_image_message.h"
 #include "../include/core/state_manager.h"
 #include "../include/core/logger.h"
 #include "../include/core/model_catalog.h"
@@ -111,6 +112,20 @@ void ChatInterface::process_pending_responses() {
             continue;
         }
 
+        /* Картинка от агента: не текст, а отдельная реплика-артефакт.
+         * Хранится обычным Message с ролью agent-image, поэтому переживает
+         * сохранение диалога без правки формата истории. */
+        if (!pending_response.image_path.empty()) {
+            llama_gui::core::Message image_msg(
+                "agent-image",
+                chat_image_message::encode(pending_response.image_path,
+                                           pending_response.image_caption));
+            state_manager_.add_message(conv_id, image_msg);
+            invalidate_cache_for_conversation(conv_id);
+            if (auto_scroll_) scroll_to_bottom();
+            continue;
+        }
+
         if (!content.empty()) {
             /* Плагин помечает событие управляющим байтом в начале
              * (Engine::push_event): \x01 — прогресс/рассуждение,
@@ -202,6 +217,9 @@ void ChatInterface::update_performance_metrics(const std::string& content, bool 
                 // Count tokens in all messages except the last one (current user message)
                 for (size_t i = 0; i < conv->messages.size(); ++i) {
                     const auto& msg = conv->messages[i];
+                    /* agent-image модели не отправляется (см. сборку
+                     * истории) — значит и в занятый контекст не входит. */
+                    if (msg.role == "agent-image") continue;
                     // Estimate tokens: ~3.5 chars per token for mixed languages
                     history_tokens += std::max(1, static_cast<int>(msg.content.length() / 3.5));
                 }

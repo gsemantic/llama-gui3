@@ -539,6 +539,66 @@ struct LlamaHostApi {
                          const char* message, const char* default_value,
                          int password,
                          LlamaPluginPathCallback callback, void* user_data);
+
+    /* --- Генерация изображений (append-only, проверка offsetof) ---
+     *
+     * Одна возможность на весь процесс: провайдер, модель, ключ и каталог
+     * вывода задаются в настройках ХОСТА (секция `[image]`), а не плагином.
+     * В запросе нет ни URL, ни ключа, ни пути: иначе плагин мог бы направить
+     * запрос на произвольный адрес или записать файл куда угодно.
+     *
+     * Форма повторяет RAG-индексацию (rag_index_start/wait/cancel):
+     *
+     *   start(host, request_json) -> непрозрачный хендл или nullptr.
+     *     request_json: {"prompt":"...", "negative_prompt":"", "size":"",
+     *                    "model":"", "n":1, "force":false}
+     *     prompt обязателен; n в v1 только 1; model пустой = модель хоста.
+     *     nullptr означает отказ на аргументах (причина в логе хоста).
+     *
+     *   wait(host, handle, timeout_ms) -> malloc'd JSON.
+     *     timeout_ms <= 0 ждёт бесконечно. Дождавшись, ОСВОБОЖДАЕТ хендл.
+     *     При таймауте возвращает {"ok":false,"code":"timeout",...}, и
+     *     хендл остаётся жив — зовите wait ещё.
+     *     Успех: {"ok":true,"files":[{"path":"...","media_type":"image/png",
+     *     "bytes":N,"width":W,"height":H}],"model":"...","provider":"...",
+     *     "cost_usd":x|null,"price_source":"override"|"catalog"|"unknown"|
+     *     "cached"}
+     *     Отказ: {"ok":false,"code":"disabled"|"bad_request"|"bad_model"|
+     *     "denied"|"quota"|"provider_error"|"timeout"|"io_error"|
+     *     "unknown_price"|"cancelled","error":"..."}
+     *
+     *   cancel(host, handle): просит отменить; хендл освобождает wait.
+     *     Потокобезопасно. Вызывать до финального wait.
+     *
+     * Память: строку освобождает free_string. Жизнь: плагин обязан довести
+     * wait до завершения ДО ll_plugin_shutdown — после выгрузки библиотеки
+     * рабочий поток звал бы код, которого больше нет (та же причина, что у
+     * llm_chat_stream).
+     *
+     * Старый хост оставляет указатели нулевыми; новый плагин проверяет
+     * наличие через offsetof(LlamaHostApi, image_generate_start) против
+     * api->size.
+     */
+    void* (*image_generate_start)(LlamaPluginHost* host, const char* request_json);
+    char* (*image_generate_wait)(LlamaPluginHost* host, void* handle, int timeout_ms);
+    void  (*image_generate_cancel)(LlamaPluginHost* host, void* handle);
+
+    /* --- Показ изображения в чате (append-only, проверка offsetof) ---
+     *
+     * Добавляет в чат реплику-артефакт: картинку из файла path с необяза-
+     * тельной подписью caption (nullptr/"" допустимы). Путь должен быть
+     * прочитанным файлом; неподдерживаемый формат (WebP) покажется
+     * текстовой ссылкой, а не сломает ленту.
+     *
+     * Как и agent_mode_push_event, вызывается из фонового потока агента:
+     * хост кладёт событие в очередь, UI-поток рисует его на следующем
+     * кадре. Прямой вызов UI-состояния из чужого потока запрещён.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * наличие через offsetof(LlamaHostApi, agent_mode_push_image).
+     */
+    void (*agent_mode_push_image)(LlamaPluginHost* host, const char* path,
+                                  const char* caption);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

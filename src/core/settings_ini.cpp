@@ -63,6 +63,22 @@ void set_from_ini<std::string>(const IniParser::Document& doc, const std::string
     value = val;
 }
 
+/* double отдельно: get_float отдаёт float, а цены за изображение бывают
+ * порядка 0.0001 и меньше — через float они теряли бы значащие цифры.
+ * Читается строкой и разбирается stod, с сохранением прежнего значения
+ * при мусоре в файле. */
+template<>
+void set_from_ini<double>(const IniParser::Document& doc, const std::string& section,
+                          const std::string& key, double& value) {
+    const std::string text =
+        IniSectionParser::get_string(doc, section, key, std::to_string(value));
+    try {
+        value = std::stod(text);
+    } catch (const std::exception&) {
+        // Оставить значение по умолчанию: опечатка не должна обнулять цену.
+    }
+}
+
 // Зеркальные хелперы записи: секция/ключ совпадают с set_from_ini при загрузке
 template<typename T>
 void add_to_ini(IniParser::Document& doc, const std::string& section,
@@ -102,6 +118,7 @@ bool Settings::load_from_ini(const std::string& file_path) {
     load_batch_settings(doc);
     load_grammar_settings(doc);
     load_output_settings(doc);
+    load_image_settings(doc);
 
     std::cout << "Settings successfully loaded from INI file" << std::endl;
 
@@ -440,6 +457,19 @@ void Settings::load_output_settings(const IniParser::Document& doc) {
     set_from_ini(doc, "output", "pooling_type", output_settings_.pooling_type);
 }
 
+void Settings::load_image_settings(const IniParser::Document& doc) {
+    set_from_ini(doc, "image", "enabled", image_settings_.enabled);
+    set_from_ini(doc, "image", "provider_name", image_settings_.provider_name);
+    set_from_ini(doc, "image", "endpoint_url", image_settings_.endpoint_url);
+    set_from_ini(doc, "image", "model_id", image_settings_.model_id);
+    set_from_ini(doc, "image", "api_key_env", image_settings_.api_key_env);
+    set_from_ini(doc, "image", "output_dir", image_settings_.output_dir);
+    set_from_ini(doc, "image", "timeout_ms", image_settings_.timeout_ms);
+    set_from_ini(doc, "image", "price_per_image", image_settings_.price_per_image);
+    set_from_ini(doc, "image", "max_cost_per_session", image_settings_.max_cost_per_session);
+    set_from_ini(doc, "image", "require_known_price", image_settings_.require_known_price);
+}
+
 // =========================================================================
 // Сохранение в INI
 // =========================================================================
@@ -759,6 +789,19 @@ void Settings::save_output_settings(IniParser::Document& doc) const {
     add_to_ini(doc, "output", "pooling_type", output_settings_.pooling_type);
 }
 
+void Settings::save_image_settings(IniParser::Document& doc) const {
+    add_to_ini(doc, "image", "enabled", image_settings_.enabled);
+    add_to_ini(doc, "image", "provider_name", image_settings_.provider_name);
+    add_to_ini(doc, "image", "endpoint_url", image_settings_.endpoint_url);
+    add_to_ini(doc, "image", "model_id", image_settings_.model_id);
+    add_to_ini(doc, "image", "api_key_env", image_settings_.api_key_env);
+    add_to_ini(doc, "image", "output_dir", image_settings_.output_dir);
+    add_to_ini(doc, "image", "timeout_ms", image_settings_.timeout_ms);
+    add_to_ini(doc, "image", "price_per_image", image_settings_.price_per_image);
+    add_to_ini(doc, "image", "max_cost_per_session", image_settings_.max_cost_per_session);
+    add_to_ini(doc, "image", "require_known_price", image_settings_.require_known_price);
+}
+
 bool Settings::save_to_ini(const std::string& file_path) const {
     using IniDoc = IniParser::Document;
     IniDoc doc;
@@ -780,6 +823,7 @@ bool Settings::save_to_ini(const std::string& file_path) const {
     save_batch_settings(doc);
     save_grammar_settings(doc);
     save_output_settings(doc);
+    save_image_settings(doc);
 
     static const char* kHeader =
         "; Llama GUI settings (settings.ini)\n"

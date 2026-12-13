@@ -549,6 +549,9 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     tim::g_host = host;
     tim::g_api = api;
 
+    // Долгие инструменты (генерация изображения) видят кнопку Стоп.
+    tim::is_cancelled = []() { return g_cancel.load(); };
+
     // Инструмент session_new чистит историю сам; здесь — только ротация
     // лога, чтобы следующая сессия получила новый файл и новый каталог
     // архива.

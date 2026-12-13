@@ -183,6 +183,13 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
         file_dialog_manager_->pick_file("Select Model File", std::move(done), "", "model_files");
     });
 
+    // Каталог вывода изображений выбирается тем же файловым менеджером.
+    settings_dialog_->setDirectoryBrowseCallback(
+        [this](std::function<void(const std::string&)> done) {
+            file_dialog_manager_->pick_directory("Select Image Output Directory",
+                                                 std::move(done));
+        });
+
     // Set model browse callback for quick settings dialog
     quick_settings_dialog_->setBrowseCallback([this](std::function<void(const std::string&)> done) {
         file_dialog_manager_->pick_file("Select Model File", std::move(done), "", "model_files");

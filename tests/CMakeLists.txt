@@ -28,6 +28,29 @@ target_link_libraries(test_model_catalog PRIVATE core nlohmann_json::nlohmann_js
 target_include_directories(test_model_catalog PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME ModelCatalog COMMAND test_model_catalog)
 
+# Image service: разбор запроса, цена, файлы, дедупликация и ошибки провайдера.
+# Сеть подменяется фейковым транспортом, каталог — временным.
+add_executable(test_image_service core/test_image_service.cpp)
+target_link_libraries(test_image_service PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_image_service PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ImageService COMMAND test_image_service)
+
+# Image job (P2): start/wait/cancel поверх ImageService.
+# Поток и отмена проверяются без сети и без плагина.
+add_executable(test_image_job core/test_image_job.cpp)
+target_link_libraries(test_image_job PRIVATE plugin_core core nlohmann_json::nlohmann_json)
+target_include_directories(test_image_job PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/src/plugins)
+add_test(NAME ImageJob COMMAND test_image_job)
+
+# Формат сообщения чата со сгенерированным изображением (P3):
+# роль agent-image + JSON {path,caption}. Чистые функции, без UI.
+add_executable(test_chat_image_message core/test_chat_image_message.cpp)
+target_link_libraries(test_chat_image_message PRIVATE nlohmann_json::nlohmann_json)
+target_include_directories(test_chat_image_message PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ChatImageMessage COMMAND test_chat_image_message)
+
 # RAG Deep Analysis Utils tests
 add_executable(test_rag_deep_analysis_utils core/test_rag_deep_analysis_utils.cpp)
 target_link_libraries(test_rag_deep_analysis_utils PRIVATE core)

@@ -69,6 +69,17 @@ void ChatInterface::enqueue_pending_response(const std::string& content) {
     pending_responses_.push_back({content, ""});  // пустой conv_id → активная конверсация
 }
 
+void ChatInterface::enqueue_pending_image(const std::string& path,
+                                          const std::string& caption) {
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lk(pending_responses_mutex_);
+    PendingResponse pending;
+    pending.image_path = path;
+    pending.image_caption = caption;
+    /* Пустой conv_id → активная конверсация, как у текстового события. */
+    pending_responses_.push_back(std::move(pending));
+}
+
 void ChatInterface::send_message() {
     std::cerr << "[Chat] send_message: agent_mode=" << active_agent_mode_index_
               << " cloud=" << (settings_.cloud_provider().enabled ? "on" : "off")
@@ -439,6 +450,9 @@ void ChatInterface::send_message() {
 
                 std::vector<llama_gui::core::ChatMessage> all_messages;
                 for (const auto& msg : active_conv->messages) {
+                    /* Картинка-артефакт в историю модели не идёт: она для
+                     * человека, а путь к файлу был бы мусором в контексте. */
+                    if (msg.role == "agent-image") continue;
                     if (msg.content.find("Error:") == std::string::npos) {
                         llama_gui::core::MessageRole role_enum = llama_gui::core::MessageRole::User;
                         if (msg.role == "assistant" || msg.role == "agent-tool")

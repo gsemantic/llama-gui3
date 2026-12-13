@@ -23,6 +23,8 @@
 #include "core/openrouter_client.h"
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
+#include "core/image_service.h"
+#include "plugins/plugin_image_job.h"
 #include "site_parser/site_parser.h"
 
 #include <nlohmann/json.hpp>
@@ -87,6 +89,12 @@ public:
         LlamaPluginHost* host;
     };
     std::vector<RegisteredAgentMode> agent_modes;
+
+    /* Генерация изображений: один сервис на процесс (стоимость сессии и
+     * лимит бюджета живут в нём) и мьютекс, который сериализует вызовы.
+     * Плагины видят только непрозрачные хендлы job'ов. */
+    std::mutex image_mutex;
+    std::unique_ptr<core::ImageService> image_service;
 };
 
 namespace {
@@ -1902,6 +1910,81 @@ char* host_rag_index_wait(LlamaPluginHost* host, void* handle, int timeout_ms) {
         static_cast<plugin::RagIndexJob*>(handle), timeout_ms);
 }
 
+/* --- Генерация изображений (P2) ---
+ *
+ * Конфиг собирается на каждый start, поэтому правка [image] действует без
+ * перезапуска. Ключ читается из .env по имени переменной (как у облачного
+ * провайдера), а не хранится в settings.ini.
+ *
+ * Цена каталогом НЕ подставляется: models.dev знает цены за токены, а у
+ * image-моделей отдельной цены за изображение либо нет, либо она нулевая.
+ * Токенная цена, выданная за цену картинки, врала бы в отчёте о деньгах.
+ * Поэтому реальный источник цены v1 — price_per_image; ветка каталога в
+ * ImageService есть и проверена тестами на инъектированной функции.
+ */
+core::ImageServiceConfig image_config_from_settings(PluginImpl* manager) {
+    core::ImageServiceConfig config;
+    if (!manager || !manager->subsystems.settings) return config;
+    const core::Settings& settings = *manager->subsystems.settings;
+    const core::ImageSettings& image = settings.image();
+    config.enabled = image.enabled;
+    config.provider_name = image.provider_name;
+    config.endpoint_url = image.endpoint_url;
+    config.model_id = image.model_id;
+    config.api_key = core::EnvManager::read_key(image.api_key_env,
+                                               settings.get_profiles_directory());
+    config.data_dir = manager->subsystems.data_dir;
+    config.output_dir = image.output_dir;
+    config.timeout_ms = image.timeout_ms;
+    config.price_per_image = image.price_per_image;
+    config.max_cost_per_session = image.max_cost_per_session;
+    config.require_known_price = image.require_known_price;
+    return config;
+}
+
+void* host_image_generate_start(LlamaPluginHost* host, const char* request_json) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !request_json) return nullptr;
+
+    core::ImageRequest request;
+    std::string error;
+    if (!core::ImageService::parse_request_json(request_json, request, error)) {
+        std::cerr << "[PluginManager] image_generate_start: " << error
+                  << std::endl;
+        return nullptr;
+    }
+
+    PluginImpl* manager = pd->manager;
+    core::ImageService* service = nullptr;
+    core::ImageServiceConfig config;
+    {
+        std::lock_guard<std::mutex> lk(manager->image_mutex);
+        if (!manager->image_service) {
+            manager->image_service = std::make_unique<core::ImageService>(
+                image_config_from_settings(manager),
+                core::ImageService::default_transport());
+        }
+        service = manager->image_service.get();
+        config = image_config_from_settings(manager);
+    }
+
+    /* Мьютекс отпущен: job встанет в очередь и возьмёт его сам на время
+     * генерации, чтобы стоимость сессии не гонялась между вызовами. */
+    return plugin::image_start(*service, manager->image_mutex, config, request);
+}
+
+char* host_image_generate_wait(LlamaPluginHost* host, void* handle,
+                               int timeout_ms) {
+    (void)host;
+    return plugin::image_wait(static_cast<plugin::ImageJob*>(handle),
+                              timeout_ms);
+}
+
+void host_image_generate_cancel(LlamaPluginHost* host, void* handle) {
+    (void)host;
+    plugin::image_cancel(static_cast<plugin::ImageJob*>(handle));
+}
+
 const char* host_path_config_dir(LlamaPluginHost* host) {
     auto* pd = to_pd(host);
     return (pd && pd->manager) ? pd->manager->subsystems.config_dir.c_str() : "";
@@ -2046,6 +2129,18 @@ void host_agent_mode_unregister(LlamaPluginHost* host, LlamaPluginAgentMode* mod
     }
 }
 
+void host_agent_mode_push_image(LlamaPluginHost* host, const char* path,
+                                const char* caption) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !path || !*path) return;
+    auto* ci = pd->manager->subsystems.chat_interface;
+    if (!ci) return;
+    /* Та же причина, что у push_event: мы в фоновом потоке агента, а
+     * состояние чата принадлежит UI-потоку. */
+    ci->enqueue_pending_image(std::string(path),
+                             caption ? std::string(caption) : std::string());
+}
+
 void host_agent_mode_push_event(LlamaPluginHost* host, const char* event_text) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager || !event_text) return;
@@ -2153,6 +2248,14 @@ const LlamaHostApi& host_api_table() {
         a.dialog_pick_directory = host_dialog_pick_directory;
     a.dialog_input = host_dialog_input;
         a.window_set_menu_group = host_window_set_menu_group;
+
+        /* Генерация изображений (append-only): старый плагин эти поля не
+         * читает, новый проверяет offsetof против size. Заполняются ВСЕ
+         * три: хендл без wait было бы нечем забрать. */
+        a.image_generate_start = host_image_generate_start;
+        a.image_generate_wait = host_image_generate_wait;
+        a.image_generate_cancel = host_image_generate_cancel;
+        a.agent_mode_push_image = host_agent_mode_push_image;
         return a;
     }();
     return api;

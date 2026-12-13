@@ -169,6 +169,28 @@ struct CloudProviderSettings {
 using OpenRouterSettings = CloudProviderSettings;
 
 /**
+ * @brief Настройки генерации изображений хостом.
+ *
+ * Ключ API живёт в .env: здесь только имя переменной окружения.
+ * output_dir пустой означает <data_dir>/images.
+ */
+struct ImageSettings {
+    bool enabled = false;
+    std::string provider_name = "Agnes AI";
+    std::string endpoint_url = "https://apihub.agnes-ai.com/v1";
+    std::string model_id = "agnes-image-2.5-flash";
+    std::string api_key_env = "CUSTOM_CLOUD_API_KEY_AGNES";
+    std::string output_dir = "";
+    int timeout_ms = 180000;
+    // < 0 = взять из каталога models.dev, >= 0 = ручное переопределение.
+    double price_per_image = -1.0;
+    // 0 = без лимита. Проверяется до платного вызова.
+    double max_cost_per_session = 0.0;
+    // true = при неизвестной цене вызов запрещён.
+    bool require_known_price = false;
+};
+
+/**
  * @brief Настройки чата
  */
 struct ChatSettings {
@@ -299,6 +321,9 @@ public:
     // OpenRouter настройки
     void serializeOpenRouterSettings(nlohmann::json& j) const;
 
+    // Настройки генерации изображений
+    void serializeImageSettings(nlohmann::json& j) const;
+
     // Модульные методы десериализации
     void deserializeDisplaySettings(const nlohmann::json& j);
     void deserializeServerSettings(const nlohmann::json& j);
@@ -318,6 +343,7 @@ public:
     void deserializeGrammarSettings(const nlohmann::json& j);
     void deserializeOutputSettings(const nlohmann::json& j);
     void deserializeOpenRouterSettings(const nlohmann::json& j);
+    void deserializeImageSettings(const nlohmann::json& j);
 
     // Управление профилями
     std::vector<std::string> list_profiles() const;
@@ -343,6 +369,7 @@ public:
     void load_batch_settings(const IniParser::Document& doc);
     void load_grammar_settings(const IniParser::Document& doc);
     void load_output_settings(const IniParser::Document& doc);
+    void load_image_settings(const IniParser::Document& doc);
 
     // Зеркальные save-функции: каждая секция/ключ соответствует load_* выше
     void save_display_settings(IniParser::Document& doc) const;
@@ -361,6 +388,7 @@ public:
     void save_batch_settings(IniParser::Document& doc) const;
     void save_grammar_settings(IniParser::Document& doc) const;
     void save_output_settings(IniParser::Document& doc) const;
+    void save_image_settings(IniParser::Document& doc) const;
 
     bool load_last_profile();
     bool delete_profile(const std::string& profile_name);
@@ -462,6 +490,11 @@ public:
     const OutputSettings& output() const { return output_settings_; }
     void set_output_settings(const OutputSettings& settings) { output_settings_ = settings; }
 
+    /// Настройки генерации изображений
+    ImageSettings& image() { return image_settings_; }
+    const ImageSettings& image() const { return image_settings_; }
+    void set_image_settings(const ImageSettings& settings) { image_settings_ = settings; }
+
     /// Настройки облачного провайдера (alias: openrouter)
     CloudProviderSettings& cloud_provider() { return openrouter_settings_; }
     const CloudProviderSettings& cloud_provider() const { return openrouter_settings_; }
@@ -553,6 +586,7 @@ private:
     GrammarSettings grammar_settings_;
     OutputSettings output_settings_;
     OpenRouterSettings openrouter_settings_;
+    ImageSettings image_settings_;
 
     ModelPerformanceManager model_performance_manager_;
 

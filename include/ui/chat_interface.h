@@ -245,6 +245,10 @@ public:
      *  Событие будет обработано на следующем кадре через process_pending_responses(). */
     void enqueue_pending_response(const std::string& content);
 
+    /** То же для сгенерированного изображения: путь к файлу и подпись.
+     *  Из фонового потока агента (host_agent_mode_push_image). */
+    void enqueue_pending_image(const std::string& path, const std::string& caption);
+
 private:
 
     // Callback for streaming responses
@@ -304,6 +308,11 @@ private:
     struct PendingResponse {
         std::string content;
         std::string conversation_id;
+        /* Непусто — это не текст, а картинка: path + caption. Поля
+         * добавлены в конец, поэтому старые агрегаты {content, id}
+         * продолжают работать. */
+        std::string image_path;
+        std::string image_caption;
     };
     std::vector<PendingResponse> pending_responses_;
     std::mutex pending_responses_mutex_;

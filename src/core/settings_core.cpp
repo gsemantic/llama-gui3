@@ -33,6 +33,9 @@ bool Settings::reset_to_defaults() {
     // Reset Chat Settings
     chat_settings_ = ChatSettings(); // Use default constructor values
 
+    // Reset image generation settings
+    image_settings_ = ImageSettings();
+
     return true;
 }
 

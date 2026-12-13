@@ -139,6 +139,15 @@ int main() {
                          "FAIL: часть полей RAG v2 не заполнена хостом\n");
             return 1;
         }
+        /* P2: то же для генерации изображений. Хендл без wait было бы
+         * нечем забрать, а нулевой start — тихо отсутствующей
+         * возможностью при непустом size. */
+        if (!api.image_generate_start || !api.image_generate_wait ||
+            !api.image_generate_cancel || !api.agent_mode_push_image) {
+            std::fprintf(stderr,
+                         "FAIL: часть полей image_generate не заполнена хостом\n");
+            return 1;
+        }
     }
 
     /* Пустое состояние — должно отработать без ошибок.

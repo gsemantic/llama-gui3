@@ -7,8 +7,10 @@
 #include "tools.h"
 #include "toolcall_text.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -138,14 +140,71 @@ int main() {
         tim::ToolResult r = tim::execute_tool("nope", parse_args(R"({})"), root);
         check(r.is_error, "unknown tool errors");
     }
+    // generate_image через ABI хоста (фейковый хост, без сети)
+    {
+        static std::vector<std::string> pushed;
+        static std::string last_request;
+        pushed.clear();
+        last_request.clear();
+
+        LlamaHostApi api{};
+        api.size = sizeof(LlamaHostApi);
+        api.free_string = [](LlamaPluginHost*, char* s) { std::free(s); };
+        api.image_generate_start = [](LlamaPluginHost*, const char* request) -> void* {
+            last_request = request ? request : "";
+            return reinterpret_cast<void*>(0x1);
+        };
+        api.image_generate_wait = [](LlamaPluginHost*, void*, int) -> char* {
+            return strdup(
+                R"({"ok":true,"files":[{"path":"/tmp/generated.png","media_type":"image/png","bytes":1,"width":1,"height":1}],"model":"fake","provider":"Fake","cost_usd":0.02,"price_source":"override"})");
+        };
+        api.image_generate_cancel = [](LlamaPluginHost*, void*) {};
+        api.agent_mode_push_image = [](LlamaPluginHost*, const char* path,
+                                       const char* caption) {
+            pushed.push_back(std::string(path) + "|" +
+                             (caption ? caption : ""));
+        };
+
+        tim::g_host = reinterpret_cast<LlamaPluginHost*>(0x1);
+        tim::g_api = &api;
+
+        tim::ToolResult r = tim::execute_tool(
+            "generate_image", parse_args(R"({"prompt":"cat","size":"64x64"})"),
+            root);
+        check(!r.is_error, "generate_image ok");
+        check(r.text.find("/tmp/generated.png") != std::string::npos,
+              "generate_image reports path");
+        check(r.text.find("0.0200") != std::string::npos,
+              "generate_image reports cost");
+        check(pushed.size() == 1 &&
+                  pushed[0].find("/tmp/generated.png|cat") == 0,
+              "generate_image pushes image to chat");
+        check(last_request.find("\"prompt\":\"cat\"") != std::string::npos,
+              "generate_image sends prompt");
+        check(last_request.find("\"size\":\"64x64\"") != std::string::npos,
+              "generate_image sends size");
+
+        // Старый хост без поля: отказ ДО вызова, а не nullptr-вызов.
+        LlamaHostApi old_api{};
+        old_api.size = offsetof(LlamaHostApi, image_generate_start);
+        tim::g_api = &old_api;
+        tim::ToolResult r2 = tim::execute_tool(
+            "generate_image", parse_args(R"({"prompt":"cat"})"), root);
+        check(r2.is_error, "generate_image without ABI errors");
+
+        tim::g_host = nullptr;
+        tim::g_api = nullptr;
+    }
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 15, "fifteen tools");
+        check(tim::tool_specs().size() == 16, "sixteen tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
         check(tj.find("\"archive_search\"") != std::string::npos,
               "tools json has archive_search");
+        check(tj.find("\"generate_image\"") != std::string::npos,
+              "tools json has generate_image");
     }
 
     // compaction + archive (offline, deterministic)
