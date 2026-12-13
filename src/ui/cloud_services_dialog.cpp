@@ -297,6 +297,11 @@ void CloudServicesDialog::fetch_models() {
 
     if (url.empty()) return;
 
+    // Снимки для фонового потока: читать Settings из него нельзя, а фильтр
+    // не-чатовых моделей нужен ДО заполнения списка.
+    const std::string endpoint_for_catalog = url;
+    const std::string image_model_id = settings_.image().model_id;
+
     // Normalize URL
     if (url.back() != '/') url += '/';
     url += "models";
@@ -312,7 +317,8 @@ void CloudServicesDialog::fetch_models() {
         models_load_thread_.join();
     }
 
-    models_load_thread_ = std::thread([this, url, key, proxy_url]() {
+    models_load_thread_ = std::thread(
+        [this, url, key, proxy_url, endpoint_for_catalog, image_model_id]() {
         constexpr int kMaxAttempts = 3;
 
         std::string response;
@@ -382,22 +388,18 @@ void CloudServicesDialog::fetch_models() {
                     for (const auto& item : json["data"]) {
                         if (item.contains("id") && item["id"].is_string()) {
                             std::string id = item["id"].get<std::string>();
-                            // Пропускаем заведомо не-чатовые модели (embeddings,
-                            // tts, whisper, image-gen, guard-модели и т.п.)
-                            std::string lower = id;
-                            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-                            bool not_chat =
-                                lower.find("whisper") != std::string::npos ||
-                                lower.find("-tts") != std::string::npos ||
-                                lower.find("tts-") != std::string::npos ||
-                                lower.find("embedding") != std::string::npos ||
-                                lower.find("bge-") != std::string::npos ||
-                                lower.find("rerank") != std::string::npos ||
-                                lower.find("moderation") != std::string::npos ||
-                                lower.find("guard") != std::string::npos ||
-                                lower.find("diffusion") != std::string::npos ||
-                                lower.find("-xl-base") != std::string::npos;
-                            if (not_chat) continue;
+                            // Пропускаем заведомо не-чатовые модели
+                            // (embeddings, tts, whisper, image/video-gen,
+                            // guard-модели и т.п.). Каталог уточняет догадку:
+                            // modalities.output с "image" значит, что модель
+                            // генерирует картинки и для чата не годится.
+                            if (looks_like_non_chat_model(id)) continue;
+                            if (!image_model_id.empty() && id == image_model_id) continue;
+                            auto& catalog = ModelCatalog::instance();
+                            catalog.ensure_loaded();
+                            const CatalogModelInfo info =
+                                catalog.lookup(endpoint_for_catalog, id);
+                            if (info.found && info.image_output) continue;
                             models.push_back(id);
                             if (item.contains("context_length") && item["context_length"].is_number()) {
                                 ctx_map[id] = item["context_length"].get<int>();
@@ -885,6 +887,18 @@ void CloudServicesDialog::render() {
             }
         }
 
+        /* Image/video-модель можно ввести руками или получить из старого
+         * профиля. Молча оставлять её в чате нельзя: агент упадёт на
+         * первом же запросе (провайдер отвечает «Use /v1/images/generations»). */
+        if (looks_like_non_chat_model(model_id_buf_) ||
+            (!settings_.image().model_id.empty() &&
+             settings_.image().model_id == model_id_buf_)) {
+            ImGui::TextColored(
+                ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+                "Это image/video-модель: для чата не подходит. Она нужна "
+                "только для генерации изображений.");
+        }
+
         // Load models button
         ImGui::SameLine();
         if (ImGui::SmallButton("Load Models") && !models_loading_) {
@@ -1236,6 +1250,13 @@ void CloudServicesDialog::render() {
             if (ImGui::CollapsingHeader("Recent models##recent_models")) {
                 for (size_t i = 0; i < cp.recent_models.size(); i++) {
                     const auto& rm = cp.recent_models[i];
+                    /* Та же причина, что у списка моделей: недавняя
+                     * image-модель не должна предлагаться для чата. */
+                    if (looks_like_non_chat_model(rm.id)) continue;
+                    if (!settings_.image().model_id.empty() &&
+                        rm.id == settings_.image().model_id) {
+                        continue;
+                    }
                     std::string label = rm.id;
                     if (rm.provider_name.empty()) {
                         label += " (?)";

@@ -310,6 +310,8 @@ require_known_price = false
 | 2026-12-13 | fix | Первый реальный вызов Agnes: ответ `{"data":[{"url":"...png","b64_json":""}]}`. Код видел ключ `b64_json`, декодировал пустую строку и падал на «not a supported image», игнорируя рабочую ссылку. Теперь пустой base64 пропускается и используется `url`; ссылка скачивается хостом без API-ключа. Сырой ответ проверен curl'ом: PNG 1024×1024. Добавлен регрессионный тест `test_empty_b64_falls_back_to_url`; `test_image_service` 19/19. |
 | 2026-12-14 | fix | Скачивание URL от Agnes: GCS отвечает 403 «client does not have permission» даже на анонимный curl без всякого ключа (проверены свежий и старый URL), то есть дело в правах на объект, а не в лишнем заголовке. Рабочий обход: `response_format: "b64_json"` в запросе генерации — Agnes возвращает изображение в ответе (проверено: base64 → валидный PNG 1024×1024). `build_request_body` теперь всегда просит b64_json; ветка URL осталась фолбэком. `test_image_service` 19/19, `llama-gui-core` собирается. |
 
+| 2026-12-14 | catalog/filter | Проекция models.dev расширена: `modalities` (input/output), `image_input`/`image_output` и полный `cost` сохраняются в кэш и в ABI-JSON `model_info`; кэш получил `projection_version = 2`, и у старого кэша etag не читается, иначе refresh вернул бы 304 и новые поля не появились бы никогда. Селектор чата (`CloudServicesDialog`) больше не показывает image/video/embedding-модели: эвристика по токенам имени + `image_output` из каталога + модель из `[image]`; в поле Model выводится предупреждение, если такая модель всё же выбрана. `test_model_catalog` 12/12, `llama-gui-core` собирается. |
+
 ## 15. Ограничения Agnes (проверено запросами)
 
 | Параметр | Поведение |

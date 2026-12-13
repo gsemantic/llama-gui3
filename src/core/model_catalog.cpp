@@ -44,6 +44,21 @@ double number_or(const json& obj, const char* key, double fallback = 0.0) {
     return json_number(obj[key]);
 }
 
+std::vector<std::string> string_array(const json& obj, const char* key) {
+    std::vector<std::string> out;
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_array()) {
+        return out;
+    }
+    for (const auto& item : obj[key]) {
+        if (item.is_string()) out.push_back(item.get<std::string>());
+    }
+    return out;
+}
+
+bool has_value(const std::vector<std::string>& values, const char* wanted) {
+    return std::find(values.begin(), values.end(), wanted) != values.end();
+}
+
 int int_or(const json& obj, const char* key, int fallback = 0) {
     return static_cast<int>(number_or(obj, key, static_cast<double>(fallback)));
 }
@@ -192,6 +207,34 @@ std::string normalize_model_name(const std::string& name) {
     return out;
 }
 
+bool looks_like_non_chat_model(const std::string& model_id) {
+    /* Токены, а не подстроки: `image` в `agnes-image-2.0-flash` — отдельный
+     * токен, а `llava` или `vision` не должны отсеиваться: они принимают
+     * картинку на вход, но остаются чатом. */
+    std::vector<std::string> tokens;
+    std::string current;
+    for (char ch : model_id) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (std::isalnum(c)) {
+            current.push_back(static_cast<char>(std::tolower(c)));
+        } else if (!current.empty()) {
+            tokens.push_back(current);
+            current.clear();
+        }
+    }
+    if (!current.empty()) tokens.push_back(current);
+
+    static const char* const kNonChat[] = {
+        "image", "images", "video", "embedding", "embeddings",
+        "tts", "whisper", "rerank", "diffusion", "flux", "sdxl", "dall"};
+    for (const auto& token : tokens) {
+        for (const char* bad : kNonChat) {
+            if (token == bad) return true;
+        }
+    }
+    return false;
+}
+
 std::vector<CatalogModel> parse_catalog(const std::string& raw_json) {
     std::vector<CatalogModel> out;
     if (raw_json.empty()) return out;
@@ -230,8 +273,19 @@ std::vector<CatalogModel> parse_catalog(const std::string& raw_json) {
                 cm.context = int_or(m["limit"], "context");
                 cm.max_output = int_or(m["limit"], "output");
             }
+            if (m.contains("modalities") && m["modalities"].is_object()) {
+                cm.input_modalities = string_array(m["modalities"], "input");
+                cm.output_modalities = string_array(m["modalities"], "output");
+            }
+            cm.image_input = has_value(cm.input_modalities, "image");
+            cm.image_output = has_value(cm.output_modalities, "image");
+
             if (m.contains("cost") && m["cost"].is_object()) {
                 const json& cost = m["cost"];
+                /* Весь объект сохраняется: цена изображения/аудио живёт
+                 * рядом с текстовой, и срезать её значило бы терять
+                 * данные при каждом обновлении каталога. */
+                cm.cost_json = cost.dump();
                 if (cost.contains("text") && cost["text"].is_object()) {
                     const json& text = cost["text"];
                     if (text.contains("input") && text["input"].is_object()) {
@@ -274,6 +328,11 @@ void fill_info(CatalogModelInfo& info, const CatalogModel& m, const std::string&
     info.cache_read = m.cache_read;
     info.cache_write = m.cache_write;
     info.has_cost = m.has_cost;
+    info.input_modalities = m.input_modalities;
+    info.output_modalities = m.output_modalities;
+    info.image_input = m.image_input;
+    info.image_output = m.image_output;
+    info.cost_json = m.cost_json;
 }
 
 } // namespace
@@ -406,6 +465,14 @@ std::string CatalogModelInfo::to_json() const {
     j["cache_read"] = cache_read;
     j["cache_write"] = cache_write;
     j["has_cost"] = has_cost;
+    j["input_modalities"] = input_modalities;
+    j["output_modalities"] = output_modalities;
+    j["image_input"] = image_input;
+    j["image_output"] = image_output;
+    if (!cost_json.empty()) {
+        json cost = json::parse(cost_json, nullptr, false);
+        if (!cost.is_discarded()) j["cost"] = std::move(cost);
+    }
     return j.dump();
 }
 
@@ -439,8 +506,10 @@ void ModelCatalog::load_cache_locked() {
     if (raw.empty()) return;
 
     std::vector<CatalogModel> loaded;
+    int projection_version = 0;
     try {
         const json root = json::parse(raw);
+        if (root.is_object()) projection_version = root.value("projection_version", 0);
         if (root.is_object() && root.contains("models") && root["models"].is_array()) {
             for (const auto& m : root["models"]) {
                 if (!m.is_object()) continue;
@@ -462,6 +531,21 @@ void ModelCatalog::load_cache_locked() {
                 cm.cache_read = m.value("cache_read", 0.0);
                 cm.cache_write = m.value("cache_write", 0.0);
                 cm.has_cost = m.value("has_cost", false);
+                if (m.contains("input_modalities") && m["input_modalities"].is_array()) {
+                    for (const auto& v : m["input_modalities"]) {
+                        if (v.is_string()) cm.input_modalities.push_back(v.get<std::string>());
+                    }
+                }
+                if (m.contains("output_modalities") && m["output_modalities"].is_array()) {
+                    for (const auto& v : m["output_modalities"]) {
+                        if (v.is_string()) cm.output_modalities.push_back(v.get<std::string>());
+                    }
+                }
+                cm.image_input = m.value("image_input",
+                                         has_value(cm.input_modalities, "image"));
+                cm.image_output = m.value("image_output",
+                                          has_value(cm.output_modalities, "image"));
+                cm.cost_json = m.value("cost_json", "");
                 loaded.push_back(std::move(cm));
             }
         }
@@ -473,9 +557,15 @@ void ModelCatalog::load_cache_locked() {
         models_ = std::move(loaded);
     }
 
-    std::ifstream ef(etag_path());
-    if (ef.is_open()) {
-        std::getline(ef, etag_);
+    /* Старая проекция не знала модальностей и полного cost. Если прочитать
+     * её etag, refresh получит 304 и новые поля не появятся никогда.
+     * Поэтому у кэша без номера проекции etag не читается: следующий
+     * refresh сделает полный GET и перезапишет кэш. */
+    if (projection_version >= 2) {
+        std::ifstream ef(etag_path());
+        if (ef.is_open()) {
+            std::getline(ef, etag_);
+        }
     }
 }
 
@@ -489,6 +579,9 @@ void ModelCatalog::save_cache(const std::vector<CatalogModel>& models,
 
     json root;
     root["fetched_at"] = static_cast<long long>(std::time(nullptr));
+    /* 2: modalities + полный cost. Старый кэш без номера не читает etag,
+     * поэтому обновление проекции не ждёт изменения каталога на сервере. */
+    root["projection_version"] = 2;
     json arr = json::array();
     for (const auto& m : models) {
         json j;
@@ -509,6 +602,11 @@ void ModelCatalog::save_cache(const std::vector<CatalogModel>& models,
         j["cache_read"] = m.cache_read;
         j["cache_write"] = m.cache_write;
         j["has_cost"] = m.has_cost;
+        j["input_modalities"] = m.input_modalities;
+        j["output_modalities"] = m.output_modalities;
+        j["image_input"] = m.image_input;
+        j["image_output"] = m.image_output;
+        if (!m.cost_json.empty()) j["cost_json"] = m.cost_json;
         arr.push_back(std::move(j));
     }
     root["models"] = std::move(arr);

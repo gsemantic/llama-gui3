@@ -47,6 +47,19 @@ struct CatalogModel {
     double cache_read = 0.0;
     double cache_write = 0.0;
     bool has_cost = false;
+
+    /* Модальности models.dev: ["text","image","audio","video",...].
+     * Нужны, чтобы отличить image-output модель от чатовой: селектор чата
+     * не должен предлагать модель, которая не умеет текст. */
+    std::vector<std::string> input_modalities;
+    std::vector<std::string> output_modalities;
+    bool image_input = false;
+    bool image_output = false;
+
+    /* cost целиком, как JSON-строка. models.dev кладёт туда не только
+     * text/{input,output}; срезать незнакомые поля значит терять данные
+     * при каждом обновлении каталога. */
+    std::string cost_json;
 };
 
 /* Результат сопоставления модели хоста с каталогом. */
@@ -76,6 +89,14 @@ struct CatalogModelInfo {
      * за бесплатность. */
     bool has_cost = false;
 
+    /* Модальности и полный cost (см. CatalogModel). image_output = модель
+     * генерирует изображения и для чата не годится. */
+    std::vector<std::string> input_modalities;
+    std::vector<std::string> output_modalities;
+    bool image_input = false;
+    bool image_output = false;
+    std::string cost_json;
+
     /* JSON для ABI-полей model_info / model_current. */
     std::string to_json() const;
 };
@@ -89,6 +110,16 @@ std::string normalize_endpoint(const std::string& url);
 /* Нормализация имени модели: нижний регистр, не-буквенно-цифровые → `-`,
  * схлопывание повторов. */
 std::string normalize_model_name(const std::string& name);
+
+/* Похоже ли имя модели на не-чатовую (image/video/embedding/tts/...).
+ *
+ * Это ЭВРИСТИКА, а не истина: список моделей провайдера часто не несёт типа
+ * (Agnes отдаёт только id), а каталог знает не всех. Токены сравниваются
+ * целиком (`agnes-image-2.0-flash` → image), поэтому `llava` и обычные
+ * vision-чаты с image на ВХОДЕ не отсеиваются. Решение «показать в чате»
+ * принимает вызывающий: каталог с modalities и явно настроенная image-модель
+ * важнее догадки. */
+bool looks_like_non_chat_model(const std::string& model_id);
 
 /* Разбор ответа каталога (v2) в проекцию. Возвращает пустой вектор при
  * ошибке разбора. */
