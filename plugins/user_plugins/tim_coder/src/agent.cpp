@@ -220,21 +220,46 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         /* Маршрутизация: роль уходит в request_json, хост сам решает,
          * какой провайдер и модель за ней стоят. Пустая роль ничего не
          * меняет. */
-        if (!cfg_.model_role.empty()) {
+        const auto with_model_role = [](std::string json_text,
+                                        const std::string& role) {
+            if (role.empty()) return json_text;
             Json req;
             std::string req_error;
-            if (Json::parse(request_json, req, &req_error) && req.is_object()) {
-                req.set("model", Json(cfg_.model_role));
-                request_json = req.dump();
-            } else if (cfg_.log) {
-                cfg_.log("model_role ignored: bad request_json: " + req_error);
+            if (Json::parse(json_text, req, &req_error) && req.is_object()) {
+                req.set("model", Json(role));
+                return req.dump();
             }
-        }
+            return json_text;
+        };
+        request_json = with_model_role(request_json, cfg_.model_role);
+
         LlmTurn turn;
         std::string streamed;
-        const bool ok = llm_.run(
+        bool ok = llm_.run(
             system_prompt, messages.dump(), request_json, turn,
             [&](const std::string& t) { streamed += t; }, cancel);
+
+        /* Эскалация: шаг упал — один раз повторяем его сильной моделью.
+         * Отмена и явный отказ "cancelled" не повторяются: это не ошибка
+         * модели, а решение пользователя. */
+        if (!ok && !cancel.load() && turn.error != "cancelled" &&
+            !cfg_.escalation_role.empty() &&
+            cfg_.escalation_role != cfg_.model_role) {
+            if (cfg_.log) {
+                cfg_.log("step " + std::to_string(step) + " failed (" +
+                         turn.error + "), escalating to " +
+                         cfg_.escalation_role);
+            }
+            LlmTurn retry;
+            std::string retry_streamed;
+            const std::string escalated =
+                with_model_role(request_json, cfg_.escalation_role);
+            ok = llm_.run(
+                system_prompt, messages.dump(), escalated, retry,
+                [&](const std::string& t) { retry_streamed += t; }, cancel);
+            turn = retry;
+            streamed = retry_streamed;
+        }
         if (!ok) {
             if (turn.error == "cancelled" || cancel.load()) return "cancelled";
             if (cfg_.log) cfg_.log("step " + std::to_string(step) + " error: " + turn.error);
