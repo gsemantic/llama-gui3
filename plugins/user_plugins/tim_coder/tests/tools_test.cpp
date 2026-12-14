@@ -3,6 +3,7 @@
 // Проверяет write/read/edit/list/glob/grep/bash и обработку ошибок на
 // временном каталоге. Запуск: ./build/tests/tim_coder_tests
 #include "compaction.h"
+#include "escalation.h"
 #include "json.h"
 #include "tools.h"
 #include "toolcall_text.h"
@@ -459,6 +460,36 @@ doc_
         ok.set("s", tim::Json(std::string("привет")));
         check(ok.dump().find("привет") != std::string::npos,
               "json dump keeps valid utf8");
+    }
+
+    // escalation: when to retry and how the role reaches request_json
+    {
+        using tim::decide_escalation;
+        using tim::with_model_role;
+
+        const auto failed =
+            decide_escalation(false, false, "429", "session", "strong");
+        check(failed.retry, "escalates a failed step");
+        check(failed.role == "strong", "escalation carries the role");
+        check(!decide_escalation(true, false, "", "session", "strong").retry,
+              "no escalation after success");
+        check(!decide_escalation(false, true, "429", "session", "strong").retry,
+              "no escalation after user cancel");
+        check(!decide_escalation(false, false, "cancelled", "session", "strong").retry,
+              "no escalation on cancelled");
+        check(!decide_escalation(false, false, "429", "strong", "strong").retry,
+              "no escalation to the same role");
+        check(!decide_escalation(false, false, "429", "session", "").retry,
+              "no escalation without a role");
+
+        const std::string injected =
+            with_model_role(R"({"temperature":0.2})", "fast");
+        check(injected.find("\"model\":\"fast\"") != std::string::npos,
+              "model role injected into request_json");
+        check(with_model_role("{}", "") == "{}",
+              "empty role leaves request_json alone");
+        check(with_model_role("not json", "fast") == "not json",
+              "broken request_json is returned as is");
     }
 
     fs::remove_all(root, ec);
