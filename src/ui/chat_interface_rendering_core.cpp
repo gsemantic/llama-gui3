@@ -5,6 +5,7 @@
 #include "../include/plugins/plugin_manager.h"
 #include "../include/core/state_manager.h"
 #include "../include/core/rag_manager.h"
+#include "../include/core/model_usage.h"
 #include "../include/ui/localization_manager.h"
 #include "../include/ui/markdown_renderer.h"
 #include "../include/ui/chat_image_cache.h"
@@ -12,6 +13,7 @@
 #include "../external/imgui/imgui_internal.h"
 #include "imgui.h"
 #include <algorithm>
+#include <cstdio>
 #include <iostream>
 #include <chrono>
 #include <string>
@@ -665,6 +667,73 @@ void ChatInterface::render_performance_metrics() {
                                " | Cost: $%.4f (session: $%.4f)",
                                cache_stats_.last_cost_usd, cache_stats_.total_cost_usd);
         }
+    }
+}
+
+/*
+ * Сводка по моделям за сессию. Свёрнута по умолчанию: в заголовке видны
+ * число моделей и итоговая стоимость, таблица раскрывается по клику.
+ *
+ * «+ ?» в стоимости и «~» у модели — не украшение: провайдер мог не
+ * прислать usage или цену, и выдавать оценку за измерение нельзя.
+ */
+void ChatInterface::render_model_usage_summary() {
+    auto& ledger = llama_gui::core::ModelUsageLedger::instance();
+    const auto summary = ledger.summary_by_model();
+    if (summary.empty()) return;
+
+    char header[192];
+    std::snprintf(header, sizeof(header),
+                  "Модели за сессию: %d, $%.4f##model_usage",
+                  static_cast<int>(summary.size()), ledger.session_cost_usd());
+
+    ImGui::Spacing();
+    if (!ImGui::CollapsingHeader(header)) return;
+
+    if (ImGui::BeginTable("##model_usage_table", 5,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Модель", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("Вызовы", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+        ImGui::TableSetupColumn("Токены вход/выход",
+                                ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("Время", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+        ImGui::TableSetupColumn("Стоимость",
+                                ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableHeadersRow();
+
+        for (const auto& s : summary) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::Text("%s", s.model.empty() ? s.provider.c_str()
+                                             : s.model.c_str());
+            if (s.any_estimated) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("~");
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip(
+                        "Часть токенов — оценка: провайдер не прислал usage");
+                }
+            }
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", s.calls);
+            ImGui::TableNextColumn();
+            ImGui::Text("%lld / %lld", s.prompt_tokens, s.completion_tokens);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1fs", s.seconds);
+            ImGui::TableNextColumn();
+            ImGui::Text("$%.4f%s", s.cost_usd,
+                        s.any_unknown_price ? " + ?" : "");
+            if (s.any_unknown_price && ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Часть вызовов без известной цены: итог неполный");
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    if (ImGui::SmallButton("Очистить журнал моделей##clear_model_usage")) {
+        ledger.clear();
     }
 }
 

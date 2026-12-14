@@ -413,6 +413,7 @@ private:
     PerformanceMetrics current_metrics_;
     void update_performance_metrics(const std::string& content, bool is_final);
     void render_performance_metrics();
+    void render_model_usage_summary();
 
     // Prompt Caching - кэширование идентичных запросов
     struct PromptCacheEntry {

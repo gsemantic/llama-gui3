@@ -408,6 +408,10 @@ void ChatInterface::render_input_area() {
         }
     }
 
+    /* Сводка по моделям за сессию: наполняется журналом хоста и полезна
+     * именно в режиме агента, поэтому показывается всегда. */
+    render_model_usage_summary();
+
     ImGui::EndChild();
 }
 
