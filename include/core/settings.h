@@ -211,6 +211,10 @@ struct RoutingModel {
     std::string name;          // логическое имя (fast, strong, vision...)
     std::string provider;      // RoutingProvider::name
     std::string model_id;      // id модели у провайдера
+    /* Чем модель является: text | image | video | embedding | audio.
+     * Один реестр для всех видов, чтобы image-инструмент и чат брали
+     * настройки из одного места. */
+    std::string kind = "text";
     int context = 0;
     int max_output = 0;
     bool tools = false;
@@ -218,6 +222,7 @@ struct RoutingModel {
     bool reasoning = false;
     double price_in_per_1m = -1.0;   // < 0 = из models.dev
     double price_out_per_1m = -1.0;
+    double price_per_image = -1.0;   // < 0 = из models.dev / [image]
 };
 
 struct RoutingRole {

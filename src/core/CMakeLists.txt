@@ -142,6 +142,7 @@ set(CORE_SOURCES
     model_router.cpp
     model_usage.cpp
     image_service.cpp
+    image_config.cpp
     image_usage.cpp
     openrouter_client.cpp
     openrouter_http_client.cpp

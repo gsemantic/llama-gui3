@@ -25,6 +25,7 @@
 #include "core/model_catalog.h"
 #include "core/model_router.h"
 #include "core/model_usage.h"
+#include "core/image_config.h"
 #include "core/image_service.h"
 #include "core/image_usage.h"
 #include "plugins/plugin_image_job.h"
@@ -2023,24 +2024,33 @@ char* host_rag_index_wait(LlamaPluginHost* host, void* handle, int timeout_ms) {
  * Поэтому реальный источник цены v1 — price_per_image; ветка каталога в
  * ImageService есть и проверена тестами на инъектированной функции.
  */
-core::ImageServiceConfig image_config_from_settings(PluginImpl* manager) {
-    core::ImageServiceConfig config;
-    if (!manager || !manager->subsystems.settings) return config;
+core::ImageServiceConfig build_image_config(PluginImpl* manager) {
+    if (!manager || !manager->subsystems.settings) {
+        return core::ImageServiceConfig();
+    }
     const core::Settings& settings = *manager->subsystems.settings;
-    const core::ImageSettings& image = settings.image();
-    config.enabled = image.enabled;
-    config.provider_name = image.provider_name;
-    config.endpoint_url = image.endpoint_url;
-    config.model_id = image.model_id;
-    config.api_key = core::EnvManager::read_key(image.api_key_env,
-                                               settings.get_profiles_directory());
-    config.data_dir = manager->subsystems.data_dir;
-    config.output_dir = image.output_dir;
-    config.timeout_ms = image.timeout_ms;
-    config.price_per_image = image.price_per_image;
-    config.max_cost_per_session = image.max_cost_per_session;
-    config.require_known_price = image.require_known_price;
-    return config;
+
+    /* Роль `image` единого реестра важнее legacy-секции [image]. Битый
+     * маршрут не должен выключать генерацию: предупреждаем и работаем по
+     * [image], как до появления реестра. */
+    core::ModelRouteTarget route =
+        core::resolve_model_route(settings, "image");
+    if (!route.error.empty()) {
+        std::cerr << "[PluginManager] image route error: " << route.error
+                  << " (using [image])" << std::endl;
+        route = core::ModelRouteTarget();
+    } else if (route.found && route.kind != "image") {
+        std::cerr << "[PluginManager] role 'image' points to '"
+                  << route.model_name << "' of kind '" << route.kind
+                  << "' (using [image])" << std::endl;
+        route = core::ModelRouteTarget();
+    }
+
+    const std::string fallback_key = core::EnvManager::read_key(
+        settings.image().api_key_env, settings.get_profiles_directory());
+    return core::image_config_from_settings(settings.image(), route,
+                                            manager->subsystems.data_dir,
+                                            fallback_key);
 }
 
 void* host_image_generate_start(LlamaPluginHost* host, const char* request_json) {
@@ -2062,12 +2072,12 @@ void* host_image_generate_start(LlamaPluginHost* host, const char* request_json)
         std::lock_guard<std::mutex> lk(manager->image_mutex);
         if (!manager->image_service) {
             manager->image_service = std::make_unique<core::ImageService>(
-                image_config_from_settings(manager),
+                build_image_config(manager),
                 core::ImageService::default_transport(), core::ImagePriceLookup(),
                 &core::ImageUsageLedger::instance());
         }
         service = manager->image_service.get();
-        config = image_config_from_settings(manager);
+        config = build_image_config(manager);
     }
 
     /* Мьютекс отпущен: job встанет в очередь и возьмёт его сам на время

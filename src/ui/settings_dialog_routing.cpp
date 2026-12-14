@@ -155,6 +155,21 @@ void SettingsDialog::render_routing_settings() {
                                "Провайдер не найден: %s", model.provider.c_str());
         }
 
+        static const char* const kKinds[] = {"text", "image", "video",
+                                             "embedding", "audio"};
+        int kind_index = 0;
+        for (int k = 0; k < IM_ARRAYSIZE(kKinds); ++k) {
+            if (model.kind == kKinds[k]) {
+                kind_index = k;
+                break;
+            }
+        }
+        if (ImGui::Combo("Вид##m_kind", &kind_index, kKinds,
+                         IM_ARRAYSIZE(kKinds))) {
+            model.kind = kKinds[kind_index];
+            changed = true;
+        }
+
         if (ImGui::InputInt("Контекст##m_context", &model.context)) changed = true;
         if (ImGui::InputInt("Максимум вывода##m_max_output", &model.max_output)) {
             changed = true;
@@ -175,7 +190,13 @@ void SettingsDialog::render_routing_settings() {
             if (model.price_out_per_1m < -1.0) model.price_out_per_1m = -1.0;
             changed = true;
         }
-        ImGui::TextDisabled("-1 = взять из models.dev (если там есть)");
+        if (ImGui::InputDouble("Цена за изображение##m_price_image",
+                               &model.price_per_image, 0.01, 0.1, "%.4f")) {
+            if (model.price_per_image < -1.0) model.price_per_image = -1.0;
+            changed = true;
+        }
+        ImGui::TextDisabled(
+            "-1 = взять из models.dev (если там есть), 0 = явно бесплатно");
 
         if (ImGui::SmallButton("Удалить##m_delete")) {
             routing.models.erase(routing.models.begin() +

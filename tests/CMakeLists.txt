@@ -44,6 +44,13 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
 
+# Сборка конфига изображений: роль image важнее [image], но каталог и лимит
+# остаются пользовательскими.
+add_executable(test_image_config core/test_image_config.cpp)
+target_link_libraries(test_image_config PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_image_config PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ImageConfig COMMAND test_image_config)
+
 # Журнал текстовых вызовов по моделям (R3): группировка, итоги, unknown != free.
 add_executable(test_model_usage core/test_model_usage.cpp)
 target_link_libraries(test_model_usage PRIVATE core)

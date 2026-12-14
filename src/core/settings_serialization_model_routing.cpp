@@ -28,13 +28,15 @@ void Settings::serializeModelRoutingSettings(json& j) const {
             {"name", m.name},
             {"provider", m.provider},
             {"model_id", m.model_id},
+            {"kind", m.kind},
             {"context", m.context},
             {"max_output", m.max_output},
             {"tools", m.tools},
             {"vision", m.vision},
             {"reasoning", m.reasoning},
             {"price_in_per_1m", m.price_in_per_1m},
-            {"price_out_per_1m", m.price_out_per_1m}
+            {"price_out_per_1m", m.price_out_per_1m},
+            {"price_per_image", m.price_per_image}
         });
     }
     routing["models"] = std::move(models);
@@ -77,6 +79,7 @@ void Settings::deserializeModelRoutingSettings(const json& j) {
             m.name = item.value("name", "");
             m.provider = item.value("provider", "");
             m.model_id = item.value("model_id", "");
+            m.kind = item.value("kind", std::string("text"));
             m.context = item.value("context", 0);
             m.max_output = item.value("max_output", 0);
             m.tools = item.value("tools", false);
@@ -84,6 +87,7 @@ void Settings::deserializeModelRoutingSettings(const json& j) {
             m.reasoning = item.value("reasoning", false);
             m.price_in_per_1m = item.value("price_in_per_1m", -1.0);
             m.price_out_per_1m = item.value("price_out_per_1m", -1.0);
+            m.price_per_image = item.value("price_per_image", -1.0);
             if (!m.name.empty()) routing_settings_.models.push_back(std::move(m));
         }
     }

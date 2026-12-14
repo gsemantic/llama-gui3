@@ -31,6 +31,7 @@ struct ModelRouteTarget {
     std::string provider;
     std::string model_name;  // логическое имя из реестра
     std::string model_id;    // id у провайдера
+    std::string kind;        // text | image | video | embedding | audio
     std::string endpoint_url;
     std::string api_key;
     int timeout_ms = 60000;
@@ -41,6 +42,7 @@ struct ModelRouteTarget {
     bool reasoning = false;
     double price_in_per_1m = -1.0;
     double price_out_per_1m = -1.0;
+    double price_per_image = -1.0;
 };
 
 ModelRouteTarget resolve_model_route(const Settings& settings,

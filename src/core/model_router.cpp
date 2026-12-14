@@ -65,6 +65,7 @@ ModelRouteTarget resolve_model_route(const Settings& settings,
     out.provider = provider->name;
     out.model_name = model->name;
     out.model_id = model->model_id;
+    out.kind = model->kind;
     out.endpoint_url = provider->endpoint_url;
     out.timeout_ms = provider->timeout_ms;
     out.context = model->context;
@@ -74,6 +75,7 @@ ModelRouteTarget resolve_model_route(const Settings& settings,
     out.reasoning = model->reasoning;
     out.price_in_per_1m = model->price_in_per_1m;
     out.price_out_per_1m = model->price_out_per_1m;
+    out.price_per_image = model->price_per_image;
     if (!provider->api_key_env.empty()) {
         out.api_key = EnvManager::read_key(provider->api_key_env,
                                            settings.get_profiles_directory());

@@ -61,9 +61,18 @@ ModelRoutingSettings routing_fixture() {
     strong.price_out_per_1m = 0.9;
     r.models.push_back(strong);
 
+    RoutingModel image;
+    image.name = "agnes-image";
+    image.provider = "Agnes";
+    image.model_id = "agnes-image-2.0-flash";
+    image.kind = "image";
+    image.price_per_image = 0.0;
+    r.models.push_back(image);
+
     r.roles.push_back(RoutingRole{"session", "strong"});
     r.roles.push_back(RoutingRole{"fast", "fast"});
     r.roles.push_back(RoutingRole{"compaction", "fast"});
+    r.roles.push_back(RoutingRole{"image", "agnes-image"});
     return r;
 }
 
@@ -82,10 +91,12 @@ void test_settings_roundtrip() {
     TEST_ASSERT_EQUAL(r.providers[0].name, std::string("Agnes"));
     TEST_ASSERT_EQUAL(r.providers[0].api_key_env, std::string("TEST_AGNES_KEY"));
     TEST_ASSERT_EQUAL(r.providers[0].timeout_ms, 45000);
-    TEST_ASSERT_EQUAL(r.models.size(), size_t(2));
+    TEST_ASSERT_EQUAL(r.models.size(), size_t(3));
     TEST_ASSERT_TRUE(r.models[1].vision);
     TEST_ASSERT_TRUE(r.models[1].price_out_per_1m == 0.9);
-    TEST_ASSERT_EQUAL(r.roles.size(), size_t(3));
+    TEST_ASSERT_EQUAL(r.models[2].kind, std::string("image"));
+    TEST_ASSERT_TRUE(r.models[2].price_per_image == 0.0);
+    TEST_ASSERT_EQUAL(r.roles.size(), size_t(4));
     TEST_ASSERT_EQUAL(r.roles[1].name, std::string("fast"));
     TEST_ASSERT_EQUAL(r.roles[1].model, std::string("fast"));
 }
@@ -133,6 +144,13 @@ void test_resolves_role_and_model() {
                       std::string("agnes-3.0-pro"));
     TEST_ASSERT_EQUAL(resolve_model_route(s, "agnes-3.0-flash").model_id,
                       std::string("agnes-3.0-flash"));
+
+    /* Роль image ведёт в image-модель с ценой за изображение. */
+    const auto image = resolve_model_route(s, "image");
+    TEST_ASSERT_TRUE(image.found);
+    TEST_ASSERT_EQUAL(image.kind, std::string("image"));
+    TEST_ASSERT_EQUAL(image.model_id, std::string("agnes-image-2.0-flash"));
+    TEST_ASSERT_TRUE(image.price_per_image == 0.0);
 }
 
 void test_role_wins_over_model_name() {
