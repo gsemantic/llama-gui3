@@ -44,6 +44,12 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
 
+# Журнал текстовых вызовов по моделям (R3): группировка, итоги, unknown != free.
+add_executable(test_model_usage core/test_model_usage.cpp)
+target_link_libraries(test_model_usage PRIVATE core)
+target_include_directories(test_model_usage PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ModelUsage COMMAND test_model_usage)
+
 # Реестр маршрутизации (R1–R2): роль/имя → провайдер, ключ из .env,
 # ошибки вместо тихой подмены. Чистые функции, без сети.
 add_executable(test_model_router core/test_model_router.cpp)

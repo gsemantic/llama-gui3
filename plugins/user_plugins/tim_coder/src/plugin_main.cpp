@@ -345,6 +345,7 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     cfg.skills_dir = resolve_skills_dir();
     cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
+    cfg.model_role = get_setting("tim_coder.model_role", "");
     // Текстовый fallback вызовов — по умолчанию ВЫКЛ. Быстро включить:
     // настройка tim_coder.textual_tool_calls=1 или env
     // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
@@ -659,6 +660,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 
     static char buf_root[512] = ".";
     static char buf_skills[512] = "plugins/tim_coder/skills";
+    static char buf_model_role[128] = "";
     static int max_steps = 30;
     static bool textual = true;
     static bool compact_enabled = true;
@@ -681,6 +683,9 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         buf_skills[sizeof(buf_skills) - 1] = '\0';
         max_steps = get_setting_int("tim_coder.max_steps", 30);
         if (max_steps <= 0) max_steps = 30;
+        std::string mr = get_setting("tim_coder.model_role", "");
+        std::strncpy(buf_model_role, mr.c_str(), sizeof(buf_model_role) - 1);
+        buf_model_role[sizeof(buf_model_role) - 1] = '\0';
         textual = get_setting_bool("tim_coder.textual_tool_calls", true);
         compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
         compact_threshold = static_cast<float>(
@@ -723,6 +728,11 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 }
                 ImGui::InputInt("Max steps", &max_steps);
                 if (max_steps <= 0) max_steps = 1;
+                ImGui::InputText("Model role", buf_model_role,
+                                 sizeof(buf_model_role));
+                ImGui::TextWrapped(
+                    "Role or model name from the host model routing "
+                    "(empty = session model).");
                 ImGui::Checkbox("Textual tool calls (fallback)", &textual);
 
                 ImGui::Separator();
@@ -744,6 +754,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                         g_api->settings_set(g_host, "tim_coder.skills_dir", buf_skills);
                         g_api->settings_set(g_host, "tim_coder.max_steps",
                                             std::to_string(max_steps).c_str());
+                        g_api->settings_set(g_host, "tim_coder.model_role",
+                                            buf_model_role);
                         g_api->settings_set(g_host, "tim_coder.textual_tool_calls",
                                             textual ? "1" : "0");
                         g_api->settings_set(g_host, "tim_coder.compact_enabled",

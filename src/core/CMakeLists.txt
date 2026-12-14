@@ -140,6 +140,7 @@ set(CORE_SOURCES
     model_performance_stats.cpp
     model_catalog.cpp
     model_router.cpp
+    model_usage.cpp
     image_service.cpp
     image_usage.cpp
     openrouter_client.cpp

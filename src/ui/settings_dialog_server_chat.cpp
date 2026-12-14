@@ -74,6 +74,9 @@ void SettingsDialog::render_server_settings() {
     // Генерация изображений: та же вкладка, что облачный провайдер.
     render_image_settings();
 
+    // Реестр маршрутизации текстовых моделей.
+    render_routing_settings();
+
     ImGui::Text(TR("server.control"));
 
     if (ImGui::Button(TR("server.restart_with_new_model"))) {

@@ -269,6 +269,7 @@ private:
     // Старые методы (для обратной совместимости)
     void render_server_settings();
     void render_image_settings();
+    void render_routing_settings();
     void render_chat_settings();
     void render_ui_settings();
     void render_file_settings();

@@ -217,6 +217,19 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                            ",\"tool_choice\":\"required\"}";
             require_tool_next = false;
         }
+        /* Маршрутизация: роль уходит в request_json, хост сам решает,
+         * какой провайдер и модель за ней стоят. Пустая роль ничего не
+         * меняет. */
+        if (!cfg_.model_role.empty()) {
+            Json req;
+            std::string req_error;
+            if (Json::parse(request_json, req, &req_error) && req.is_object()) {
+                req.set("model", Json(cfg_.model_role));
+                request_json = req.dump();
+            } else if (cfg_.log) {
+                cfg_.log("model_role ignored: bad request_json: " + req_error);
+            }
+        }
         LlmTurn turn;
         std::string streamed;
         const bool ok = llm_.run(

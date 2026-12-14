@@ -24,6 +24,7 @@
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
 #include "core/model_router.h"
+#include "core/model_usage.h"
 #include "core/image_service.h"
 #include "core/image_usage.h"
 #include "plugins/plugin_image_job.h"
@@ -1507,6 +1508,40 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
      * это user_data плагина, и отмена придёт ровно с ним. */
     auto cancel = std::make_shared<core::StreamCancel>();
 
+    /* Кто обслужил ход — для журнала. Локальный сервер не имеет ни id
+     * модели, ни цены, поэтому он честно пишется как "local" без стоимости. */
+    struct UsageContext {
+        bool local = false;
+        std::string provider;
+        std::string model;
+        std::string role;
+        double price_in = -1.0;
+        double price_out = -1.0;
+        bool price_known = false;
+    };
+    UsageContext usage_ctx;
+    usage_ctx.local = local_ok;
+    usage_ctx.role = requested_model;
+    if (route.found) {
+        usage_ctx.provider = route.provider;
+        usage_ctx.model = route.model_id;
+        usage_ctx.price_in = route.price_in_per_1m;
+        usage_ctx.price_out = route.price_out_per_1m;
+        /* У реестра -1 = «нет цены», 0 = явно бесплатная. */
+        usage_ctx.price_known =
+            route.price_in_per_1m >= 0.0 && route.price_out_per_1m >= 0.0;
+    } else if (settings) {
+        const auto& cp = settings->cloud_provider();
+        usage_ctx.provider = cp.provider_name;
+        usage_ctx.model = cp.model_id;
+        usage_ctx.price_in = cp.price_input_per_1m;
+        usage_ctx.price_out = cp.price_output_per_1m;
+        /* Ноль у сессии означает «не задано»: объявить модель бесплатной
+         * по дефолтному нулю было бы враньём. */
+        usage_ctx.price_known =
+            cp.price_input_per_1m > 0.0 || cp.price_output_per_1m > 0.0;
+    }
+
     auto bridge = std::make_shared<StreamBridge>(user_data, on_delta, on_tool_delta);
     /* Флаг «on_done уже отправлен» — общий указателем, а не значением:
      * лямбда finish копируется в колбэк провайдера, и её собственная копия
@@ -1516,7 +1551,7 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
     const auto stream_start = std::chrono::steady_clock::now();
     const int estimated_prompt_tokens = estimate_prompt_tokens(local_req);
     auto finish = [bridge, done_sent, user_data, on_done, stream_start, pd,
-                   estimated_prompt_tokens](const std::string& err) {
+                   estimated_prompt_tokens, usage_ctx](const std::string& err) {
         bool expected = false;
         if (!done_sent->compare_exchange_strong(expected, true)) return;
         unregister_stream(user_data);
@@ -1531,6 +1566,7 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
                     int ct = j.value("completion_tokens", 0);
                     // Если провайдер не прислал usage, оцениваем обе части:
                     // иначе строка состояния замирает на нуле.
+                    const bool estimated = pt <= 0 || ct <= 0;
                     if (pt <= 0) pt = estimated_prompt_tokens;
                     if (ct <= 0) {
                         std::string content = j.value("content", std::string());
@@ -1541,6 +1577,29 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
                     double elapsed = std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - stream_start).count();
                     ci->update_performance_metrics_from_agent(pt, ct, elapsed);
+
+                    /* R3: запись в журнал по моделям. Оценка помечается:
+                     * иначе строка «fast: 42 tok/s» выглядела бы измеренной. */
+                    core::ModelUsageRecord record;
+                    record.provider =
+                        usage_ctx.local ? std::string("local") : usage_ctx.provider;
+                    record.model = usage_ctx.local
+                                       ? std::string("local")
+                                       : j.value("model", usage_ctx.model);
+                    record.role = usage_ctx.role;
+                    record.prompt_tokens = pt;
+                    record.completion_tokens = ct;
+                    record.seconds = elapsed;
+                    record.estimated = estimated;
+                    record.price_known = !usage_ctx.local && usage_ctx.price_known;
+                    if (record.price_known) {
+                        record.price_in_per_1m = usage_ctx.price_in;
+                        record.price_out_per_1m = usage_ctx.price_out;
+                        record.cost_usd =
+                            static_cast<double>(pt) / 1e6 * usage_ctx.price_in +
+                            static_cast<double>(ct) / 1e6 * usage_ctx.price_out;
+                    }
+                    core::ModelUsageLedger::instance().record(std::move(record));
                 }
             } catch (...) {
             }
