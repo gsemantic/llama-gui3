@@ -24,6 +24,7 @@
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
 #include "core/image_service.h"
+#include "core/image_usage.h"
 #include "plugins/plugin_image_job.h"
 #include "site_parser/site_parser.h"
 
@@ -1962,7 +1963,8 @@ void* host_image_generate_start(LlamaPluginHost* host, const char* request_json)
         if (!manager->image_service) {
             manager->image_service = std::make_unique<core::ImageService>(
                 image_config_from_settings(manager),
-                core::ImageService::default_transport());
+                core::ImageService::default_transport(), core::ImagePriceLookup(),
+                &core::ImageUsageLedger::instance());
         }
         service = manager->image_service.get();
         config = image_config_from_settings(manager);

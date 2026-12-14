@@ -1,9 +1,12 @@
 #include "../include/ui/settings_dialog.h"
 #include "../include/ui/input_text_context_menu.h"
 #include "../include/core/env_manager.h"
+#include "../include/core/image_usage.h"
 #include "../external/imgui/imgui.h"
 
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 
 namespace llama_gui {
@@ -100,6 +103,64 @@ void SettingsDialog::render_image_settings() {
     changed |= ImGui::Checkbox(
         "Запрещать вызов при неизвестной цене##image_require_price",
         &image.require_known_price);
+
+    /* Журнал: что уже потрачено за запуск. Читается из синглтона, потому
+     * что ImageService живёт в потоке плагина, а UI-поток не может
+     * заглядывать в его поле стоимости. */
+    ImGui::Separator();
+    auto& usage = core::ImageUsageLedger::instance();
+    const double spent = usage.session_cost_usd();
+    const int images = usage.images_generated();
+    const int unknown = usage.unknown_price_calls();
+
+    ImGui::Text("Израсходовано за сессию: $%.4f", spent);
+    if (image.max_cost_per_session > 0.0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("из $%.2f", image.max_cost_per_session);
+    }
+    ImGui::TextDisabled("Изображений: %d, вызовов с неизвестной ценой: %d",
+                        images, unknown);
+    if (unknown > 0) {
+        ImGui::SameLine();
+        HelpMarker("При неизвестной цене лимит не может ограничить расход: "
+                   "задайте цену за изображение.");
+    }
+    if (ImGui::Button("Очистить журнал##image_clear_usage")) {
+        usage.clear();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(лимит сессии не сбрасывается)");
+
+    if (ImGui::CollapsingHeader("Последние вызовы##image_usage")) {
+        const auto records = usage.snapshot();
+        const std::size_t kMax = 10;
+        const std::size_t start = records.size() > kMax ? records.size() - kMax : 0;
+        for (std::size_t i = start; i < records.size(); ++i) {
+            const auto& r = records[i];
+            std::tm tm{};
+            const std::time_t t = static_cast<std::time_t>(r.timestamp);
+#ifdef _WIN32
+            localtime_s(&tm, &t);
+#else
+            localtime_r(&t, &tm);
+#endif
+            char when[16] = {};
+            std::strftime(when, sizeof(when), "%H:%M:%S", &tm);
+            ImGui::Text("%s  %s", when,
+                        r.model.empty() ? r.provider.c_str() : r.model.c_str());
+            ImGui::SameLine(180);
+            ImGui::Text("x%d", r.count);
+            ImGui::SameLine(220);
+            if (r.price_known) {
+                ImGui::Text("$%.4f (@$%.4f)", r.total_cost, r.unit_price);
+            } else {
+                ImGui::TextDisabled("цена неизвестна");
+            }
+        }
+        if (records.empty()) {
+            ImGui::TextDisabled("Журнал пуст");
+        }
+    }
 
     if (changed) settings_modified_ = true;
     ImGui::Separator();

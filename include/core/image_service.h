@@ -34,6 +34,8 @@
 namespace llama_gui {
 namespace core {
 
+class ImageUsageLedger;
+
 struct ImageRequest {
     std::string prompt;
     /* OpenAI-совместимая схема отдельного поля не имеет, поэтому при
@@ -110,9 +112,12 @@ struct ImageServiceConfig {
 
 class ImageService {
 public:
+    /* usage != nullptr — журнал, в который пишется каждый РЕАЛЬНЫЙ вызов
+     * провайдера (кэш-попадания не пишутся: денег они не стоят). */
     ImageService(ImageServiceConfig config,
                  ImageHttpTransport transport = {},
-                 ImagePriceLookup price_lookup = {});
+                 ImagePriceLookup price_lookup = {},
+                 ImageUsageLedger* usage = nullptr);
 
     /* Один вызов провайдера. В P2 будет обёрнут в start/wait/cancel;
      * блокирует только вызывающий поток, не UI. */
@@ -156,6 +161,7 @@ private:
     ImageServiceConfig config_;
     ImageHttpTransport transport_;
     ImagePriceLookup price_lookup_;
+    ImageUsageLedger* usage_ = nullptr;
     double session_cost_ = 0.0;
 };
 

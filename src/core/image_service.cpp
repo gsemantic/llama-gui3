@@ -2,6 +2,7 @@
 
 #include "../include/core/base64.h"
 #include "../include/core/image_mime.h"
+#include "../include/core/image_usage.h"
 #include "../include/core/sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -171,10 +172,12 @@ int curl_progress(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 
 ImageService::ImageService(ImageServiceConfig config,
                            ImageHttpTransport transport,
-                           ImagePriceLookup price_lookup)
+                           ImagePriceLookup price_lookup,
+                           ImageUsageLedger* usage)
     : config_(std::move(config)),
       transport_(std::move(transport)),
-      price_lookup_(std::move(price_lookup)) {
+      price_lookup_(std::move(price_lookup)),
+      usage_(usage) {
     if (!transport_) transport_ = default_transport();
 }
 
@@ -585,12 +588,26 @@ ImageResult ImageService::generate(const ImageRequest& request,
 
     result.ok = true;
     result.price_source = price_source;
+    double cost = 0.0;
     if (price_known) {
-        const double cost = price * static_cast<double>(result.files.size());
+        cost = price * static_cast<double>(result.files.size());
         result.cost_usd = cost;
         session_cost_ += cost;
     } else {
         result.cost_usd = std::nullopt;
+    }
+
+    if (usage_) {
+        ImageUsageRecord record;
+        record.timestamp = static_cast<long long>(std::time(nullptr));
+        record.provider = config_.provider_name;
+        record.model = result.model;
+        record.count = static_cast<int>(result.files.size());
+        record.price_known = price_known;
+        record.unit_price = price;
+        record.total_cost = cost;
+        record.price_source = price_source;
+        usage_->record(record);
     }
     return result;
 }

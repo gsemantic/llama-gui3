@@ -44,6 +44,12 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
 
+# Журнал вызовов изображений (P4b): суммы, счётчики, неизвестная цена.
+add_executable(test_image_usage core/test_image_usage.cpp)
+target_link_libraries(test_image_usage PRIVATE core)
+target_include_directories(test_image_usage PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ImageUsage COMMAND test_image_usage)
+
 # Формат сообщения чата со сгенерированным изображением (P3):
 # роль agent-image + JSON {path,caption}. Чистые функции, без UI.
 add_executable(test_chat_image_message core/test_chat_image_message.cpp)

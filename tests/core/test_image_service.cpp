@@ -1,5 +1,6 @@
 #include "../../include/core/base64.h"
 #include "../../include/core/image_service.h"
+#include "../../include/core/image_usage.h"
 #include "../../include/core/settings.h"
 #include "../../include/core/sha256.h"
 #include "../test_framework.h"
@@ -207,6 +208,45 @@ void test_empty_b64_falls_back_to_url() {
     TEST_ASSERT_TRUE(result.ok);
     TEST_ASSERT_EQUAL(result.files.size(), size_t(1));
     TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
+}
+
+/* Журнал пишет только реальные вызовы провайдера: кэш-попадание денег не
+ * стоит и записи не добавляет. Неизвестная цена — запись с price_known=false,
+ * а не нулевая стоимость. */
+void test_usage_ledger_records_paid_calls_only() {
+    TempDir dir;
+    ImageUsageLedger ledger;
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+    int calls = 0;
+    ImageService service(config,
+        [&calls](const ImageHttpRequest&, const std::atomic<bool>*) {
+            ++calls;
+            return response(200, b64_response());
+        }, {}, &ledger);
+
+    TEST_ASSERT_TRUE(service.generate(simple_request()).ok);
+    auto records = ledger.snapshot();
+    TEST_ASSERT_EQUAL(records.size(), size_t(1));
+    TEST_ASSERT_EQUAL(records[0].count, 1);
+    TEST_ASSERT_TRUE(records[0].price_known);
+    TEST_ASSERT_TRUE(records[0].total_cost == 0.02);
+    TEST_ASSERT_EQUAL(records[0].price_source, std::string("override"));
+    TEST_ASSERT_TRUE(ledger.session_cost_usd() == service.session_cost_usd());
+
+    TEST_ASSERT_TRUE(service.generate(simple_request()).ok);
+    TEST_ASSERT_EQUAL(calls, 1);
+    TEST_ASSERT_EQUAL(ledger.snapshot().size(), size_t(1));
+
+    ImageService unknown(base_config(dir),
+        [](const ImageHttpRequest&, const std::atomic<bool>*) {
+            return response(200, b64_response());
+        }, {}, &ledger);
+    TEST_ASSERT_TRUE(unknown.generate(simple_request("another prompt")).ok);
+    records = ledger.snapshot();
+    TEST_ASSERT_EQUAL(records.size(), size_t(2));
+    TEST_ASSERT_FALSE(records[1].price_known);
+    TEST_ASSERT_TRUE(records[1].total_cost == 0.0);
 }
 
 void test_dedupes_without_request() {
@@ -437,6 +477,7 @@ int main() {
     REGISTER_TEST(test_generates_b64_image_with_metadata);
     REGISTER_TEST(test_downloads_url_without_leaking_key);
     REGISTER_TEST(test_empty_b64_falls_back_to_url);
+    REGISTER_TEST(test_usage_ledger_records_paid_calls_only);
     REGISTER_TEST(test_dedupes_without_request);
     REGISTER_TEST(test_force_regenerates);
     REGISTER_TEST(test_catalog_price_when_no_override);
