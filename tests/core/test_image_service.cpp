@@ -1,6 +1,7 @@
 #include "../../include/core/base64.h"
 #include "../../include/core/image_service.h"
 #include "../../include/core/image_usage.h"
+#include "../../include/core/net_utils.h"
 #include "../../include/core/settings.h"
 #include "../../include/core/sha256.h"
 #include "../test_framework.h"
@@ -110,6 +111,22 @@ void test_images_endpoint() {
     TEST_ASSERT_EQUAL(
         ImageService::images_endpoint("https://x/v1/images/generations"),
         std::string("https://x/v1/images/generations"));
+    /* Профиль мог хранить полный chat-endpoint: хвост снимается, иначе
+     * получилось бы .../chat/completions/images/generations. */
+    TEST_ASSERT_EQUAL(
+        ImageService::images_endpoint("https://x/v1/chat/completions"),
+        std::string("https://x/v1/images/generations"));
+}
+
+void test_normalize_api_base_url() {
+    TEST_ASSERT_EQUAL(normalize_api_base_url(" https://x/v1/chat/completions "),
+                      std::string("https://x/v1"));
+    TEST_ASSERT_EQUAL(normalize_api_base_url("https://x/v1/"),
+                      std::string("https://x/v1"));
+    TEST_ASSERT_EQUAL(normalize_api_base_url("https://x/v1"),
+                      std::string("https://x/v1"));
+    TEST_ASSERT_EQUAL(normalize_api_base_url("https://x/v1/images/generations"),
+                      std::string("https://x/v1/images/generations"));
 }
 
 void test_disabled_makes_no_request() {
@@ -473,6 +490,7 @@ int main() {
     REGISTER_TEST(test_sha256_vectors);
     REGISTER_TEST(test_parse_request_json);
     REGISTER_TEST(test_images_endpoint);
+    REGISTER_TEST(test_normalize_api_base_url);
     REGISTER_TEST(test_disabled_makes_no_request);
     REGISTER_TEST(test_generates_b64_image_with_metadata);
     REGISTER_TEST(test_downloads_url_without_leaking_key);

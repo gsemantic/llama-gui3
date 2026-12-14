@@ -76,6 +76,13 @@ CloudServicesDialog::~CloudServicesDialog() {
 void CloudServicesDialog::open() {
     is_open_ = true;
     load_from_settings();
+    /* Вкладка «Модели» правит копии: Apply/Save переносят их в Settings,
+     * Cancel и закрытие окна — нет. */
+    routing_edit_ = settings_.model_routing();
+    image_edit_ = settings_.image();
+    registry_selected_ = -1;
+    registry_provider_ = settings_.cloud_provider().provider_name;
+    last_connection_provider_ = registry_provider_;
     model_list_.clear();
     filtered_models_.clear();
     models_loaded_ = false;
@@ -102,7 +109,10 @@ void CloudServicesDialog::load_from_settings() {
     std::strncpy(provider_name_buf_, cp.provider_name.c_str(), sizeof(provider_name_buf_) - 1);
     provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
 
-    std::strncpy(endpoint_url_buf_, cp.endpoint_url.c_str(), sizeof(endpoint_url_buf_) - 1);
+    /* В профилях мог остаться полный chat-endpoint. Показываем базу: иначе
+     * «Load Models» строит <endpoint>/models и получает 404. */
+    const std::string endpoint = normalize_api_base_url(cp.endpoint_url);
+    std::strncpy(endpoint_url_buf_, endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
     endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
 
     std::strncpy(model_id_buf_, cp.model_id.c_str(), sizeof(model_id_buf_) - 1);
@@ -134,7 +144,12 @@ void CloudServicesDialog::load_from_settings() {
 void CloudServicesDialog::save_to_settings() {
     auto& cp = settings_.cloud_provider();
     cp.provider_name = provider_name_buf_;
-    cp.endpoint_url = endpoint_url_buf_;
+    /* Один раз чистим хвост chat/completions: он не часть базы API и ломал
+     * список моделей и image-путь. */
+    const std::string endpoint = normalize_api_base_url(endpoint_url_buf_);
+    std::strncpy(endpoint_url_buf_, endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
+    endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+    cp.endpoint_url = endpoint;
     cp.model_id = model_id_buf_;
     auto ctx_it = model_context_map_.find(cp.model_id);
     cp.context_length = (ctx_it != model_context_map_.end()) ? ctx_it->second : 0;
@@ -178,6 +193,11 @@ void CloudServicesDialog::save_to_settings() {
     } else {
         EnvManager::remove_key(key_name, settings_.get_profiles_directory());
     }
+
+    /* Вкладка «Модели»: рабочие копии становятся настоящими настройками
+     * только здесь (Apply/Save). */
+    settings_.model_routing() = routing_edit_;
+    settings_.image() = image_edit_;
 }
 
 void CloudServicesDialog::check_model_changed() {
@@ -192,7 +212,7 @@ void CloudServicesDialog::check_model_changed() {
         llama_gui::core::CloudRecentModel entry;
         entry.id = current_model;
         entry.provider_name = provider_name_buf_;
-        entry.endpoint_url = endpoint_url_buf_;
+        entry.endpoint_url = normalize_api_base_url(endpoint_url_buf_);
         recent.insert(recent.begin(), entry);
         if (recent.size() > 10) recent.resize(10);
         saved_model_id_ = current_model;
@@ -207,7 +227,8 @@ bool CloudServicesDialog::load_saved_provider(const llama_gui::core::CloudSavedP
 
     std::strncpy(provider_name_buf_, sp.name.c_str(), sizeof(provider_name_buf_) - 1);
     provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
-    std::strncpy(endpoint_url_buf_, sp.endpoint_url.c_str(), sizeof(endpoint_url_buf_) - 1);
+    const std::string saved_endpoint = normalize_api_base_url(sp.endpoint_url);
+    std::strncpy(endpoint_url_buf_, saved_endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
     endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
     std::strncpy(model_id_buf_, sp.model_id.c_str(), sizeof(model_id_buf_) - 1);
     model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
@@ -254,7 +275,7 @@ void CloudServicesDialog::save_provider_as() {
 
     llama_gui::core::CloudSavedProvider sp;
     sp.name = name;
-    sp.endpoint_url = endpoint_url_buf_;
+    sp.endpoint_url = normalize_api_base_url(endpoint_url_buf_);
     sp.model_id = model_id_buf_;
     sp.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
     sp.max_output_tokens = max_output_tokens_;
@@ -270,7 +291,7 @@ void CloudServicesDialog::save_provider_as() {
     }
 
     // Сохраняем API-ключ в слот этого соединения
-    std::string key_name = llama_gui::core::EnvManager::cloud_provider_api_key_name(name, endpoint_url_buf_);
+    std::string key_name = llama_gui::core::EnvManager::cloud_provider_api_key_name(name, sp.endpoint_url);
     if (api_key_buf_[0] != '\0') {
         llama_gui::core::EnvManager::write_key(key_name, api_key_buf_, settings_.get_profiles_directory());
     }
@@ -288,7 +309,7 @@ void CloudServicesDialog::save_provider_as() {
 void CloudServicesDialog::fetch_models() {
     if (models_loading_) return;
 
-    std::string url = endpoint_url_buf_;
+    std::string url = normalize_api_base_url(endpoint_url_buf_);
     std::string key = api_key_buf_;
     std::string proxy_url;
     if (use_tor_ && socks5_proxy_host_buf_[0] != '\0') {
@@ -296,11 +317,6 @@ void CloudServicesDialog::fetch_models() {
     }
 
     if (url.empty()) return;
-
-    // Снимки для фонового потока: читать Settings из него нельзя, а фильтр
-    // не-чатовых моделей нужен ДО заполнения списка.
-    const std::string endpoint_for_catalog = url;
-    const std::string image_model_id = settings_.image().model_id;
 
     // Normalize URL
     if (url.back() != '/') url += '/';
@@ -317,8 +333,7 @@ void CloudServicesDialog::fetch_models() {
         models_load_thread_.join();
     }
 
-    models_load_thread_ = std::thread(
-        [this, url, key, proxy_url, endpoint_for_catalog, image_model_id]() {
+    models_load_thread_ = std::thread([this, url, key, proxy_url]() {
         constexpr int kMaxAttempts = 3;
 
         std::string response;
@@ -388,18 +403,10 @@ void CloudServicesDialog::fetch_models() {
                     for (const auto& item : json["data"]) {
                         if (item.contains("id") && item["id"].is_string()) {
                             std::string id = item["id"].get<std::string>();
-                            // Пропускаем заведомо не-чатовые модели
-                            // (embeddings, tts, whisper, image/video-gen,
-                            // guard-модели и т.п.). Каталог уточняет догадку:
-                            // modalities.output с "image" значит, что модель
-                            // генерирует картинки и для чата не годится.
-                            if (looks_like_non_chat_model(id)) continue;
-                            if (!image_model_id.empty() && id == image_model_id) continue;
-                            auto& catalog = ModelCatalog::instance();
-                            catalog.ensure_loaded();
-                            const CatalogModelInfo info =
-                                catalog.lookup(endpoint_for_catalog, id);
-                            if (info.found && info.image_output) continue;
+                            /* Список провайдера хранится ЦЕЛИКОМ, включая
+                             * image/video/embedding: вкладке «Модели»
+                             * нужны и они. Отсев для чата делает
+                             * is_chat_model_id() на UI-потоке. */
                             models.push_back(id);
                             if (item.contains("context_length") && item["context_length"].is_number()) {
                                 ctx_map[id] = item["context_length"].get<int>();
@@ -443,7 +450,10 @@ std::string CloudServicesDialog::build_chat_url(const std::string& endpoint_url)
 std::string CloudServicesDialog::read_provider_key(const std::string& provider_name,
                                                    const std::string& endpoint_url) {
     const std::string dir = settings_.get_profiles_directory();
-    const std::string key_name = EnvManager::cloud_provider_api_key_name(provider_name, endpoint_url);
+    /* Хвост chat/completions не влияет на слот ключа, но пусть будет один
+     * и тот же нормализованный вид во всех вызовах. */
+    const std::string key_name = EnvManager::cloud_provider_api_key_name(
+        provider_name, normalize_api_base_url(endpoint_url));
     std::string key = EnvManager::read_key(key_name, dir);
 
     // Разовая миграция: до появления отдельных слотов ключ Zhipu (GLM) жил в
@@ -463,6 +473,14 @@ std::string CloudServicesDialog::read_provider_key(const std::string& provider_n
 void CloudServicesDialog::start_model_checks() {
     if (checking_ || model_list_.empty()) return;
 
+    /* Проверяем только чатовые: probe шлёт chat-запрос, и image-модель
+     * заведомо ответит отказом, который выглядел бы как «модель мертва». */
+    std::vector<std::string> chat_models;
+    for (const auto& m : model_list_) {
+        if (is_chat_model_id(m)) chat_models.push_back(m);
+    }
+    if (chat_models.empty()) return;
+
     check_cancelled_ = true;
     if (check_thread_.joinable()) {
         check_thread_.join();
@@ -472,7 +490,7 @@ void CloudServicesDialog::start_model_checks() {
     {
         std::lock_guard<std::mutex> lk(model_check_mutex_);
         model_check_map_.clear();
-        for (const auto& m : model_list_) {
+        for (const auto& m : chat_models) {
             model_check_map_[m] = ModelCheckResult{};
         }
     }
@@ -480,7 +498,7 @@ void CloudServicesDialog::start_model_checks() {
     const std::string url = build_chat_url(endpoint_url_buf_);
     const std::string key = api_key_buf_;
     const int timeout = timeout_ms_ > 0 ? timeout_ms_ : 60000;
-    const std::vector<std::string> models = model_list_;
+    const std::vector<std::string> models = chat_models;
     std::string proxy_url;
     if (use_tor_ && socks5_proxy_host_buf_[0] != '\0') {
         proxy_url = std::string("socks5h://") + socks5_proxy_host_buf_;
@@ -628,12 +646,25 @@ void CloudServicesDialog::start_model_checks() {
     });
 }
 
+bool CloudServicesDialog::is_chat_model_id(const std::string& id) const {
+    if (looks_like_non_chat_model(id)) return false;
+    if (!settings_.image().model_id.empty() &&
+        id == settings_.image().model_id) {
+        return false;
+    }
+    const CatalogModelInfo info =
+        ModelCatalog::instance().lookup(endpoint_url_buf_, id);
+    if (info.found && info.image_output) return false;
+    return true;
+}
+
 void CloudServicesDialog::filter_models() {
     filtered_models_.clear();
     std::string search = model_search_buf_;
     std::transform(search.begin(), search.end(), search.begin(), ::tolower);
 
     for (const auto& m : model_list_) {
+        if (!is_chat_model_id(m)) continue;
         if (search.empty()) {
             filtered_models_.push_back(m);
         } else {
@@ -666,10 +697,22 @@ void CloudServicesDialog::render_model_list() {
 
     ImGui::Separator();
     ImGui::Text("Available models (%d):", (int)filtered_models_.size());
+    /* Знаменатель и счётчик скрытых — только чатовые: список провайдера
+     * теперь хранит и image/video, а их chat-probe не проверяет. */
+    int chat_total = 0;
+    for (const auto& m : model_list_) {
+        if (is_chat_model_id(m)) ++chat_total;
+    }
     if (total_checked > 0) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "checked %d/%d, alive %d",
-                           total_checked, (int)model_list_.size(), alive_count);
+                           total_checked, chat_total, alive_count);
+    }
+    if (static_cast<int>(model_list_.size()) > chat_total) {
+        ImGui::TextDisabled(
+            "Скрыто не-чатовых моделей: %d (image/video/embedding — они на "
+            "вкладке «Модели»)",
+            static_cast<int>(model_list_.size()) - chat_total);
     }
 
     // Search filter
@@ -754,6 +797,12 @@ void CloudServicesDialog::render() {
     if (ImGui::Begin("Cloud Provider Settings", &is_open_)) {
         auto& cp = settings_.cloud_provider();
 
+        if (!ImGui::BeginTabBar("##cloud_tabs")) {
+            ImGui::End();
+            return;
+        }
+
+        if (ImGui::BeginTabItem("Подключение##cloud_connection")) {
         // Enable checkbox
         if (ImGui::Checkbox("Enable cloud provider", &cp.enabled)) {
             settings_modified_ = true;
@@ -1269,7 +1318,9 @@ void CloudServicesDialog::render() {
                             std::strncpy(provider_name_buf_, rm.provider_name.c_str(), sizeof(provider_name_buf_) - 1);
                             provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
                             if (!rm.endpoint_url.empty()) {
-                                std::strncpy(endpoint_url_buf_, rm.endpoint_url.c_str(), sizeof(endpoint_url_buf_) - 1);
+                                const std::string recent_endpoint =
+                                    normalize_api_base_url(rm.endpoint_url);
+                                std::strncpy(endpoint_url_buf_, recent_endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
                                 endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
                             }
                             // Ключ хранится по слоту провайдера — подтягиваем его
@@ -1311,6 +1362,19 @@ void CloudServicesDialog::render() {
         } else {
             ImGui::Text("Using local server");
         }
+
+        ImGui::Separator();
+
+            ImGui::EndTabItem();
+        }
+
+        /* Реестр моделей: общий для текста и изображений, с деталями только
+         * выбранной записи. */
+        if (ImGui::BeginTabItem("Модели##cloud_models")) {
+            render_model_registry();
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
 
         ImGui::Separator();
 

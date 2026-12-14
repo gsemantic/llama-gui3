@@ -94,8 +94,7 @@ public:
     // Колбэк для выбора файла модели (browse button)
     void setModelBrowseCallback(std::function<void(std::function<void(const std::string&)>)> cb);
 
-    // Колбэк выбора каталога (кнопка "..." у каталога вывода изображений)
-    void setDirectoryBrowseCallback(std::function<void(std::function<void(const std::string&)>)> cb);
+
 
     // =========================================================================
     // Методы для открытия конкретных вкладок настроек из меню
@@ -268,8 +267,6 @@ public:
 private:
     // Старые методы (для обратной совместимости)
     void render_server_settings();
-    void render_image_settings();
-    void render_routing_settings();
     void render_chat_settings();
     void render_ui_settings();
     void render_file_settings();
@@ -298,8 +295,6 @@ private:
     llama_gui::core::ConfigManager* config_manager_;
     std::function<void()> server_started_callback_;
     std::function<void(const std::string&)> model_changed_callback_;
-    std::function<void(std::function<void(const std::string&)>)>
-        directory_browse_callback_;
 
     // System prompt settings module
     std::unique_ptr<SystemPromptSettings> system_prompt_settings_;

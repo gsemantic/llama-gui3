@@ -184,7 +184,7 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
     });
 
     // Каталог вывода изображений выбирается тем же файловым менеджером.
-    settings_dialog_->setDirectoryBrowseCallback(
+    cloud_services_dialog_->setDirectoryBrowseCallback(
         [this](std::function<void(const std::string&)> done) {
             file_dialog_manager_->pick_directory("Select Image Output Directory",
                                                  std::move(done));

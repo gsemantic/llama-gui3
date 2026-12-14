@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cctype>
 #include <cerrno>
+#include <cstring>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,6 +30,40 @@ inline std::string url_host(const std::string& url) {
     size_t colon = rest.rfind(':');
     if (colon != std::string::npos) rest = rest.substr(0, colon);
     return rest;
+}
+
+/**
+ * @brief База API из введённого URL.
+ *
+ * Пользователи вставляют и полный chat-endpoint (`.../v1/chat/completions`),
+ * и базу (`.../v1`). Хвост chat/completions к базе не относится: с ним
+ * `<endpoint>/models` даёт `.../chat/completions/models` и 404. Функция
+ * снимает завершающие `/` и этот хвост, не трогая регистр и хост.
+ */
+inline std::string normalize_api_base_url(const std::string& url) {
+    std::string s = url;
+    const char* const ws = " \t\r\n";
+    const std::size_t begin = s.find_first_not_of(ws);
+    if (begin == std::string::npos) return {};
+    const std::size_t end = s.find_last_not_of(ws);
+    s = s.substr(begin, end - begin + 1);
+
+    for (;;) {
+        while (!s.empty() && s.back() == '/') s.pop_back();
+        static const char* const kSuffixes[] = {
+            "/chat/completions", "/chat/completion", "/completions"};
+        bool stripped = false;
+        for (const char* suffix : kSuffixes) {
+            const std::size_t n = std::strlen(suffix);
+            if (s.size() >= n && s.compare(s.size() - n, n, suffix) == 0) {
+                s.erase(s.size() - n);
+                stripped = true;
+                break;
+            }
+        }
+        if (!stripped) break;
+    }
+    return s;
 }
 
 /**

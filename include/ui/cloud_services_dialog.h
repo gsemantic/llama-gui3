@@ -5,6 +5,7 @@
 #include "../core/settings.h"
 #include "../core/tor_bridge_manager.h"
 #include <imgui.h>
+#include <functional>
 #include <vector>
 #include <string>
 #include <map>
@@ -33,6 +34,13 @@ public:
     void close();
     bool is_open() const { return is_open_; }
     void render();
+
+    /* Выбор каталога для вывода изображений: прокидывается из MainWindow
+     * (CloudServicesDialog не владеет FileDialogManager). */
+    void setDirectoryBrowseCallback(
+        std::function<void(std::function<void(const std::string&)>)> cb) {
+        directory_browse_callback_ = std::move(cb);
+    }
 
 private:
     llama_gui::core::Settings& settings_;
@@ -104,6 +112,33 @@ private:
     void fetch_models();
     void filter_models();
     void render_model_list();
+
+    // Реестр моделей и ролей (вкладка "Модели"): общий для текста и
+    // изображений, с переключателем вида и деталями только выбранной записи.
+    void render_model_registry();
+    void render_registry_providers();
+    void render_registry_roles();
+    void render_registry_model_details();
+    void render_image_service_settings();
+
+    int registry_mode_ = 0;      // 0 = текстовые, 1 = изображения
+    int registry_selected_ = -1; // индекс в model_routing.models
+    /* Провайдер, чьи модели показывает реестр. Следует за вкладкой
+     * «Подключение», пока пользователь не выберет другого вручную. */
+    std::string registry_provider_;
+    std::string last_connection_provider_;
+
+    /* Годится ли модель для чата: не image/video/embedding по каталогу,
+     * имени и явной настройке [image]. Один предикат на список подключения,
+     * проверку доступности и реестр. */
+    bool is_chat_model_id(const std::string& id) const;
+    std::function<void(std::function<void(const std::string&)>)>
+        directory_browse_callback_;
+
+    // Рабочие копии вкладки "Модели": правки применяются к Settings только
+    // по Apply/Save, поэтому Cancel и закрытие окна ничего не портят.
+    llama_gui::core::ModelRoutingSettings routing_edit_;
+    llama_gui::core::ImageSettings image_edit_;
 
     // Availability check (probe each listed model with a minimal chat request)
     struct ModelCheckResult {

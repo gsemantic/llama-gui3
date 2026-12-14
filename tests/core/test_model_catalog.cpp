@@ -242,6 +242,22 @@ void test_looks_like_non_chat_model() {
     TEST_ASSERT(!looks_like_non_chat_model("qwen2.5-vl-72b"));
 }
 
+/* Image-генераторы отличаются от прочих не-чатовых: video и embedding тоже
+ * не чат, но на вкладке изображений им не место. */
+void test_looks_like_image_model() {
+    TEST_ASSERT(looks_like_image_model("agnes-image-2.0-flash"));
+    TEST_ASSERT(looks_like_image_model("black-forest-labs/FLUX.1-dev"));
+    TEST_ASSERT(looks_like_image_model("stable-diffusion-xl"));
+    TEST_ASSERT(looks_like_image_model("gpt-image-1"));
+    TEST_ASSERT(looks_like_image_model("imagen-4"));
+
+    TEST_ASSERT(!looks_like_image_model("llava-v1.6-34b"));
+    TEST_ASSERT(!looks_like_image_model("qwen2.5-vl-72b"));
+    TEST_ASSERT(!looks_like_image_model("whisper-1"));
+    TEST_ASSERT(!looks_like_image_model("agnes-video-2.5"));
+    TEST_ASSERT(!looks_like_image_model("deepseek-v4-flash"));
+}
+
 /* Окно модели: профиль провайдера и локальный n_ctx важнее справочного
  * совпадения по имени, но точное совпадение endpoint + model_id — важнее
  * профиля. Иначе `glm-4.7-flash` у чужого провайдера подставлял бы окно
@@ -292,6 +308,7 @@ int main() {
     REGISTER_TEST(test_model_info_json_shape);
     REGISTER_TEST(test_image_model_is_not_chat);
     REGISTER_TEST(test_looks_like_non_chat_model);
+    REGISTER_TEST(test_looks_like_image_model);
     REGISTER_TEST(test_resolve_context_window_prefers_exact_then_profile);
     REGISTER_TEST(test_resolve_context_window_local_uses_loaded_n_ctx);
     return test::TestRunner::instance().run();

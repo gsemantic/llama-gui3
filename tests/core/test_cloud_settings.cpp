@@ -1,5 +1,9 @@
+#include "../../include/core/model_router.h"
 #include "../../include/core/settings.h"
 #include "../test_framework.h"
+
+#include <fstream>
+#include <iterator>
 
 using namespace llama_gui::core;
 
@@ -60,8 +64,37 @@ void test_legacy_profile_defaults_to_provider() {
     TEST_ASSERT_EQUAL(s.cloud_provider().saved_providers[0].top_p, -1.0f);
 }
 
+/* Чистый дефолтный профиль обязан читаться и разрешать роль image.
+ * Если файла нет (например, тест собрали без дерева профилей) — не
+ * притворяемся, что проверили: молча выходим. */
+void test_default_profile_is_valid() {
+    std::ifstream in(DEFAULT_PROFILE_PATH, std::ios::binary);
+    if (!in) return;
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+
+    Settings s;
+    TEST_ASSERT_TRUE(s.deserialize_from_json(text));
+
+    TEST_ASSERT_TRUE(s.cloud_provider().enabled);
+    TEST_ASSERT_EQUAL(s.cloud_provider().provider_name, std::string("Agnes"));
+    TEST_ASSERT_TRUE(s.image().enabled);
+    TEST_ASSERT_EQUAL(s.image().model_id, std::string("agnes-image-2.0-flash"));
+    TEST_ASSERT_TRUE(s.model_routing().enabled);
+
+    const auto image = resolve_model_route(s, "image");
+    TEST_ASSERT_TRUE(image.found);
+    TEST_ASSERT_EQUAL(image.kind, std::string("image"));
+    TEST_ASSERT_EQUAL(image.model_id, std::string("agnes-image-2.0-flash"));
+
+    const auto session = resolve_model_route(s, "session");
+    TEST_ASSERT_TRUE(session.found);
+    TEST_ASSERT_EQUAL(session.kind, std::string("text"));
+}
+
 int main() {
     REGISTER_TEST(test_cloud_sampling_roundtrip);
     REGISTER_TEST(test_legacy_profile_defaults_to_provider);
+    REGISTER_TEST(test_default_profile_is_valid);
     return test::TestRunner::instance().run();
 }

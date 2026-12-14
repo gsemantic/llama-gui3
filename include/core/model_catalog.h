@@ -121,6 +121,12 @@ std::string normalize_model_name(const std::string& name);
  * важнее догадки. */
 bool looks_like_non_chat_model(const std::string& model_id);
 
+/* Похоже ли имя модели на ГЕНЕРАТОР ИЗОБРАЖЕНИЙ (image/flux/diffusion/...).
+ * Отдельно от looks_like_non_chat_model: video и embedding тоже не чат, но
+ * на вкладке «Модели изображений» им не место. Такая же эвристика: каталог
+ * с modalities и явный kind реестра важнее догадки. */
+bool looks_like_image_model(const std::string& model_id);
+
 /* Разбор ответа каталога (v2) в проекцию. Возвращает пустой вектор при
  * ошибке разбора. */
 std::vector<CatalogModel> parse_catalog(const std::string& raw_json);

@@ -23,32 +23,46 @@ bool Settings::synchronize_at_startup() {
     std::cout << "settings.ini существует: " << (ini_exists ? "да" : "нет") << std::endl;
     std::cout << "Профили найдены: " << (has_profiles ? "да (" + std::to_string(profiles.size()) + ")" : "нет") << std::endl;
 
+    bool loaded = false;
+
     // Приоритет 1: Последний профиль (если есть)
     if (has_profiles) {
         std::cout << "\n[ПРИОРИТЕТ 1] Загрузка последнего профиля..." << std::endl;
         if (load_last_profile()) {
             std::cout << "✓ Настройки загружены из профиля: " << current_profile_name_ << std::endl;
             std::cout << "✓ settings.ini обновлён синхронизированными значениями" << std::endl;
-            return true;
+            loaded = true;
         }
     }
 
     // Приоритет 2: settings.ini (если есть)
-    if (ini_exists) {
+    if (!loaded && ini_exists) {
         std::cout << "\n[ПРИОРИТЕТ 2] Загрузка из settings.ini..." << std::endl;
         if (load_from_ini(ini_file_path_)) {
             std::cout << "✓ Настройки загружены из settings.ini" << std::endl;
             // Сохраняем в профиль для консистентности
             std::cout << "✓ Создаём профиль по умолчанию для консистентности..." << std::endl;
             save_profile("default");
-            return true;
+            loaded = true;
         }
     }
 
     // Приоритет 3: Настройки по умолчанию
-    std::cout << "\n[ПРИОРИТЕТ 3] Используем настройки по умолчанию" << std::endl;
-    reset_to_defaults();
-    return false;
+    if (!loaded) {
+        std::cout << "\n[ПРИОРИТЕТ 3] Используем настройки по умолчанию" << std::endl;
+        reset_to_defaults();
+    }
+
+    /* Экран принадлежит МАШИНЕ, а не профилю: размеры из перенесённого
+     * профиля могли быть сняты на другом мониторе, и окно открывалось шире
+     * экрана (реальный случай: профиль без display → дефолт 1920×1080 на
+     * ноутбуке 1366×768). Определяем заново после загрузки, чтобы никакой
+     * источник её не перекрыл, и сохраняем, если settings.ini уже живёт. */
+    determine_screen_resolution();
+    if (loaded) {
+        save_to_ini(ini_file_path_);
+    }
+    return loaded;
 }
 
 // =========================================================================

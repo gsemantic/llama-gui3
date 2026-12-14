@@ -13,6 +13,8 @@ target_include_directories(test_framework INTERFACE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(test_cloud_settings core/test_cloud_settings.cpp)
 target_link_libraries(test_cloud_settings PRIVATE core nlohmann_json::nlohmann_json)
 target_include_directories(test_cloud_settings PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cloud_settings PRIVATE
+    DEFAULT_PROFILE_PATH="${CMAKE_SOURCE_DIR}/profiles/default.json")
 add_test(NAME CloudSettings COMMAND test_cloud_settings)
 
 # OpenRouter Model Parser tests

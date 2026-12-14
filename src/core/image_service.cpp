@@ -3,6 +3,7 @@
 #include "../include/core/base64.h"
 #include "../include/core/image_mime.h"
 #include "../include/core/image_usage.h"
+#include "../include/core/net_utils.h"
 #include "../include/core/sha256.h"
 
 #include <nlohmann/json.hpp>
@@ -190,8 +191,9 @@ std::string ImageService::resolved_output_dir() const {
 }
 
 std::string ImageService::images_endpoint(const std::string& base_url) {
-    std::string base = trim(base_url);
-    while (!base.empty() && base.back() == '/') base.pop_back();
+    /* Та же нормализация, что у чата: профиль мог хранить полный
+     * chat-endpoint, и <он>/images/generations дал бы 404. */
+    std::string base = normalize_api_base_url(base_url);
     static const std::string kSuffix = "/images/generations";
     if (base.size() >= kSuffix.size() &&
         base.compare(base.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {

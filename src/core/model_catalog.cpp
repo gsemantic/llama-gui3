@@ -207,10 +207,9 @@ std::string normalize_model_name(const std::string& name) {
     return out;
 }
 
-bool looks_like_non_chat_model(const std::string& model_id) {
-    /* Токены, а не подстроки: `image` в `agnes-image-2.0-flash` — отдельный
-     * токен, а `llava` или `vision` не должны отсеиваться: они принимают
-     * картинку на вход, но остаются чатом. */
+namespace {
+
+std::vector<std::string> name_tokens(const std::string& model_id) {
     std::vector<std::string> tokens;
     std::string current;
     for (char ch : model_id) {
@@ -223,16 +222,38 @@ bool looks_like_non_chat_model(const std::string& model_id) {
         }
     }
     if (!current.empty()) tokens.push_back(current);
+    return tokens;
+}
 
-    static const char* const kNonChat[] = {
-        "image", "images", "video", "embedding", "embeddings",
-        "tts", "whisper", "rerank", "diffusion", "flux", "sdxl", "dall"};
+bool has_any_token(const std::vector<std::string>& tokens,
+                   const char* const* wanted, std::size_t count) {
     for (const auto& token : tokens) {
-        for (const char* bad : kNonChat) {
-            if (token == bad) return true;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (token == wanted[i]) return true;
         }
     }
     return false;
+}
+
+}  // namespace
+
+bool looks_like_image_model(const std::string& model_id) {
+    static const char* const kImage[] = {
+        "image", "images", "flux", "diffusion", "sdxl",
+        "dall", "imagen", "kandinsky", "midjourney"};
+    return has_any_token(name_tokens(model_id), kImage,
+                         sizeof(kImage) / sizeof(kImage[0]));
+}
+
+bool looks_like_non_chat_model(const std::string& model_id) {
+    /* Токены, а не подстроки: `image` в `agnes-image-2.0-flash` — отдельный
+     * токен, а `llava` или `vision` не должны отсеиваться: они принимают
+     * картинку на вход, но остаются чатом. */
+    static const char* const kNonChat[] = {
+        "image", "images", "video", "embedding", "embeddings",
+        "tts", "whisper", "rerank", "diffusion", "flux", "sdxl", "dall"};
+    return has_any_token(name_tokens(model_id), kNonChat,
+                         sizeof(kNonChat) / sizeof(kNonChat[0]));
 }
 
 std::vector<CatalogModel> parse_catalog(const std::string& raw_json) {
