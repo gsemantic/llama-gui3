@@ -284,6 +284,36 @@ void CloudServicesDialog::render_registry_providers() {
         ImGui::PushID("registry_providers");
         ImGui::PushID(static_cast<int>(i));
         ImGui::Separator();
+
+        int references = 0;
+        for (const auto& model : routing_edit_.models) {
+            if (model.provider == provider.name) ++references;
+        }
+
+        /* Кнопка сверху и рядом с именем: внизу длинной карточки её не
+         * видно, а удаление провайдера с моделями оставляло бы висячие
+         * ссылки. */
+        ImGui::Text("Провайдер %d", static_cast<int>(i) + 1);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(references > 0);
+        if (ImGui::SmallButton("Удалить##rp_delete")) {
+            if (registry_provider_ == provider.name) registry_provider_ = "";
+            routing_edit_.providers.erase(
+                routing_edit_.providers.begin() + static_cast<std::ptrdiff_t>(i));
+            ImGui::EndDisabled();
+            ImGui::PopID();
+            ImGui::PopID();
+            break;
+        }
+        ImGui::EndDisabled();
+        if (references > 0 &&
+            ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "Провайдера используют %d модел(ей): сначала удалите или "
+                "переназначьте их",
+                references);
+        }
+
         changed |= text_field("Имя##rp_name", provider.name);
         changed |= text_field("Endpoint##rp_url", provider.endpoint_url);
         changed |= text_field("Ключ: env-переменная##rp_key",
@@ -291,13 +321,6 @@ void CloudServicesDialog::render_registry_providers() {
         if (ImGui::InputInt("Таймаут, мс##rp_timeout", &provider.timeout_ms)) {
             if (provider.timeout_ms < 1000) provider.timeout_ms = 1000;
             changed = true;
-        }
-        if (ImGui::SmallButton("Удалить##rp_delete")) {
-            routing_edit_.providers.erase(
-                routing_edit_.providers.begin() + static_cast<std::ptrdiff_t>(i));
-            ImGui::PopID();
-            ImGui::PopID();
-            break;
         }
         ImGui::PopID();
         ImGui::PopID();
