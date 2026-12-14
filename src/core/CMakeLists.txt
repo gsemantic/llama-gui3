@@ -139,6 +139,7 @@ set(CORE_SOURCES
     kv_cache_storage.cpp
     model_performance_stats.cpp
     model_catalog.cpp
+    model_router.cpp
     image_service.cpp
     image_usage.cpp
     openrouter_client.cpp
@@ -157,6 +158,7 @@ set(CORE_SOURCES
     settings_serialization_server.cpp
     settings_serialization_openrouter.cpp
     settings_serialization_image.cpp
+    settings_serialization_model_routing.cpp
     settings_serialization.cpp
     settings_validation.cpp
     settings_window.cpp

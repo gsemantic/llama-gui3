@@ -191,6 +191,49 @@ struct ImageSettings {
 };
 
 /**
+ * @brief Реестр моделей и ролей для маршрутизации текстовых вызовов.
+ *
+ * Список задаёт пользователь: провайдер (endpoint + имя env-переменной
+ * ключа), модели (логическое имя → id у провайдера) и роли (fast, strong,
+ * session...). Плагин просит роль, а не конкретный id.
+ *
+ * Хранится в JSON-профиле (как cloud_provider), а не в settings.ini:
+ * это списки, а не плоские ключи.
+ */
+struct RoutingProvider {
+    std::string name;
+    std::string endpoint_url;
+    std::string api_key_env;   // имя переменной в profiles/.env
+    int timeout_ms = 60000;
+};
+
+struct RoutingModel {
+    std::string name;          // логическое имя (fast, strong, vision...)
+    std::string provider;      // RoutingProvider::name
+    std::string model_id;      // id модели у провайдера
+    int context = 0;
+    int max_output = 0;
+    bool tools = false;
+    bool vision = false;
+    bool reasoning = false;
+    double price_in_per_1m = -1.0;   // < 0 = из models.dev
+    double price_out_per_1m = -1.0;
+};
+
+struct RoutingRole {
+    std::string name;          // session, fast, strong, compaction...
+    std::string model;         // RoutingModel::name
+};
+
+struct ModelRoutingSettings {
+    bool enabled = false;
+    std::string default_role = "session";
+    std::vector<RoutingProvider> providers;
+    std::vector<RoutingModel> models;
+    std::vector<RoutingRole> roles;
+};
+
+/**
  * @brief Настройки чата
  */
 struct ChatSettings {
@@ -324,6 +367,9 @@ public:
     // Настройки генерации изображений
     void serializeImageSettings(nlohmann::json& j) const;
 
+    // Реестр моделей и ролей маршрутизации
+    void serializeModelRoutingSettings(nlohmann::json& j) const;
+
     // Модульные методы десериализации
     void deserializeDisplaySettings(const nlohmann::json& j);
     void deserializeServerSettings(const nlohmann::json& j);
@@ -344,6 +390,7 @@ public:
     void deserializeOutputSettings(const nlohmann::json& j);
     void deserializeOpenRouterSettings(const nlohmann::json& j);
     void deserializeImageSettings(const nlohmann::json& j);
+    void deserializeModelRoutingSettings(const nlohmann::json& j);
 
     // Управление профилями
     std::vector<std::string> list_profiles() const;
@@ -495,6 +542,11 @@ public:
     const ImageSettings& image() const { return image_settings_; }
     void set_image_settings(const ImageSettings& settings) { image_settings_ = settings; }
 
+    /// Реестр моделей и ролей маршрутизации
+    ModelRoutingSettings& model_routing() { return routing_settings_; }
+    const ModelRoutingSettings& model_routing() const { return routing_settings_; }
+    void set_model_routing_settings(const ModelRoutingSettings& settings) { routing_settings_ = settings; }
+
     /// Настройки облачного провайдера (alias: openrouter)
     CloudProviderSettings& cloud_provider() { return openrouter_settings_; }
     const CloudProviderSettings& cloud_provider() const { return openrouter_settings_; }
@@ -587,6 +639,7 @@ private:
     OutputSettings output_settings_;
     OpenRouterSettings openrouter_settings_;
     ImageSettings image_settings_;
+    ModelRoutingSettings routing_settings_;
 
     ModelPerformanceManager model_performance_manager_;
 

@@ -264,7 +264,11 @@ struct LlamaHostApi {
      * system_prompt — тот же явный системный промпт, что у llm_chat_messages.
      * messages_json — тот же JSON-массив [{"role":...,"content":...}, ...].
      * request_json — параметры генерации; любые поля можно не указывать,
-     *   {"max_tokens":N,"temperature":x,"top_p":x,"stop":["..."]}.
+     *   {"max_tokens":N,"temperature":x,"top_p":x,"stop":["..."],
+     *    "model":"role-or-name"}.
+     *   model — необязательная роль ("fast", "strong") или логическое имя
+     *   из реестра маршрутизации хоста. Пусто = модель сессии. Неизвестное
+     *   имя — отказ вызова (return 0), а не тихая подмена моделью сессии.
      *   max_tokens <= 0 или отсутствие поля означает «как у llm_chat_messages».
      *
      * on_delta приходит на каждый кусок текста, on_tool_delta — на кусок

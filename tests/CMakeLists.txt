@@ -44,6 +44,13 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
 
+# Реестр маршрутизации (R1–R2): роль/имя → провайдер, ключ из .env,
+# ошибки вместо тихой подмены. Чистые функции, без сети.
+add_executable(test_model_router core/test_model_router.cpp)
+target_link_libraries(test_model_router PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_model_router PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ModelRouter COMMAND test_model_router)
+
 # Журнал вызовов изображений (P4b): суммы, счётчики, неизвестная цена.
 add_executable(test_image_usage core/test_image_usage.cpp)
 target_link_libraries(test_image_usage PRIVATE core)

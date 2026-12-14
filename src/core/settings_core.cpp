@@ -35,6 +35,7 @@ bool Settings::reset_to_defaults() {
 
     // Reset image generation settings
     image_settings_ = ImageSettings();
+    routing_settings_ = ModelRoutingSettings();
 
     return true;
 }

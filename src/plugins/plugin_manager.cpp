@@ -23,6 +23,7 @@
 #include "core/openrouter_client.h"
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
+#include "core/model_router.h"
 #include "core/image_service.h"
 #include "core/image_usage.h"
 #include "plugins/plugin_image_job.h"
@@ -1426,6 +1427,35 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
     auto* settings = pd->manager->subsystems.settings;
     const bool force_cloud = cloud_is_configured(settings);
 
+    /* R2: необязательный "model" в request_json — роль или имя из реестра
+     * Settings::model_routing(). Пусто = обычная модель сессии.
+     *
+     * Разбирается ДО выбора локального пути: маршрут может указывать на
+     * облако, и тогда локальный сервер нельзя предпочесть. */
+    std::string requested_model;
+    if (request_json && request_json[0]) {
+        const nlohmann::json req = nlohmann::json::parse(
+            request_json, nullptr, /*allow_exceptions=*/false);
+        if (!req.is_discarded() && req.is_object() && req.contains("model") &&
+            req["model"].is_string()) {
+            requested_model = req["model"].get<std::string>();
+        }
+    }
+    const core::ModelRouteTarget route =
+        settings ? core::resolve_model_route(*settings, requested_model)
+                 : core::ModelRouteTarget();
+    if (!route.error.empty()) {
+        /* Не подставляем модель сессии: плагин просил конкретную, и тихая
+         * подмена была бы неотличима от исполнения просьбы. */
+        std::cerr << "[llm_chat_stream] model route error: " << route.error
+                  << std::endl;
+        return 0;
+    }
+    if (route.found) {
+        std::cerr << "[llm_chat_stream] route " << route.model_name << " -> "
+                  << route.provider << "/" << route.model_id << std::endl;
+    }
+
     /* Ошибки конфигурации (нечитаемый request_json) — до запуска потока:
      * на них on_done не зовётся, и плагин узнаёт о них по return 0. */
     core::ChatCompletionRequest local_req;
@@ -1460,8 +1490,12 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
     const std::string cloud_tool_choice = local_req.tool_choice;
 
     const std::string api_key = cloud_api_key(settings);
-    const bool local_ok = !force_cloud && li && li->is_server_healthy();
-    if (!local_ok && api_key.empty()) {
+    /* У маршрута свой ключ (или его нет вовсе — keyless endpoint), поэтому
+     * проверка «нет провайдера» смотрит на эффективный ключ. */
+    const std::string effective_api_key = route.found ? route.api_key : api_key;
+    const bool local_ok =
+        !route.found && !force_cloud && li && li->is_server_healthy();
+    if (!local_ok && effective_api_key.empty() && !route.found) {
         std::cerr << "[llm_chat_stream] no provider: local server down and no cloud key"
                   << std::endl;
         return 0;
@@ -1568,18 +1602,22 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
         }
     }
 
-    std::thread([bridge, finish, msgs, api_key, settings, system_prompt,
-                 cloud_tools, cloud_tool_choice, user_data,
+    std::thread([bridge, finish, msgs, effective_api_key, settings, system_prompt,
+                 route, cloud_tools, cloud_tool_choice, user_data,
                  agent_max_tokens = local_req.max_tokens,
                  agent_max_tokens_sent,
                  agent_temperature, agent_temperature_sent]() {
-        auto client = std::make_shared<core::OpenRouterClient>(api_key);
+        auto client = std::make_shared<core::OpenRouterClient>(effective_api_key);
         const auto& cp = settings->cloud_provider();
-        client->set_timeout(cp.timeout_ms);
-        if (!cp.endpoint_url.empty()) client->set_base_url(cp.endpoint_url);
+        client->set_timeout(route.found ? route.timeout_ms : cp.timeout_ms);
+        if (route.found) {
+            client->set_base_url(route.endpoint_url);
+        } else if (!cp.endpoint_url.empty()) {
+            client->set_base_url(cp.endpoint_url);
+        }
 
         core::OpenRouterRequestParams params;
-        params.model = cp.model_id;
+        params.model = route.found ? route.model_id : cp.model_id;
         /* max_tokens: только если его прислал ПЛАГИН (профиль harness).
          *
          * Если ключа нет — поле не отправляется вообще, и действует дефолт
@@ -1596,10 +1634,13 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
         /* temperature: явное значение плагина важнее. Без него берём
          * настройку облачного соединения; < 0 означает «не слать» и
          * оставить дефолт провайдера (SubQ принимает только 1). */
+        /* У маршрута сэмплирование не берём у модели сессии: это чужие
+         * настройки (SubQ требует temperature=1, у другой модели иной
+         * дефолт). Явное значение плагина по-прежнему важнее. */
         params.temperature = agent_temperature_sent
                                  ? agent_temperature
-                                 : cp.temperature;
-        params.top_p = cp.top_p;
+                                 : (route.found ? -1.0f : cp.temperature);
+        params.top_p = route.found ? -1.0f : cp.top_p;
         params.stream = true;
 
         if (system_prompt && system_prompt[0]) {
