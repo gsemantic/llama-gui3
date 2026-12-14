@@ -1,6 +1,7 @@
 #include "../../include/core/settings_snapshot.h"
 #include "../../include/core/config_manager.h"
 #include "../../include/core/env_manager.h"
+#include "../../include/core/settings_portability.h"
 #include "../../include/core/version.h"
 
 #include <nlohmann/json.hpp>
@@ -33,29 +34,6 @@ std::string utc_timestamp_now() {
     std::stringstream ss;
     ss << std::put_time(&tm_utc, "%Y-%m-%d %H:%M:%S UTC");
     return ss.str();
-}
-
-// Секретные поля внутри JSON настроек (или профиля).
-// Вычищаются при экспорте без секретов.
-void strip_secret_fields(json& j) {
-    if (j.contains("server") && j["server"].is_object()) {
-        j["server"]["auth_token"] = "";
-    }
-    // Legacy: ключ openrouter мог остаться в старых профилях
-    if (j.contains("openrouter") && j["openrouter"].is_object()) {
-        j["openrouter"].erase("api_key");
-    }
-    // Ключи доступа встроенного llama-server
-    if (j.contains("server_runtime") && j["server_runtime"].is_object()) {
-        j["server_runtime"]["api_keys"] = json::array();
-    }
-}
-
-json sanitize_settings_json(json j, bool include_secrets) {
-    if (!include_secrets) {
-        strip_secret_fields(j);
-    }
-    return j;
 }
 
 bool read_file(const std::string& path, std::string& out) {
@@ -91,8 +69,8 @@ bool SettingsSnapshot::export_to_file(const ConfigManager& config,
 
     try {
         // Текущие настройки
-        json settings_json = json::parse(settings.serialize_to_json());
-        root["settings"] = sanitize_settings_json(std::move(settings_json), include_secrets);
+        root["settings"] = json::parse(
+            portable_profile_json(settings.serialize_to_json(), include_secrets));
 
         // Все профили
         json profiles = json::object();
@@ -104,8 +82,8 @@ bool SettingsSnapshot::export_to_file(const ConfigManager& config,
                 continue;
             }
             try {
-                json profile_json = json::parse(content);
-                profiles[name] = sanitize_settings_json(std::move(profile_json), include_secrets);
+                profiles[name] = json::parse(
+                    portable_profile_json(content, include_secrets));
             } catch (const std::exception& e) {
                 std::cerr << "[SettingsSnapshot] Пропущен битый профиль " << name
                           << ": " << e.what() << std::endl;

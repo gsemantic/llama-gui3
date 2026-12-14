@@ -155,6 +155,7 @@ set(CORE_SOURCES
     profile_manager.cpp
     settings_profiles.cpp
     settings_snapshot.cpp
+    settings_portability.cpp
     settings_serialization_advanced.cpp
     settings_serialization_basic.cpp
     settings_serialization_server.cpp

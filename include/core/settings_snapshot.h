@@ -70,6 +70,8 @@ public:
      */
     static Info inspect_file(const std::string& file_path);
 
+
+
     /**
      * @brief Импортировать снимок из файла
      *

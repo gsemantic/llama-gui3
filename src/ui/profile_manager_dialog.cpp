@@ -413,8 +413,10 @@ void ProfileManagerDialog::renderExportDialog() {
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("В снимок войдут:");
         ImGui::BulletText("текущие настройки");
-        ImGui::BulletText("все профили (%zu шт.)",
+        ImGui::BulletText("все профили (%zu шт.) в переносимом виде",
                           config_manager_.listProfiles().size());
+        ImGui::BulletText(
+            "без геометрии окна, путей к локальным моделям и runtime-метрик");
         ImGui::Separator();
 
         bool secrets = export_include_secrets_;

@@ -46,6 +46,13 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
 
+# Переносимый снимок настроек: машинные поля и секреты вычищаются, настройки
+# и провайдеры остаются. Чистая функция, без файлов и сети.
+add_executable(test_settings_snapshot core/test_settings_snapshot.cpp)
+target_link_libraries(test_settings_snapshot PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_settings_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME SettingsSnapshot COMMAND test_settings_snapshot)
+
 # Сборка конфига изображений: роль image важнее [image], но каталог и лимит
 # остаются пользовательскими.
 add_executable(test_image_config core/test_image_config.cpp)
