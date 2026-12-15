@@ -37,6 +37,10 @@ ToolResult execute_tool(const std::string& name, const Json& args,
 // Возвращает пароль или "" при отмене/недоступности.
 std::string ask_sudo_password(const std::string& command);
 
+// Признак отмены текущего хода (кнопка Стоп). Заполняется agent_mode:
+// долгие инструменты (генерация изображения) проверяют его в цикле ожидания.
+extern std::function<bool()> is_cancelled;
+
 // --- Мост к RAG хоста (заполняется plugin_main при init) ---
 extern std::function<std::string(const std::string& scope,
                                 const std::string& query, int k,

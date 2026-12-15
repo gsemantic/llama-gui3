@@ -139,6 +139,9 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     std::lock_guard<std::mutex> lk(g_busy_mutex);
     g_busy.store(true);
     g_cancel.store(false);
+    // Долгие инструменты (генерация изображения ждёт хост кусками по 250 мс)
+    // видят кнопку Стоп: без этого ожидание нельзя прервать.
+    tim::is_cancelled = []() { return g_cancel.load(); };
     // Сброс busy при любом выходе, включая исключение (иначе кнопка «Стоп»
     // и признак занятости остались бы навсегда).
     struct BusyGuard {

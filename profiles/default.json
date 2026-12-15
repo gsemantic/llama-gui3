@@ -68,31 +68,41 @@
         "auto_price": false,
         "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://apihub.agnes-ai.com/v1/",
+        "endpoint_url": "https://api.subq.ai/v1",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "",
+        "model_id": "subq-savant-latest",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "agnes",
+        "provider_name": "SubQ",
         "reasoning_budget": 7030,
         "reasoning_enabled": true,
         "recent_models": [
             {
                 "endpoint_url": "https://api.subq.ai/v1",
-                "id": "agnes-2.5-flash",
+                "id": "subq-savant-latest",
                 "provider_name": "SubQ"
+            },
+            {
+                "endpoint_url": "https://freemodel.in/v1",
+                "id": "grok-4.7",
+                "provider_name": "freemodel"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-3.0-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-2.5-flash",
+                "provider_name": "agnes"
             },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1/",
                 "id": "agnes-image-2.0-flash",
                 "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://api.subq.ai/v1/",
-                "id": "subq-savant-latest",
-                "provider_name": "SubQ"
             },
             {
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
@@ -117,16 +127,6 @@
             {
                 "endpoint_url": "https://api.orcarouter.ai/v1/",
                 "id": "deepseek/deepseek-v4.1-flash-free",
-                "provider_name": "orca"
-            },
-            {
-                "endpoint_url": "https://api.orcarouter.ai/v1/",
-                "id": "tencent/hy4-preview-free",
-                "provider_name": "orca"
-            },
-            {
-                "endpoint_url": "https://api.orcarouter.ai/v1/",
-                "id": "reflection/beam-free",
                 "provider_name": "orca"
             }
         ],
@@ -301,7 +301,7 @@
         "endpoint_url": "https://apihub.agnes-ai.com/v1",
         "max_cost_per_session": 0.0,
         "model_id": "agnes-image-2.0-flash",
-        "output_dir": "",
+        "output_dir": "/home/alex/Загрузки",
         "price_per_image": 0.0,
         "provider_name": "Agnes AI",
         "require_known_price": false,
@@ -394,6 +394,20 @@
                 "reasoning": false,
                 "tools": false,
                 "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "image",
+                "max_output": 0,
+                "model_id": "agnes-image-2.0-flash",
+                "name": "agnes-image-2.0-flash-2",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": 0.0,
+                "provider": "agnes",
+                "reasoning": false,
+                "tools": false,
+                "vision": false
             }
         ],
         "providers": [
@@ -402,11 +416,17 @@
                 "endpoint_url": "https://apihub.agnes-ai.com/v1",
                 "name": "Agnes",
                 "timeout_ms": 60000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_AGNES",
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "name": "agnes",
+                "timeout_ms": 120000
             }
         ],
         "roles": [
             {
-                "model": "agnes-2.5-flash",
+                "model": "agnes-3.0-flash",
                 "name": "session"
             },
             {

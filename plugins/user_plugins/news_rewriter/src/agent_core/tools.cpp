@@ -46,6 +46,7 @@ std::string data_dir = ".";
 std::string session_id = "default";
 std::function<void()> request_new_session;
 std::function<void(const std::string&, const std::string&)> request_resume_session;
+std::function<bool()> is_cancelled;
 
 LlamaPluginHost* g_host = nullptr;
 const LlamaHostApi* g_api = nullptr;
@@ -1168,6 +1169,118 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
 }
 
 
+// Генерация изображения через возможность хоста (image_generate_*).
+// Асинхронный ABI ждём короткими кусками: так видна кнопка Стоп и не
+// блокируется отмена. Сам файл сохраняет хост, плагин только просит.
+ToolResult tool_generate_image(const Json& a) {
+    if (!g_api || !g_host) {
+        return {"error: host API is not available", true};
+    }
+    const std::size_t needed =
+        offsetof(LlamaHostApi, image_generate_start) + sizeof(void*);
+    if (g_api->size < needed || !g_api->image_generate_start ||
+        !g_api->image_generate_wait || !g_api->image_generate_cancel) {
+        return {"error: this host does not support image generation", true};
+    }
+
+    const std::string prompt = json_string(a, "prompt");
+    if (prompt.empty()) {
+        return {"error: missing prompt", true};
+    }
+
+    Json req = Json::object();
+    req.set("prompt", Json(prompt));
+    const std::string size = json_string(a, "size");
+    if (!size.empty()) req.set("size", Json(size));
+    const std::string request_json = req.dump();
+
+    void* handle = g_api->image_generate_start(g_host, request_json.c_str());
+    if (!handle) {
+        return {"error: image generation was rejected (check [image] settings and the host log)", true};
+    }
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::minutes(15);
+    bool cancel_sent = false;
+    std::string final_json;
+    for (;;) {
+        char* raw = g_api->image_generate_wait(g_host, handle, 250);
+        if (!raw) {
+            g_api->image_generate_cancel(g_host, handle);
+            return {"error: host returned no answer for the image job", true};
+        }
+        const std::string text = raw;
+        if (g_api->free_string) g_api->free_string(g_host, raw);
+
+        Json parsed;
+        std::string parse_error;
+        if (!Json::parse(text, parsed, &parse_error)) {
+            return {"error: bad JSON from host: " + parse_error, true};
+        }
+        if (json_string(parsed, "code") == "timeout") {
+            if (!cancel_sent && is_cancelled && is_cancelled()) {
+                g_api->image_generate_cancel(g_host, handle);
+                cancel_sent = true;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                g_api->image_generate_cancel(g_host, handle);
+                return {"error: image generation timed out", true};
+            }
+            continue;
+        }
+        final_json = text;
+        break;
+    }
+
+    Json result;
+    std::string parse_error;
+    if (!Json::parse(final_json, result, &parse_error)) {
+        return {"error: bad JSON from host: " + parse_error, true};
+    }
+    if (!result.get("ok").as_bool(false)) {
+        const std::string code = json_string(result, "code");
+        const std::string message = json_string(result, "error");
+        std::string text = "error: image generation failed";
+        if (!code.empty()) text += " [" + code + "]";
+        if (!message.empty()) text += ": " + message;
+        return {text, true};
+    }
+
+    const std::string caption =
+        json_string(a, "caption", prompt.substr(0, 200));
+    std::string paths;
+    const Json& files = result.get("files");
+    if (files.is_array()) {
+        for (size_t i = 0; i < files.size(); ++i) {
+            const std::string path = json_string(files.at(i), "path");
+            if (path.empty()) continue;
+            if (offsetof(LlamaHostApi, agent_mode_push_image) + sizeof(void*) <=
+                    g_api->size &&
+                g_api->agent_mode_push_image) {
+                g_api->agent_mode_push_image(g_host, path.c_str(), caption.c_str());
+            }
+            if (!paths.empty()) paths += "\n";
+            paths += path;
+        }
+    }
+    if (paths.empty()) {
+        return {"error: host reported success but returned no image path", true};
+    }
+
+    std::string text = "image saved: " + paths;
+    const std::string model = json_string(result, "model");
+    if (!model.empty()) text += "\nmodel: " + model;
+    const Json& cost = result.get("cost_usd");
+    if (cost.is_number()) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.4f", cost.as_double());
+        text += "\ncost: $" + std::string(buf);
+    } else {
+        text += "\ncost: unknown";
+    }
+    return {text, false};
+}
+
 std::vector<ToolSpec> tool_specs() {
     std::vector<ToolSpec> specs = {
         {"read", "Read a file with line numbers. Optional offset/limit (0-based offset).",
@@ -1194,6 +1307,8 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
+          {"generate_image", "Generate an image from a text prompt using the host's configured image model. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
+           R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"}},"required":["prompt"]})"},
     };
 
     // Предметные инструменты news_rewriter (настройки, источники, обход,
@@ -1311,6 +1426,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_list") r = tool_session_list(args, root);
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
+    else if (name == "generate_image") r = tool_generate_image(args);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);

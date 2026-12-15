@@ -108,6 +108,12 @@ worker применяет её и в обычном обходе (`extract_page_
 Мини-форма главных параметров в `render_extras`, одобрение preview из чата,
 навыки `recon.md`/`publishing.md`, документация, живые тесты.
 
+Генерация изображений: `generate_image {prompt, size?, caption?}` в наборе
+инструментов агента (способность хоста `image_generate_start/wait/cancel`,
+модель — секция `[image]` в settings.ini или роль `image` реестра моделей).
+Картинка показывается в чате через `agent_mode_push_image`, ожидание
+прерывается кнопкой Стоп (`tim::is_cancelled`).
+
 ## Изоляция от tim_coder
 
 - Копирование, а не правка: `plugins/user_plugins/tim_coder` остаётся
