@@ -6,12 +6,6 @@
 
 cmake_minimum_required(VERSION 3.14)
 
-# Примеры плагинов (демонстрируют API: меню, окна, команды, диалоги, RAG)
-option(BUILD_PLUGIN_EXAMPLES "Build plugin examples" ON)
-if(BUILD_PLUGIN_EXAMPLES)
-    add_subdirectory(examples)
-endif()
-
 # Пользовательские плагины (разрабатываются независимо)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/user_plugins/CMakeLists.txt")
     add_subdirectory(user_plugins)

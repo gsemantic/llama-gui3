@@ -25,7 +25,7 @@
 │   └── пути                                  │
 │       │                                     │
 │       ▼                                     │
-│  Плагин (hello_plugin.so)                   │
+│  Плагин (my_plugin.so)                     │
 │   ├── ll_plugin_init / render / shutdown    │
 │   └── Dear ImGui (из exe)                   │
 └─────────────────────────────────────────────┘
@@ -71,7 +71,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void);
 LLAMA_PLUGIN_EXPORT void ll_plugin_shutdown(void);
 ```
 
-### Пример (plugins/examples/hello_plugin)
+### Пример
 
 ```c
 #include "plugins/plugin_api.h"
@@ -88,7 +88,7 @@ LLAMA_PLUGIN_EXPORT const char* ll_plugin_api_version(void) {
 
 LLAMA_PLUGIN_EXPORT const LlamaPluginInfo* ll_plugin_info(void) {
     static const LlamaPluginInfo info = {
-        "hello_plugin", "1.0.0",
+        "my_plugin", "1.0.0",
         "Пример: меню, окно, команды, диалоги, чат, RAG",
         "llama-gui"
     };
@@ -100,17 +100,17 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     g_api = api;
 
     // Команда + хоткей
-    api->command_register(host, "hello_plugin_open_window",
+    api->command_register(host, "my_plugin_open_window",
                           cmd_open_window, nullptr,
-                          "Open Hello Plugin window", "Ctrl+Shift+H");
+                          "Open My Plugin window", "Ctrl+Shift+H");
 
     // Меню
-    LlamaPluginMenu* menu = api->menu_add(host, "Hello Plugin");
+    LlamaPluginMenu* menu = api->menu_add(host, "My Plugin");
     api->menu_add_item(host, menu, "Open Window",
-                       "hello_plugin_open_window", "Ctrl+Shift+H");
+                       "my_plugin_open_window", "Ctrl+Shift+H");
 
     // Окно (рисуется в ll_plugin_render)
-    g_window = api->window_register(host, "hello_plugin", "Hello Plugin");
+    g_window = api->window_register(host, "my_plugin", "My Plugin");
     return 0;
 }
 
@@ -283,7 +283,7 @@ if (g_api->size >= offsetof(LlamaHostApi, rag_search_ex) +
 
 ```json
 {
-  "name": "hello_plugin",
+  "name": "my_plugin",
   "version": "1.0.0",
   "description": "Пример плагина",
   "author": "llama-gui",
@@ -295,27 +295,27 @@ if (g_api->size >= offsetof(LlamaHostApi, rag_search_ex) +
 
 ## Сборка плагина
 
-Используйте `plugins/examples/hello_plugin/CMakeLists.txt` как шаблон:
+Шаблон `CMakeLists.txt` для плагина:
 
 ```cmake
 cmake_minimum_required(VERSION 3.14)
-project(hello_plugin CXX)
+project(my_plugin CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 get_filename_component(PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 
-add_library(hello_plugin SHARED hello_plugin.cpp)
+add_library(my_plugin SHARED my_plugin.cpp)
 
-target_include_directories(hello_plugin PRIVATE
+target_include_directories(my_plugin PRIVATE
     ${PROJECT_ROOT}/include
     ${PROJECT_ROOT}/external/imgui
     ${PROJECT_ROOT}/external/imgui/backends
 )
 
 # Куда положить .so (приложение ищет плагины в build/plugins/)
-set_target_properties(hello_plugin PROPERTIES
+set_target_properties(my_plugin PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
 )
 ```
@@ -351,7 +351,6 @@ cmake --build build && ctest --test-dir build --output-on-failure
 ## Примечания и ограничения
 
 - `llm_complete` — блокирующий вызов, не используйте его в колбэках отрисовки ImGui (риск зависания UI).
-- `hello_plugin` регистрирует команду с хоткеем `Ctrl+Shift+H` — при конфликте с существующей командой регистрация пропускается с предупреждением.
 - Плагин, возвращающий несовместимую версию API, не загружается.
 - Старая agent-система перемещена в `plugins/agents/` и не собирается по умолчанию (см. `BUILD_AGENT_PLUGINS`).
 
@@ -363,6 +362,5 @@ cmake --build build && ctest --test-dir build --output-on-failure
 | `include/plugins/plugin_manager.h` | Хост: `PluginManager`, `PluginSubsystems`, `PluginInfo` |
 | `src/plugins/plugin_manager.cpp` | Реализация хоста, таблица API, загрузка/выгрузка |
 | `src/ui/main_window.cpp` | Интеграция: `initializePlugins()`, `render_plugins()` |
-| `plugins/examples/hello_plugin/` | Рабочий пример плагина |
-| `plugins/examples/calculator/` | Пример плагина с окном, командой и LLM |
+| `plugins/user_plugins/tim_coder/` | Реальный плагин с окном и агентским режимом |
 | `tests/core/test_plugin_loader.cpp` | Интеграционный тест загрузки плагина |
