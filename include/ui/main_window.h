@@ -236,7 +236,9 @@ public:
     void registerCommand(const std::string& name, std::unique_ptr<Command> command);
     void connectWorkspaceCommands();
     void connectAdditionalWindowCommands();
+#ifndef NDEBUG
     void connectDeveloperCommands();
+#endif
     void connectSecondaryCommands();
     void create_backup();
     void restore_from_backup(const std::string& backup_path);

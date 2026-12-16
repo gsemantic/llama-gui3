@@ -628,12 +628,14 @@ bool MainWindow::initialize(int width, int height) {
     // Живые галочки пунктов меню (после регистрации команд)
     applyMenuToggleBindings();
 
-    // Register developer commands (Dear ImGui tools)
+    // Register developer commands (Dear ImGui tools) — только в dev-сборке
+#ifndef NDEBUG
     try {
         connectDeveloperCommands();
     } catch (const std::exception& e) {
         std::cerr << "ERROR in connectDeveloperCommands(): " << e.what() << std::endl;
     }
+#endif
 
     // Sync all window flags after initialization
     syncWindowFlagsFromManager();

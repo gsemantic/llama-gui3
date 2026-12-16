@@ -169,6 +169,7 @@ void MainWindow::connectAdditionalWindowCommands() {
     }
 }
 
+#ifndef NDEBUG
 void MainWindow::connectDeveloperCommands() {
     std::cout << "Connecting developer commands..." << std::endl;
 
@@ -205,6 +206,7 @@ void MainWindow::connectDeveloperCommands() {
 
     std::cout << "✓ Connected developer commands" << std::endl;
 }
+#endif
 
 void MainWindow::connectSecondaryCommands() {
     std::cout << "Connecting secondary commands..." << std::endl;
@@ -333,6 +335,7 @@ void MainWindow::connectSecondaryCommands() {
         },
         "Cycle log level (Error → Warning → Info → Debug)", "", nullptr));
 
+#ifndef NDEBUG
     registerCommand("show_logger_info", CommandFactory::createFunctionalCommand(
         "show_logger_info",
         [this, logger_level_name]() {
@@ -358,11 +361,13 @@ void MainWindow::connectSecondaryCommands() {
             std::cout << "Debug mode " << (enable ? "ENABLED" : "disabled") << std::endl;
         },
         "Toggle verbose debug logging", "", nullptr));
+#endif
 
     // =========================================================================
     // Application state
     // =========================================================================
 
+#ifndef NDEBUG
     registerCommand("show_command_manager_state", CommandFactory::createFunctionalCommand(
         "show_command_manager_state",
         [this]() {
@@ -423,6 +428,7 @@ void MainWindow::connectSecondaryCommands() {
                 });
         },
         "Export debug information to file", "", nullptr));
+#endif
 
     // =========================================================================
     // Tools
@@ -438,6 +444,7 @@ void MainWindow::connectSecondaryCommands() {
         },
         "Show loaded plugins", "", nullptr));
 
+#ifndef NDEBUG
     registerCommand("reload_ui", CommandFactory::createFunctionalCommand(
         "reload_ui",
         [this]() {
@@ -447,6 +454,7 @@ void MainWindow::connectSecondaryCommands() {
             std::cout << "UI reloaded by user request" << std::endl;
         },
         "Rebuild menus and refresh UI state", "", nullptr));
+#endif
 
     std::cout << "✓ Connected secondary commands" << std::endl;
 }
