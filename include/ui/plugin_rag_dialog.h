@@ -31,6 +31,9 @@ public:
     bool is_visible() const { return visible_; }
     void set_visible(bool visible) { visible_ = visible; }
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &visible_; }
+
 private:
     void* main_window_ptr_ = nullptr;
     bool visible_ = false;

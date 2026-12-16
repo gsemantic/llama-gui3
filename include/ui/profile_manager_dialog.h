@@ -39,6 +39,9 @@ public:
 
     void setProfileLoadCallback(std::function<void(const std::string&)> callback);
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &is_open_; }
+
 private:
     llama_gui::core::ConfigManager& config_manager_;
     bool is_open_ = false;

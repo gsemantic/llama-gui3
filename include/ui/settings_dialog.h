@@ -266,6 +266,9 @@ public:
         }
     }
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &show_dialog_; }
+
 private:
     // Старые методы (для обратной совместимости)
     void render_server_settings();

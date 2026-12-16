@@ -1030,10 +1030,10 @@ void MainWindow::initializeNewUISystem() {
     }, false, "Чат агентов", &show_agents_);
     window_coordinator_.registerWindow("settings", [this]() {
         if (settings_dialog_) settings_dialog_->render();
-    }, true);
+    }, true, "", settings_dialog_->open_flag());
     window_coordinator_.registerWindow("cloud_services", [this]() {
         if (cloud_services_dialog_) cloud_services_dialog_->render();
-    }, true);
+    }, true, "", cloud_services_dialog_->open_flag());
     window_coordinator_.registerWindow("rag_settings", [this]() {
         if (rag_settings_dialog_) {
             rag_settings_dialog_->render();
@@ -1053,15 +1053,15 @@ void MainWindow::initializeNewUISystem() {
             }
             rag_settings_visible_prev_ = visible_now;
         }
-    }, true);
+    }, true, "", rag_settings_dialog_->open_flag());
     window_coordinator_.registerWindow("settings_viewer", [this]() {
         if (settings_viewer_dialog_) settings_viewer_dialog_->render();
-    }, true);
+    }, true, "", settings_viewer_dialog_->open_flag());
     /* R3.5: интерактивный список плагинов с RAG-правами. render_always=true,
      * как у rag_settings: видимость гейтит сам диалог (visible_). */
     window_coordinator_.registerWindow("plugin_rag", [this]() {
         if (plugin_rag_dialog_) plugin_rag_dialog_->render();
-    }, true);
+    }, true, "", plugin_rag_dialog_->open_flag());
     window_coordinator_.registerWindow("grid_snapping", [this]() {
         if (grid_snapping_dialog_) grid_snapping_dialog_->render(&show_grid_snapping_);
     }, false, TR("grid_snapping.title"), &show_grid_snapping_);
@@ -1070,10 +1070,10 @@ void MainWindow::initializeNewUISystem() {
     }, false, TR("menu.layout_editor.title"), &show_menu_layout_editor_);
     window_coordinator_.registerWindow("profile_manager", [this]() {
         if (profile_manager_dialog_) profile_manager_dialog_->render();
-    }, true);
+    }, true, "", profile_manager_dialog_->open_flag());
     window_coordinator_.registerWindow("backup_manager", [this]() {
         if (backup_manager_dialog_) backup_manager_dialog_->render();
-    }, false, "Резервные копии");
+    }, false, "Резервные копии", backup_manager_dialog_->open_flag());
 
     // Standalone dialogs (managed by DialogManager)
     window_coordinator_.registerWindow("_workspace_save", [this]() {

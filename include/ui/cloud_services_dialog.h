@@ -42,6 +42,9 @@ public:
         directory_browse_callback_ = std::move(cb);
     }
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &is_open_; }
+
 private:
     llama_gui::core::Settings& settings_;
 

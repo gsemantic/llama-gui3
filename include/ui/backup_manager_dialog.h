@@ -37,6 +37,9 @@ public:
     void setOpen(bool open) { is_open_ = open; }
     bool isOpen() const { return is_open_; }
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &is_open_; }
+
 private:
     llama_gui::core::ConfigManager& config_manager_;
     bool is_open_ = false;

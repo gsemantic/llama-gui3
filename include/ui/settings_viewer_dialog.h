@@ -97,6 +97,9 @@ public:
      */
     void apply_settings_to_core();
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &show_dialog_; }
+
 private:
     Settings& settings_;
     bool show_dialog_ = false;

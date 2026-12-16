@@ -31,6 +31,9 @@ public:
     bool has_pending_file_dialog() const { return pending_file_dialog_; }
     void clear_pending_dialog() { pending_file_dialog_ = false; }
 
+    // Флаг видимости для синхронизации с WindowCoordinator/меню Window
+    bool* open_flag() { return &visible_; }
+
 private:
     void* settings_ptr_;
     void* main_window_ptr_ = nullptr;  // Pointer to MainWindow for file dialogs
