@@ -1,6 +1,8 @@
 #include "test_framework.h"
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -679,3 +681,77 @@ static void test_wp_check_connection_missing() {
 REGISTER_TEST(test_wp_check_connection_ok);
 REGISTER_TEST(test_wp_check_connection_unauthorized);
 REGISTER_TEST(test_wp_check_connection_missing);
+
+// Локальный файл картинки (например сгенерированная иллюстрация):
+// upload_media читает байты с диска, а не скачивает URL.
+static void test_wp_sink_uploads_local_image_file() {
+    MiniHttpServer srv;
+    TEST_ASSERT_TRUE(srv.start(201, "{\"id\":123}"));
+    srv.add_route_method(
+        "POST", "/wp-json/wp/v2/media",
+        "{\"id\":77,\"source_url\":\"https://example.com/media/pic.png\"}",
+        "application/json", 201);
+    srv.add_route_method("POST", "/wp-json/wp/v2/posts", "{\"id\":123}",
+                         "application/json", 201);
+
+    const std::string png =
+        std::string("\x89PNG\r\n\x1a\n", 8) + "LOCAL-IMAGE-BYTES";
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         "wp_sink_local_image.png").string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(png.data(), static_cast<std::streamsize>(png.size()));
+    }
+
+    SinkConfig cfg = make_config(srv.base_url());
+    cfg.params["featured_image"] = path;
+    Storage storage;
+    const auto sink = make_wordpress_sink(cfg, storage, nullptr);
+    TEST_ASSERT_TRUE(sink->write(make_article()));
+
+    const std::string req = srv.last_request();
+    TEST_ASSERT(req.find("POST /wp-json/wp/v2/media") != std::string::npos);
+    TEST_ASSERT(req.find("Content-Type: image/png") != std::string::npos);
+    TEST_ASSERT(req.find("LOCAL-IMAGE-BYTES") != std::string::npos);
+    TEST_ASSERT(req.find("filename=\"wp_sink_local_image.png\"") !=
+                std::string::npos);
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+REGISTER_TEST(test_wp_sink_uploads_local_image_file);
+
+// Явно заданная обложка не залилась → пост не создаётся (иначе агент
+// рапортует успех, а на сайте нет иллюстрации).
+static void test_wp_sink_stops_when_featured_image_upload_fails() {
+    MiniHttpServer srv;
+    TEST_ASSERT_TRUE(srv.start(201, "{\"id\":123}"));
+    srv.add_route_method(
+        "POST", "/wp-json/wp/v2/media",
+        "{\"code\":\"rest_upload_unknown_error\",\"message\":\"no write\"}",
+        "application/json", 500);
+
+    const std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + "BAD-IMAGE";
+    const std::string path =
+        (std::filesystem::temp_directory_path() /
+         "wp_sink_bad_image.png").string();
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(png.data(), static_cast<std::streamsize>(png.size()));
+    }
+
+    SinkConfig cfg = make_config(srv.base_url());
+    cfg.params["featured_image"] = path;
+    Storage storage;
+    const auto sink = make_wordpress_sink(cfg, storage, nullptr);
+    TEST_ASSERT_FALSE(sink->write(make_article()));
+    TEST_ASSERT(srv.last_request().find("POST /wp-json/wp/v2/posts") ==
+                std::string::npos);
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+REGISTER_TEST(test_wp_sink_stops_when_featured_image_upload_fails);

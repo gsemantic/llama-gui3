@@ -29,6 +29,9 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 constexpr std::size_t kMaxImageBytes = 20u * 1024u * 1024u;
+/* Входной референс меньше выхода: 20 МБ сырых байтов превратились бы в
+ * ~27 МБ JSON, а провайдер проверен только до ~2 МБ запроса. */
+constexpr std::size_t kMaxReferenceBytes = 10u * 1024u * 1024u;
 constexpr std::size_t kMaxProviderResponseBytes = 64u * 1024u * 1024u;
 constexpr std::size_t kMaxErrorBodyChars = 400;
 
@@ -145,6 +148,22 @@ bool decode_data_url(const std::string& url, std::string& out) {
     return base64_decode(url.substr(comma + 1), out);
 }
 
+/* Источник референса для sidecar: "url", "path" или "data". Полный путь и
+ * URL не сохраняются — это личные данные пользователя. */
+std::string reference_source_name(const ImageReference& reference) {
+    if (reference.source == ImageReference::Source::path) return "path";
+    if (reference.url.rfind("data:", 0) == 0) return "data";
+    return "url";
+}
+
+/* Вход принимает только форматы, которые реально понимают провайдеры.
+ * GIF/BMP распознаются detect_image_mime, но для референса отвергаются
+ * здесь, а не ошибкой провайдера. */
+bool is_supported_reference_mime(const std::string& mime) {
+    return mime == "image/png" || mime == "image/jpeg" ||
+           mime == "image/webp";
+}
+
 #ifdef USE_CURL
 struct CurlBuffer {
     std::string data;
@@ -232,8 +251,14 @@ std::string ImageService::extension_for_mime(const std::string& mime) {
 std::string ImageService::file_stem(const ImageRequest& request,
                                     const std::string& model) {
     const std::string sep(1, '\x1f');
+    /* Хеш референса обязателен: иначе «отредактируй A» и «отредактируй B»
+     * с одинаковым промптом вернули бы один и тот же файл из кэша. */
+    const std::string reference_hash =
+        request.reference.bytes.empty()
+            ? std::string()
+            : sha256_hex(request.reference.bytes);
     return sha256_hex(request.prompt + sep + model + sep + request.size + sep +
-                      request.negative_prompt);
+                      request.negative_prompt + sep + reference_hash);
 }
 
 std::string ImageService::build_request_body(const ImageRequest& request,
@@ -247,6 +272,16 @@ std::string ImageService::build_request_body(const ImageRequest& request,
     body["prompt"] = prompt;
     body["n"] = request.n;
     if (!request.size.empty()) body["size"] = request.size;
+    /* Референс уходит data-URL: Agnes принимает и http(s)-URL, но тогда
+     * картинку скачивает провайдер, а мы не проверили MIME и размер и не
+     * можем посчитать хеш содержимого. */
+    if (!request.reference.bytes.empty()) {
+        const std::string mime = request.reference.media_type.empty()
+                                     ? detect_image_mime(request.reference.bytes)
+                                     : request.reference.media_type;
+        body["image"] = "data:" + mime + ";base64," +
+                        base64_encode(request.reference.bytes);
+    }
     /* Просим картинку в base64, а не ссылкой. Agnes отдаёт url на GCS,
      * который анонимно не читается (403), а с response_format=b64_json
      * изображение приходит прямо в ответе. URL остаётся фолбэком для
@@ -274,6 +309,37 @@ bool ImageService::parse_request_json(const std::string& text,
         out.model = j.value("model", std::string());
         out.n = j.value("n", 1);
         out.force = j.value("force", false);
+
+        out.reference = ImageReference();
+        const bool has_url = j.contains("reference_url");
+        const bool has_path = j.contains("reference_path");
+        if (has_url && has_path) {
+            error = "reference_url and reference_path are mutually exclusive";
+            return false;
+        }
+        if (has_url) {
+            if (!j["reference_url"].is_string()) {
+                error = "reference_url must be a string";
+                return false;
+            }
+            out.reference.url = j["reference_url"].get<std::string>();
+            out.reference.source = ImageReference::Source::url;
+            if (trim(out.reference.url).empty()) {
+                error = "reference_url is empty";
+                return false;
+            }
+        } else if (has_path) {
+            if (!j["reference_path"].is_string()) {
+                error = "reference_path must be a string";
+                return false;
+            }
+            out.reference.path = j["reference_path"].get<std::string>();
+            out.reference.source = ImageReference::Source::path;
+            if (trim(out.reference.path).empty()) {
+                error = "reference_path is empty";
+                return false;
+            }
+        }
     } catch (const std::exception& e) {
         error = e.what();
         return false;
@@ -298,6 +364,9 @@ std::string ImageService::result_to_json(const ImageResult& result) {
     }
     if (!result.model.empty()) j["model"] = result.model;
     if (!result.provider.empty()) j["provider"] = result.provider;
+    if (!result.mode.empty()) j["mode"] = result.mode;
+    if (!result.reference_sha256.empty())
+        j["reference_sha256"] = result.reference_sha256;
     json files = json::array();
     for (const auto& f : result.files) {
         files.push_back({{"path", f.path},
@@ -310,6 +379,101 @@ std::string ImageService::result_to_json(const ImageResult& result) {
     j["cost_usd"] = result.cost_usd ? json(*result.cost_usd) : json(nullptr);
     j["price_source"] = result.price_source;
     return j.dump();
+}
+
+bool ImageService::resolve_reference(ImageReference& reference,
+                                     const std::atomic<bool>* cancel,
+                                     ImageResult& result) {
+    if (reference.empty()) return true;
+
+    const auto fail = [&result](const std::string& code,
+                                const std::string& error) {
+        result.ok = false;
+        result.code = code;
+        result.error = error;
+        return false;
+    };
+
+    if (cancel && cancel->load()) return fail("cancelled", "cancelled");
+
+    std::string bytes;
+    if (reference.source == ImageReference::Source::url) {
+        if (reference.url.rfind("data:", 0) == 0) {
+            if (!decode_data_url(reference.url, bytes)) {
+                return fail("bad_reference",
+                            "cannot decode reference data URL");
+            }
+        } else if (reference.url.rfind("http://", 0) == 0 ||
+                   reference.url.rfind("https://", 0) == 0) {
+            if (!transport_) {
+                return fail("provider_error",
+                            "HTTP transport is not available");
+            }
+            ImageHttpRequest http;
+            http.url = reference.url;
+            http.post = false;
+            http.timeout_ms = config_.timeout_ms;
+            http.max_bytes = kMaxReferenceBytes;
+            /* Ключ НЕ отправляется: URL референса пришёл от плагина и не
+             * обязан вести на сервер провайдера. */
+            const ImageHttpResponse response = transport_(http, cancel);
+            if (!response.ok) {
+                return fail((cancel && cancel->load()) ? "cancelled"
+                                                       : "bad_reference",
+                            response.error.empty()
+                                ? "reference download failed"
+                                : response.error);
+            }
+            if (response.status < 200 || response.status >= 300) {
+                return fail("bad_reference",
+                            "reference URL HTTP " +
+                                std::to_string(response.status));
+            }
+            bytes = response.body;
+        } else {
+            return fail("bad_reference",
+                        "reference URL must be http(s) or data:");
+        }
+    } else if (reference.source == ImageReference::Source::path) {
+        std::error_code ec;
+        const fs::path path = fs::weakly_canonical(fs::path(reference.path), ec);
+        if (ec) return fail("bad_reference", "cannot resolve reference path");
+        if (!fs::is_regular_file(path, ec) || ec) {
+            return fail("bad_reference",
+                        "reference path is not a regular file: " +
+                            reference.path);
+        }
+        const auto size = fs::file_size(path, ec);
+        if (ec) return fail("bad_reference", "cannot stat reference file");
+        if (size > kMaxReferenceBytes) {
+            return fail("bad_reference", "reference image exceeds the size limit");
+        }
+        if (!read_file(path, bytes)) {
+            return fail("bad_reference", "cannot read reference file");
+        }
+    } else {
+        return true;
+    }
+
+    if (bytes.empty()) {
+        return fail("bad_reference", "reference image is empty");
+    }
+    if (bytes.size() > kMaxReferenceBytes) {
+        return fail("bad_reference", "reference image exceeds the size limit");
+    }
+    const std::string mime = detect_image_mime(bytes);
+    if (mime.empty()) {
+        return fail("bad_reference",
+                    "reference is not a supported image (PNG/JPEG/WebP)");
+    }
+    if (!is_supported_reference_mime(mime)) {
+        return fail("bad_reference",
+                    "reference must be PNG, JPEG or WebP, got " + mime);
+    }
+
+    reference.bytes = std::move(bytes);
+    reference.media_type = mime;
+    return true;
 }
 
 bool ImageService::fetch_image(const std::string& url, std::string& out,
@@ -396,6 +560,11 @@ bool ImageService::save_image(const std::string& directory,
     meta["media_type"] = mime;
     meta["bytes"] = data.size();
     meta["created_at"] = iso8601_now();
+    meta["mode"] = request.reference.empty() ? "generate" : "edit";
+    if (!request.reference.empty()) {
+        meta["reference_sha256"] = sha256_hex(request.reference.bytes);
+        meta["reference_source"] = reference_source_name(request.reference);
+    }
     if (!write_atomic(target.string() + ".json", meta.dump(2), &error)) {
         std::error_code ignored;
         fs::remove(target, ignored);
@@ -416,9 +585,11 @@ bool ImageService::save_image(const std::string& directory,
 
 ImageResult ImageService::generate(const ImageRequest& request,
                                    const std::atomic<bool>* cancel) {
+    ImageRequest req = request;
     ImageResult result;
     result.provider = config_.provider_name;
-    result.model = request.model.empty() ? config_.model_id : request.model;
+    result.model = req.model.empty() ? config_.model_id : req.model;
+    result.mode = req.reference.empty() ? "generate" : "edit";
 
     const auto fail = [&result](const std::string& code, const std::string& error) {
         result.ok = false;
@@ -430,14 +601,14 @@ ImageResult ImageService::generate(const ImageRequest& request,
     if (!config_.enabled) {
         return fail("disabled", "image generation is disabled");
     }
-    if (trim(request.prompt).empty()) {
+    if (trim(req.prompt).empty()) {
         return fail("bad_request", "prompt is empty");
     }
-    if (request.n != 1) {
+    if (req.n != 1) {
         return fail("bad_request", "only n = 1 is supported");
     }
-    if (!request.model.empty() && request.model != config_.model_id) {
-        return fail("bad_model", "unknown model: " + request.model);
+    if (!req.model.empty() && req.model != config_.model_id) {
+        return fail("bad_model", "unknown model: " + req.model);
     }
     if (config_.api_key.empty()) {
         return fail("disabled", "API key is not configured");
@@ -476,6 +647,15 @@ ImageResult ImageService::generate(const ImageRequest& request,
         return fail("quota", "image generation budget for this session is exhausted");
     }
 
+    /* Референс разрешается после проверки бюджета (скачивание не должно
+     * начинаться, если денег уже нет) и до дедупликации: хеш содержимого
+     * участвует в имени файла. Ошибка референса НЕ откатывается к
+     * генерации без него. */
+    if (!resolve_reference(req.reference, cancel, result)) return result;
+    if (!req.reference.bytes.empty()) {
+        result.reference_sha256 = sha256_hex(req.reference.bytes);
+    }
+
     const std::string dir_text = resolved_output_dir();
     if (dir_text.empty()) {
         return fail("io_error", "output directory is not configured");
@@ -490,11 +670,11 @@ ImageResult ImageService::generate(const ImageRequest& request,
         return fail("io_error", "cannot resolve output directory: " + ec.message());
     }
 
-    const std::string stem = file_stem(request, result.model);
+    const std::string stem = file_stem(req, result.model);
 
     /* Дедупликация: тот же промпт уже сгенерирован — провайдер не зовётся,
      * деньги не тратятся. force=true возвращает платную генерацию. */
-    if (!request.force) {
+    if (!req.force) {
         for (const char* ext : {".png", ".jpg", ".jpeg", ".webp"}) {
             const fs::path candidate = dir / (stem + ext);
             std::error_code exists_ec;
@@ -519,7 +699,7 @@ ImageResult ImageService::generate(const ImageRequest& request,
     ImageHttpRequest http;
     http.url = images_endpoint(config_.endpoint_url);
     http.post = true;
-    http.body = build_request_body(request, result.model);
+    http.body = build_request_body(req, result.model);
     http.content_type = "application/json";
     http.authorization = "Bearer " + config_.api_key;
     http.timeout_ms = config_.timeout_ms;
@@ -578,7 +758,7 @@ ImageResult ImageService::generate(const ImageRequest& request,
             }
         }
         if (!have) continue;
-        if (!save_image(dir.string(), stem, index, request, result.model, bytes, result)) {
+        if (!save_image(dir.string(), stem, index, req, result.model, bytes, result)) {
             return result;
         }
         ++index;

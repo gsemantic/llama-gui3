@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <set>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +34,10 @@ std::function<std::string(const std::string&, const std::string&,
 std::function<std::string(const std::string&)> rag_scope_info;
 std::function<int(const std::string&)> rag_scope_clear;
 std::function<bool(const std::string&)> rag_process_document;
+std::function<std::string(const std::string&, const std::string&)> site_parse;
+std::function<void*(const std::string&, const std::string&)> browser_open;
+std::function<std::string(void*, const std::string&, int)> browser_run;
+std::function<void(void*)> browser_close;
 
 std::string data_dir = ".";
 std::string session_id = "default";
@@ -40,11 +45,23 @@ std::function<void()> request_new_session;
 std::function<void(const std::string&, const std::string&)> request_resume_session;
 std::function<bool()> is_cancelled;
 
+// RAG-скоуп долговременной памяти (архивный скоуп объявлен в compaction.h).
+const char* kMemoryScope = "plugin:tim_coder:memory";
+
 LlamaPluginHost* g_host = nullptr;
 const LlamaHostApi* g_api = nullptr;
 
 Json g_history = Json::array();
 std::mutex g_history_mtx;
+
+// Счётчик подмен истории вне агент-цикла (resume / new session / смена
+// проекта). Агент в конце хода не перезаписывает историю, если он изменился.
+std::atomic<unsigned long long> g_history_generation{0};
+
+// План задачи (todo). Отдельный мьютекс: окно читает план из UI-потока,
+// пока агент его обновляет.
+std::mutex g_plan_mtx;
+Json g_plan = Json::array();
 
 void save_history() {
     std::lock_guard<std::mutex> lk(g_history_mtx);
@@ -85,6 +102,262 @@ void load_history() {
 
 namespace {
 
+void save_plan_locked() {
+    std::error_code ec;
+    fs::path dir = fs::path(data_dir) / "tim_coder";
+    fs::create_directories(dir, ec);
+    std::ofstream f(dir / "plan.json", std::ios::binary | std::ios::trunc);
+    if (f) f << g_plan.dump();
+}
+
+std::string render_plan_locked() {
+    if (g_plan.size() == 0) return "plan is empty";
+    std::ostringstream os;
+    os << "[plan]";
+    for (size_t i = 0; i < g_plan.size(); ++i) {
+        const Json& e = g_plan.at(i);
+        const std::string st = e.get("status").as_string_or("pending");
+        const char* mark =
+            st == "done" ? "x" : (st == "in_progress" ? ">" : " ");
+        os << "\n[" << mark << "] " << (i + 1) << ". "
+           << e.get("text").as_string_or("");
+    }
+    return os.str();
+}
+
+}  // namespace
+
+Json plan_snapshot() {
+    std::lock_guard<std::mutex> lk(g_plan_mtx);
+    return g_plan;
+}
+
+void load_plan() {
+    std::lock_guard<std::mutex> lk(g_plan_mtx);
+    fs::path p = fs::path(data_dir) / "tim_coder" / "plan.json";
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        g_plan = Json::array();
+        return;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    Json j;
+    std::string err;
+    if (Json::parse(ss.str(), j, &err) && j.is_array()) {
+        g_plan = j;
+    } else {
+        g_plan = Json::array();
+    }
+}
+
+namespace {
+
+// --- История диалога по проектам ---
+//
+// Активный проект хранится в session_state.json (его читают resume и
+// старые механизмы), остальные — в projects/<hash>.json. Реестр
+// projects.json держит список проектов для выбора пользователем.
+std::mutex g_projects_mtx;
+Json g_projects = Json::object();
+std::string g_active_project;
+bool g_projects_loaded = false;
+std::string g_projects_data_dir;
+
+unsigned long long fnv1a64(const std::string& s) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string project_key(const std::string& root) {
+    char buf[32] = {0};
+    std::snprintf(buf, sizeof(buf), "%016llx", fnv1a64(root));
+    return std::string(buf);
+}
+
+fs::path tim_dir() { return fs::path(data_dir) / "tim_coder"; }
+fs::path projects_dir() { return tim_dir() / "projects"; }
+fs::path project_history_path(const std::string& root) {
+    return projects_dir() / (project_key(root) + ".json");
+}
+fs::path projects_registry_path() { return tim_dir() / "projects.json"; }
+fs::path active_history_path() { return tim_dir() / "session_state.json"; }
+
+void load_projects_locked() {
+    // data_dir меняется в тестах (и мог бы меняться в хосте) — реестр
+    // перечитываем при смене каталога.
+    if (g_projects_loaded && g_projects_data_dir == data_dir) return;
+    g_projects_loaded = true;
+    g_projects_data_dir = data_dir;
+    g_projects = Json::object();
+    g_projects.set("active", Json(std::string()));
+    g_projects.set("projects", Json::array());
+    g_active_project.clear();
+    std::ifstream f(projects_registry_path(), std::ios::binary);
+    if (f) {
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        Json j;
+        std::string err;
+        if (Json::parse(ss.str(), j, &err) && j.is_object()) {
+            g_projects = j;
+            if (!g_projects.get("projects").is_array())
+                g_projects.set("projects", Json::array());
+        }
+    }
+    g_active_project = g_projects.get("active").as_string_or("");
+}
+
+void save_projects_locked() {
+    std::error_code ec;
+    fs::create_directories(tim_dir(), ec);
+    g_projects.set("active", Json(g_active_project));
+    std::ofstream f(projects_registry_path(),
+                    std::ios::binary | std::ios::trunc);
+    if (f) f << g_projects.dump();
+}
+
+size_t history_size() {
+    std::lock_guard<std::mutex> lk(g_history_mtx);
+    return g_history.size();
+}
+
+void upsert_project_locked(const std::string& root, size_t messages,
+                           bool touch) {
+    Json projects = g_projects.get("projects");
+    if (!projects.is_array()) projects = Json::array();
+    bool found = false;
+    for (size_t i = 0; i < projects.size(); ++i) {
+        Json& e = projects.at(i);
+        if (e.get("root").as_string_or("") != root) continue;
+        e.set("messages", Json(static_cast<long long>(messages)));
+        if (touch) e.set("last_used", Json(static_cast<long long>(std::time(nullptr))));
+        found = true;
+        break;
+    }
+    if (!found) {
+        Json e = Json::object();
+        e.set("root", Json(root));
+        e.set("messages", Json(static_cast<long long>(messages)));
+        e.set("last_used", Json(static_cast<long long>(std::time(nullptr))));
+        projects.push_back(e);
+    }
+    g_projects.set("projects", projects);
+}
+
+void switch_project_locked(const std::string& root) {
+    std::error_code ec;
+    if (g_active_project.empty()) {
+        // Миграция: текущая история (session_state.json) принадлежит root.
+        g_active_project = root;
+        fs::create_directories(projects_dir(), ec);
+        if (fs::exists(active_history_path(), ec)) {
+            fs::copy_file(active_history_path(), project_history_path(root),
+                          fs::copy_options::overwrite_existing, ec);
+        }
+        upsert_project_locked(root, history_size(), true);
+        save_projects_locked();
+        return;
+    }
+    if (root == g_active_project) {
+        // Уже активен: обновляем только метаданные (и счётчик сообщений).
+        upsert_project_locked(root, history_size(), false);
+        save_projects_locked();
+        return;
+    }
+    fs::create_directories(projects_dir(), ec);
+
+    // Сохраняем историю текущего проекта.
+    if (!g_active_project.empty()) {
+        save_history();  // session_state.json = текущая история
+        if (fs::exists(active_history_path(), ec)) {
+            fs::copy_file(active_history_path(),
+                          project_history_path(g_active_project),
+                          fs::copy_options::overwrite_existing, ec);
+        }
+        upsert_project_locked(g_active_project, history_size(), true);
+    }
+
+    // Загружаем историю выбранного проекта (или пустую).
+    const fs::path target = project_history_path(root);
+    if (fs::exists(target, ec)) {
+        fs::copy_file(target, active_history_path(),
+                      fs::copy_options::overwrite_existing, ec);
+    } else {
+        std::ofstream f(active_history_path(),
+                        std::ios::binary | std::ios::trunc);
+        if (f) f << "[]";
+    }
+    load_history();
+    g_active_project = root;
+    upsert_project_locked(root, history_size(), true);
+    save_projects_locked();
+    // История в памяти заменена: агент в конце хода не должен записать поверх.
+    g_history_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+}  // namespace
+
+void switch_project_history(const std::string& root) {
+    if (root.empty()) return;
+    std::lock_guard<std::mutex> lk(g_projects_mtx);
+    load_projects_locked();
+    switch_project_locked(root);
+}
+
+Json project_list() {
+    std::lock_guard<std::mutex> lk(g_projects_mtx);
+    load_projects_locked();
+    Json projects = g_projects.get("projects");
+    if (!projects.is_array()) projects = Json::array();
+    const size_t active_messages = history_size();
+    for (size_t i = 0; i < projects.size(); ++i) {
+        Json& e = projects.at(i);
+        if (e.get("root").as_string_or("") == g_active_project)
+            e.set("messages", Json(static_cast<long long>(active_messages)));
+    }
+    // Свежие сверху: список маленький, сортировка по индексам.
+    std::vector<std::pair<long long, size_t>> order;
+    order.reserve(projects.size());
+    for (size_t i = 0; i < projects.size(); ++i)
+        order.emplace_back(projects.at(i).get("last_used").as_int(0), i);
+    std::sort(order.begin(), order.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    Json sorted = Json::array();
+    for (const auto& o : order) sorted.push_back(projects.at(o.second));
+
+    Json out = Json::object();
+    out.set("active", Json(g_active_project));
+    out.set("projects", sorted);
+    return out;
+}
+
+bool remove_project(const std::string& root) {
+    if (root.empty()) return false;
+    std::lock_guard<std::mutex> lk(g_projects_mtx);
+    load_projects_locked();
+    if (root == g_active_project) return false;  // сначала переключиться
+    std::error_code ec;
+    fs::remove(project_history_path(root), ec);
+    Json projects = g_projects.get("projects");
+    Json kept = Json::array();
+    if (projects.is_array()) {
+        for (size_t i = 0; i < projects.size(); ++i) {
+            if (projects.at(i).get("root").as_string_or("") == root) continue;
+            kept.push_back(projects.at(i));
+        }
+    }
+    g_projects.set("projects", kept);
+    save_projects_locked();
+    return true;
+}
+
+namespace {
+
 std::string read_file(const std::string& path, std::string* err) {
     std::ifstream f(path, std::ios::binary);
     if (!f) { if (err) *err = "cannot open: " + path; return {}; }
@@ -106,6 +379,16 @@ std::string rel_to(const std::string& root, const fs::path& p) {
     fs::path r = fs::relative(p, fs::path(root), ec);
     if (ec) return p.string();
     return r.string();
+}
+
+// Аргумент по основному имени или алиасу: модели из других харнессов
+// присылают file_path/old_string/cmd вместо path/old/command, и без этого
+// вызов падал бы на «missing path», тратя шаг.
+std::string arg_str(const Json& a, const std::string& key,
+                    const std::string& alias = std::string()) {
+    std::string v = json_string(a, key);
+    if (v.empty() && !alias.empty()) v = json_string(a, alias);
+    return v;
 }
 
 std::string ask_sudo_password(const std::string& command) {
@@ -138,8 +421,36 @@ std::string ask_sudo_password(const std::string& command) {
     return ask.password;
 }
 
+// Уточняющий вопрос пользователю через штатный диалог хоста. Пусто при
+// отмене/недоступности диалога.
+std::string ask_user_question(const std::string& question) {
+    if (!g_api || !g_host) return "";
+    if (offsetof(LlamaHostApi, dialog_input) > (size_t)g_api->size) return "";
+    if (!g_api->dialog_input) return "";
+
+    struct Ask {
+        std::mutex mtx;
+        std::condition_variable cv;
+        std::string text;
+        bool done = false;
+    } ask;
+
+    g_api->dialog_input(g_host, "Вопрос агента", question.c_str(), "", 0,
+                        [](void* ud, const char* text) {
+                            auto* a = static_cast<Ask*>(ud);
+                            std::lock_guard<std::mutex> lk(a->mtx);
+                            a->text = text ? text : "";
+                            a->done = true;
+                            a->cv.notify_one();
+                        }, &ask);
+
+    std::unique_lock<std::mutex> lk(ask.mtx);
+    ask.cv.wait_for(lk, std::chrono::minutes(5), [&]{ return ask.done; });
+    return ask.text;
+}
+
 ToolResult tool_bash(const Json& a, const std::string& root) {
-    std::string cmd = json_string(a, "command");
+    std::string cmd = arg_str(a, "command", "cmd");
     if (cmd.empty()) return {"error: missing command", true};
 
     // Команды выполняются в корне проекта.
@@ -153,11 +464,14 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         cmd = "cd '" + esc + "' && (" + cmd + ")";
     }
 
-    int timeout_ms = 30000;
+    int timeout_ms = 120000;
     if (const char* e = std::getenv("TIM_CODER_BASH_TIMEOUT")) {
         try { timeout_ms = std::stoi(e) * 1000; } catch (...) {}
-        if (timeout_ms <= 0) timeout_ms = 30000;
     }
+    const long long arg_timeout = json_int(a, "timeout_ms", 0);
+    if (arg_timeout > 0) timeout_ms = static_cast<int>(arg_timeout);
+    if (timeout_ms < 1000) timeout_ms = 1000;
+    if (timeout_ms > 900000) timeout_ms = 900000;
 
     // Определяем, нужен ли sudo (слово "sudo" как отдельный токен).
     bool needs_sudo = false;
@@ -299,7 +613,7 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
 }
 
 ToolResult tool_read(const Json& a, const std::string& root) {
-    std::string path = json_string(a, "path");
+    std::string path = arg_str(a, "path", "file_path");
     if (path.empty()) return {"error: missing path", true};
     std::string err;
     std::string content = read_file(resolve(root, path).string(), &err);
@@ -324,7 +638,7 @@ ToolResult tool_read(const Json& a, const std::string& root) {
 }
 
 ToolResult tool_write(const Json& a, const std::string& root) {
-    std::string path = json_string(a, "path");
+    std::string path = arg_str(a, "path", "file_path");
     if (path.empty()) return {"error: missing path", true};
     std::string content = json_string(a, "content");
     fs::path full = resolve(root, path);
@@ -337,10 +651,11 @@ ToolResult tool_write(const Json& a, const std::string& root) {
 }
 
 ToolResult tool_edit(const Json& a, const std::string& root) {
-    std::string path = json_string(a, "path");
-    std::string old_s = json_string(a, "old");
-    std::string new_s = json_string(a, "new");
-    bool all = a.get("replace_all").as_bool(false);
+    std::string path = arg_str(a, "path", "file_path");
+    std::string old_s = arg_str(a, "old", "old_string");
+    std::string new_s = arg_str(a, "new", "new_string");
+    bool all = a.get("replace_all").as_bool(false) ||
+               a.get("replaceAll").as_bool(false);
     if (path.empty()) return {"error: missing path", true};
     std::string content = read_file(resolve(root, path).string(), nullptr);
     if (old_s.empty()) return {"error: old string is empty", true};
@@ -631,8 +946,6 @@ ToolResult tool_rag_query(const Json& a, const std::string& root) {
     return {os.str(), false};
 }
 
-static const std::string MEMORY_SCOPE = "plugin:tim_coder:memory";
-
 ToolResult tool_memory_search(const Json& a, const std::string& root) {
     (void)root;
     if (!rag_search_ex) {
@@ -644,7 +957,7 @@ ToolResult tool_memory_search(const Json& a, const std::string& root) {
     if (k <= 0) k = 5;
     if (k > 20) k = 20;
 
-    std::string resp = rag_search_ex(MEMORY_SCOPE, query, k, "");
+    std::string resp = rag_search_ex(kMemoryScope, query, k, "");
     tim::Json j;
     std::string perr;
     if (!tim::Json::parse(resp, j, &perr)) {
@@ -695,7 +1008,7 @@ ToolResult tool_memory_index(const Json& a, const std::string& root) {
         if (e.path().extension() != ".log") continue;
         std::string abs = fs::weakly_canonical(e.path(), ec).string();
         if (ec || abs.empty()) abs = fs::absolute(e.path()).string();
-        std::string resp = rag_index_document_ex(MEMORY_SCOPE, abs, "");
+        std::string resp = rag_index_document_ex(kMemoryScope, abs, "");
         tim::Json j;
         std::string perr;
         bool file_ok = false;
@@ -911,7 +1224,7 @@ SessionLogInfo parse_session_log(const std::string& content) {
     return info;
 }
 
-ToolResult resume_session(const std::string& name) {
+ToolResult resume_session(const std::string& name, bool switch_project) {
     if (name.empty()) return {"error: missing session filename", true};
 
     fs::path p = fs::path(data_dir) / "tim_coder" / "sessions" / name;
@@ -984,12 +1297,21 @@ ToolResult resume_session(const std::string& name) {
     // и брал тот же мьютекс повторно (deadlock).
     save_history();
 
-    if (request_resume_session) request_resume_session(name, info.root);
+    if (request_resume_session)
+        request_resume_session(name, switch_project ? info.root : std::string());
 
     std::ostringstream out;
     out << "resumed session " << name << ": " << restored.size()
         << " messages restored";
-    if (!info.root.empty()) out << ", project root: " << info.root;
+    if (!info.root.empty()) {
+        if (switch_project) {
+            out << ", project root switched to: " << info.root;
+        } else {
+            out << ", project root of that session: " << info.root
+                << " (current project is unchanged; the Sessions window can "
+                   "switch after confirmation)";
+        }
+    }
     return {out.str(), false};
 }
 
@@ -1012,16 +1334,23 @@ ToolResult tool_session_list(const Json& a, const std::string& root) {
     os << "[sessions: " << files.size() << "]";
     for (const auto& fn : files) {
         os << "\n- " << fn;
-        // Извлекаем первую строку user_message для удобства.
+        // Первая строка user_message и проект сессии: без root легко
+        // перепутать сессии разных проектов (resume тогда «уводит» работу).
         std::ifstream f(base / fn);
         std::string line;
+        std::string root;
+        std::string first;
         while (std::getline(f, line)) {
-            if (line.rfind("user_message: ", 0) == 0) {
-                std::string msg = line.substr(14);
-                if (msg.size() > 80) msg = msg.substr(0, 80) + "...";
-                os << "  (" << msg << ")";
-                break;
-            }
+            if (line.rfind("root: ", 0) == 0 && root.empty())
+                root = line.substr(6);
+            if (line.rfind("user_message: ", 0) == 0 && first.empty())
+                first = line.substr(14);
+            if (!root.empty() && !first.empty()) break;
+        }
+        if (!root.empty()) os << "  [root: " << root << "]";
+        if (!first.empty()) {
+            if (first.size() > 80) first = first.substr(0, 80) + "...";
+            os << "  (" << first << ")";
         }
     }
     return {os.str(), false};
@@ -1043,6 +1372,99 @@ ToolResult tool_session_new(const Json& a, const std::string& root) {
     // бы писать в старый лог, а счётчик Sessions не увеличивался.
     if (request_new_session) request_new_session();
     return {"started new session (history cleared, new log on next message)", false};
+}
+
+// План многошаговой задачи: модель перезаписывает чек-лист по ходу работы,
+// а окно плагина показывает его пользователю.
+ToolResult tool_todo(const Json& a, const std::string& root) {
+    (void)root;
+    std::lock_guard<std::mutex> lk(g_plan_mtx);
+    const Json& items = a.get("items");
+    if (items.is_array()) {
+        Json plan = Json::array();
+        for (size_t i = 0; i < items.size(); ++i) {
+            const Json& it = items.at(i);
+            std::string text;
+            std::string status = "pending";
+            if (it.is_string()) {
+                text = it.as_string();
+            } else if (it.is_object()) {
+                text = it.get("text").as_string_or("");
+                status = it.get("status").as_string_or("pending");
+            }
+            if (text.empty()) continue;
+            if (status != "done" && status != "in_progress") status = "pending";
+            Json e = Json::object();
+            e.set("text", Json(text));
+            e.set("status", Json(status));
+            plan.push_back(e);
+        }
+        g_plan = plan;
+        save_plan_locked();
+    }
+    return {render_plan_locked(), false};
+}
+
+int clear_saved_sessions(bool clear_memory) {
+    std::error_code ec;
+    int removed = 0;
+    const fs::path dir = fs::path(data_dir) / "tim_coder";
+
+    // Логи сессий: именно они наполняют список Sessions.
+    const fs::path sessions = dir / "sessions";
+    if (fs::is_directory(sessions, ec)) {
+        for (auto& e : fs::directory_iterator(sessions, ec)) {
+            if (e.is_regular_file() && fs::remove(e.path(), ec)) ++removed;
+        }
+    }
+
+    // Сохранённые состояния сессий (session_state*.json): resume иначе
+    // возвращал бы историю уже удалённых сессий.
+    if (fs::is_directory(dir, ec)) {
+        for (auto& e : fs::directory_iterator(dir, ec)) {
+            const std::string fn = e.path().filename().string();
+            if (fn.rfind("session_state", 0) == 0 &&
+                e.path().extension() == ".json") {
+                if (fs::remove(e.path(), ec)) ++removed;
+            }
+        }
+    }
+
+    // Архив сжатого контекста (файлы по каталогам сессий).
+    removed += static_cast<int>(fs::remove_all(dir / "archive", ec));
+
+    // План задачи относится к текущей работе — сбрасываем вместе с сессиями.
+    {
+        std::lock_guard<std::mutex> lk(g_plan_mtx);
+        g_plan = Json::array();
+        fs::remove(dir / "plan.json", ec);
+    }
+
+    // Истории проектов удаляем, но список проектов (их корни) оставляем:
+    // пользователь должен иметь возможность выбрать их снова.
+    {
+        std::lock_guard<std::mutex> lk(g_projects_mtx);
+        load_projects_locked();
+        fs::remove_all(projects_dir(), ec);
+        Json projects = g_projects.get("projects");
+        if (projects.is_array()) {
+            for (size_t i = 0; i < projects.size(); ++i)
+                projects.at(i).set("messages",
+                                   Json(static_cast<long long>(0)));
+            g_projects.set("projects", projects);
+        }
+        save_projects_locked();
+    }
+
+    // RAG-индексы: архив принадлежит удалённым сессиям и чистится всегда.
+    // Долговременная память (memory_search) — накопленные знания, поэтому
+    // её трогаем только по явному выбору пользователя: иначе «очистка
+    // списка сессий» выглядит как «агент поглупел».
+    if (rag_scope_clear) {
+        if (clear_memory) rag_scope_clear(kMemoryScope);
+        rag_scope_clear(kArchiveScope);
+    }
+    return removed;
 }
 
 // --- Архив контекста (результат сжатия) ---
@@ -1159,10 +1581,99 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
 }
 
 
+// Уточняющий вопрос пользователю: лучше спросить, чем угадать не то.
+ToolResult tool_ask_user(const Json& a) {
+    const std::string q = arg_str(a, "question", "prompt");
+    if (q.empty()) return {"error: missing question", true};
+    if (!g_api || !g_host)
+        return {"error: user dialog is not available in this host", true};
+    const std::string answer = ask_user_question(q);
+    if (answer.empty())
+        return {"user did not answer (dialog cancelled or unavailable)", true};
+    return {"user answer: " + answer, false};
+}
+
+// Headless-браузер хоста (Chromium): рендер страницы с исполнением JS,
+// текст/структура и консоль (аналог devtools). Ответ хоста уже JSON.
+ToolResult tool_web_render(const Json& a) {
+    if (!site_parse) {
+        return {"error: this host does not provide the headless browser",
+                true};
+    }
+    const std::string url = json_string(a, "url");
+    if (url.empty()) return {"error: missing url", true};
+
+    Json opts = Json::object();
+    opts.set("include_text", Json(a.get("include_text").as_bool(true)));
+    opts.set("include_structure",
+             Json(a.get("include_structure").as_bool(false)));
+    opts.set("include_console",
+             Json(a.get("include_console").as_bool(true)));
+    opts.set("keep_html", Json(a.get("keep_html").as_bool(false)));
+    const long long timeout = json_int(a, "timeout_ms", 30000);
+    if (timeout > 0) opts.set("timeout_ms", Json(timeout));
+    const long long max_text = json_int(a, "max_text_chars", 20000);
+    if (max_text > 0) opts.set("max_text_chars", Json(max_text));
+
+    const std::string resp = site_parse(url, opts.dump());
+    Json j;
+    std::string perr;
+    if (Json::parse(resp, j, &perr) && !j.get("ok").as_bool(false)) {
+        const std::string err = j.get("error").as_string();
+        return {"error: headless browser failed: " +
+                    (err.empty() ? resp : err),
+                true};
+    }
+    return {resp, false};
+}
+
+// Интерактивный браузер: сценарий действий в одной сессии. В отличие от
+// web_render умеет кликать, вводить текст и выполнять JS на залогиненной
+// странице; консоль и исключения возвращаются в ответе.
+ToolResult tool_browser(const Json& a) {
+    if (!browser_open || !browser_run || !browser_close) {
+        return {"error: this host does not provide the interactive browser",
+                true};
+    }
+    Json script = Json::array();
+    const std::string url = json_string(a, "url");
+    if (!url.empty()) {
+        Json g = Json::object();
+        g.set("action", Json(std::string("goto")));
+        g.set("url", Json(url));
+        script.push_back(g);
+    }
+    const Json& actions = a.get("actions");
+    if (actions.is_array()) {
+        for (size_t i = 0; i < actions.size(); ++i)
+            script.push_back(actions.at(i));
+    }
+    if (script.size() == 0) {
+        return {"error: nothing to do (pass url or actions)", true};
+    }
+
+    long long timeout = json_int(a, "timeout_ms", 60000);
+    if (timeout < 1000) timeout = 1000;
+    if (timeout > 300000) timeout = 300000;
+
+    void* handle = browser_open("", "{}");
+    if (!handle) return {"error: cannot start the browser session", true};
+    const std::string resp =
+        browser_run(handle, script.dump(), static_cast<int>(timeout));
+    browser_close(handle);
+
+    Json parsed;
+    std::string perr;
+    if (Json::parse(resp, parsed, &perr) && !parsed.get("ok").as_bool(false)) {
+        return {resp, true};
+    }
+    return {resp, false};
+}
+
 // Генерация изображения через возможность хоста (image_generate_*).
 // Асинхронный ABI ждём короткими кусками: так видна кнопка Стоп и не
 // блокируется отмена. Сам файл сохраняет хост, плагин только просит.
-ToolResult tool_generate_image(const Json& a) {
+ToolResult tool_generate_image(const Json& a, const std::string& root) {
     if (!g_api || !g_host) {
         return {"error: host API is not available", true};
     }
@@ -1178,13 +1689,40 @@ ToolResult tool_generate_image(const Json& a) {
         return {"error: missing prompt", true};
     }
 
+    /* image превращает генерацию в редактирование. Если хост не умеет
+     * edit, честно отказываем: нельзя сгенерировать «похожее» и выдать
+     * это за правку исходника. */
+    const std::string image = json_string(a, "image");
+    const bool edit = !image.empty();
+    if (edit) {
+        const std::size_t edit_needed =
+            offsetof(LlamaHostApi, image_edit_start) + sizeof(void*);
+        if (g_api->size < edit_needed || !g_api->image_edit_start) {
+            return {"error: this host does not support image editing; the reference was NOT used and no image was generated", true};
+        }
+    }
+
     Json req = Json::object();
     req.set("prompt", Json(prompt));
     const std::string size = json_string(a, "size");
     if (!size.empty()) req.set("size", Json(size));
+    if (edit) {
+        if (image.rfind("http://", 0) == 0 || image.rfind("https://", 0) == 0 ||
+            image.rfind("data:", 0) == 0) {
+            req.set("reference_url", Json(image));
+        } else {
+            /* Относительный путь модель понимает от корня проекта (там
+             * работает bash), а не от CWD процесса хоста. */
+            fs::path ref(image);
+            if (ref.is_relative() && !root.empty()) ref = fs::path(root) / ref;
+            req.set("reference_path", Json(ref.string()));
+        }
+    }
     const std::string request_json = req.dump();
 
-    void* handle = g_api->image_generate_start(g_host, request_json.c_str());
+    void* handle = edit
+        ? g_api->image_edit_start(g_host, request_json.c_str())
+        : g_api->image_generate_start(g_host, request_json.c_str());
     if (!handle) {
         return {"error: image generation was rejected (check [image] settings and the host log)", true};
     }
@@ -1273,8 +1811,8 @@ ToolResult tool_generate_image(const Json& a) {
 
 std::vector<ToolSpec> tool_specs() {
     return {
-        {"bash", "Run a shell command in the project root. Returns stdout+stderr and exit code.",
-         R"({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]})"},
+        {"bash", "Run a shell command in the project root. Returns stdout+stderr and exit code. Optional timeout_ms (default 120000, max 900000).",
+         R"({"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]})"},
         {"read", "Read a file with line numbers. Optional offset/limit (0-based offset).",
          R"({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]})"},
         {"write", "Write (overwrite) a file with the given content.",
@@ -1299,12 +1837,20 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"query":{"type":"string"},"archive_id":{"type":"string"},"session":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"},"all_sessions":{"type":"boolean"}}})"},
          {"session_list", "List saved session logs (filenames + first user message).",
           R"({"type":"object","properties":{}})"},
-         {"session_resume", "Resume an earlier session: restore its history and switch the project root to the one recorded in its log.",
+         {"session_resume", "Resume an earlier session: restore its history and keep writing to its log. The project root is not changed automatically; the session's root is reported.",
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
-          {"generate_image", "Generate an image from a text prompt using the host's configured image model. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
-           R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"}},"required":["prompt"]})"},
+          {"ask_user", "Ask the user a clarifying question (blocking dialog). Use only when the task is ambiguous and guessing would do the wrong thing; do not ask about facts you can check yourself.",
+           R"({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})"},
+          {"todo", "Keep the plan of a multi-step task. Pass items (array of {text,status}, status: pending|in_progress|done) to set/update the whole checklist; omit items to read it; pass an empty array to clear it.",
+           R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string"}},"required":["text"]}}}})"},
+          {"web_render", "Open a URL in the host's headless Chromium (JavaScript executes) and return the rendered page: text, optional structure, and the browser console messages (devtools-style errors/warnings). Use it instead of curl for JS-rendered pages or when you need console errors.",
+           R"({"type":"object","properties":{"url":{"type":"string"},"include_text":{"type":"boolean"},"include_structure":{"type":"boolean"},"include_console":{"type":"boolean"},"keep_html":{"type":"boolean"},"timeout_ms":{"type":"integer"},"max_text_chars":{"type":"integer"}},"required":["url"]})"},
+          {"browser", "Interactive headless Chromium session: open url and/or run actions, then return results, browser console, JS exceptions and network responses. actions: [{action:'goto',url},{action:'wait',ms},{action:'wait_load'},{action:'wait_for',selector,timeout_ms},{action:'click',selector},{action:'fill',selector,value},{action:'cookie',name,value,url},{action:'eval',expr},{action:'text'},{action:'html',selector?},{action:'screenshot',path?}]. Use it for logged-in UI checks and devtools-style debugging.",
+           R"({"type":"object","properties":{"url":{"type":"string"},"actions":{"type":"array","items":{"type":"object"}},"timeout_ms":{"type":"integer"}}})"},
+          {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
+           R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
     };
 }
 
@@ -1393,11 +1939,20 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_list") r = tool_session_list(args, root);
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
-    else if (name == "generate_image") r = tool_generate_image(args);
+    else if (name == "ask_user") r = tool_ask_user(args);
+    else if (name == "todo") r = tool_todo(args, root);
+    else if (name == "web_render") r = tool_web_render(args);
+    else if (name == "browser") r = tool_browser(args);
+    else if (name == "generate_image") r = tool_generate_image(args, root);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);
     return r;
+}
+
+bool tool_is_read_only(const std::string& name) {
+    return name == "read" || name == "list" || name == "glob" ||
+           name == "grep";
 }
 
 } // namespace tim

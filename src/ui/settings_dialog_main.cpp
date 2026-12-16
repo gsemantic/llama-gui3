@@ -173,11 +173,17 @@ void SettingsDialog::render() {
             // Check for model change even if settings_modified_ wasn't set
             // (ModelSettingsDialog has its own modified_ flag)
             check_model_changed();
+            if (theme_applied_callback_) {
+                theme_applied_callback_();
+            }
             hide();
         }
         ImGui::SameLine();
         if (ImGui::Button(TR("button.apply"))) {
             apply_settings();
+            if (theme_applied_callback_) {
+                theme_applied_callback_();
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button(TR("button.reset"))) {

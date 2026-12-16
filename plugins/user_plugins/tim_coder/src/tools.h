@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <atomic>
 
 namespace tim {
 
@@ -33,6 +34,10 @@ std::string build_tools_json();
 ToolResult execute_tool(const std::string& name, const Json& args,
                         const std::string& root);
 
+// Безопасно ли выполнять инструмент параллельно с другими: он только
+// читает проект и не меняет общее состояние (read/list/glob/grep).
+bool tool_is_read_only(const std::string& name);
+
 // Запросить пароль sudo у пользователя через host dialog_input (блокирующий).
 // Возвращает пароль или "" при отмене/недоступности.
 std::string ask_sudo_password(const std::string& command);
@@ -49,6 +54,21 @@ extern std::function<std::string(const std::string& scope,
 extern std::function<std::string(const std::string& scope)> rag_scope_info;
 extern std::function<int(const std::string& scope)> rag_scope_clear;
 extern std::function<bool(const std::string& path)> rag_process_document;
+
+// Headless-браузер хоста (Chromium): рендер URL с исполнением JS, текст,
+// структура и консоль страницы (devtools-подобно). Заполняется
+// plugin_main при init; пустая функция = хост не поддерживает.
+extern std::function<std::string(const std::string& url,
+                                 const std::string& opts_json)> site_parse;
+
+// Интерактивный браузер хоста (CDP): открыть сессию, выполнить сценарий
+// действий (goto/click/fill/eval/screenshot), закрыть. Заполняется
+// plugin_main при init; пустые функции = хост не поддерживает.
+extern std::function<void*(const std::string& url,
+                           const std::string& opts_json)> browser_open;
+extern std::function<std::string(void* handle, const std::string& script_json,
+                                 int timeout_ms)> browser_run;
+extern std::function<void(void* handle)> browser_close;
 
 // Каталог данных хоста (заполняется plugin_main при init).
 extern std::string data_dir;
@@ -84,10 +104,12 @@ struct SessionLogInfo {
 SessionLogInfo parse_session_log(const std::string& content);
 
 // Загрузить сессию по имени лог-файла: восстановить историю (из
-// сохранённого состояния, иначе из лога), переключить project root и
-// активную сессию. Используется инструментом session_resume и кнопкой
-// Resume в окне Sessions.
-ToolResult resume_session(const std::string& name);
+// сохранённого состояния, иначе из лога) и закрепить её как активную.
+// Project root по умолчанию НЕ меняется: работа продолжается в текущем
+// проекте, а root из лога только показывается. switch_project=true
+// явно переключает корень на записанный в логе (кнопка Resume в окне
+// Sessions после подтверждения пользователя).
+ToolResult resume_session(const std::string& name, bool switch_project = false);
 
 // Хост и API (заполняются plugin_main при init) — для dialog_input и т.п.
 extern LlamaPluginHost* g_host;
@@ -96,9 +118,38 @@ extern const LlamaHostApi* g_api;
 // История диалога (память между запросами) — общая для плагина.
 extern Json g_history;
 extern std::mutex g_history_mtx;
+// Счётчик подмен истории вне агент-цикла (resume / new session / проект).
+extern std::atomic<unsigned long long> g_history_generation;
 
 // Сохранить/загрузить историю диалога в локальный файл (session_state.json).
 void save_history();
 void load_history();
+
+// План текущей задачи (инструмент todo): JSON-массив объектов
+// {"text": "...", "status": "pending|in_progress|done"}. Пустой массив —
+// плана нет. Потокобезопасно: окно плагина читает его из UI-потока.
+Json plan_snapshot();
+// Загрузить план с диска (зовётся plugin_main при init).
+void load_plan();
+
+// Переключить активный проект: текущая история сохраняется в projects/<id>.json,
+// загружается история выбранного проекта. Звать при смене tim_coder.project_root
+// (в начале хода и по кнопке в окне плагина).
+void switch_project_history(const std::string& root);
+
+// Список проектов для UI: {"active": "...", "projects":[{root,messages,last_used}]}.
+Json project_list();
+
+// Удалить проект из списка вместе с его сохранённой историей. Активный
+// проект удалить нельзя (сначала переключитесь). false — отказ.
+bool remove_project(const std::string& root);
+
+// Удалить все сохранённые сессии: логи, session_state*.json, архив
+// контекста и RAG-индекс архива. clear_memory=true дополнительно чистит
+// долговременную память (memory_search) — по умолчанию она сохраняется:
+// это накопленные знания, а не «список сессий».
+// Текущую историю в памяти не трогает. Возвращает число удалённых
+// файлов/записей каталогов.
+int clear_saved_sessions(bool clear_memory = false);
 
 } // namespace tim

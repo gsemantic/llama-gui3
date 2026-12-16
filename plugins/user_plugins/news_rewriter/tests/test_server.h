@@ -58,18 +58,20 @@ public:
 
     // Дополнительные маршруты: путь → тело. Основной body_ остаётся fallback'ом.
     void add_route(const std::string& path, const std::string& body,
-                   const std::string& content_type = "text/plain") {
+                   const std::string& content_type = "text/plain",
+                   int status = 200) {
         std::lock_guard<std::mutex> lock(routes_mutex_);
-        routes_[path] = Route{body, content_type};
+        routes_[path] = Route{body, content_type, status};
     }
 
     // Маршрут для конкретного метода (GET/POST): приоритетнее add_route.
     // Нужен, когда GET-поиск и POST-создание идут на один путь (wp/v2/posts).
     void add_route_method(const std::string& method, const std::string& path,
                           const std::string& body,
-                          const std::string& content_type = "text/plain") {
+                          const std::string& content_type = "text/plain",
+                          int status = 200) {
         std::lock_guard<std::mutex> lock(routes_mutex_);
-        method_routes_[method + " " + path] = Route{body, content_type};
+        method_routes_[method + " " + path] = Route{body, content_type, status};
     }
 
     int port() const { return port_; }
@@ -99,6 +101,7 @@ private:
     struct Route {
         std::string body;
         std::string content_type;
+        int status = 200;
     };
 
     std::string request_path(const std::string& req) const {
@@ -151,13 +154,13 @@ private:
                 if (im != method_routes_.end()) {
                     body = im->second.body;
                     ctype = im->second.content_type;
-                    status = 200;
+                    status = im->second.status;
                 } else {
                     const auto it = routes_.find(request_path(req));
                     if (it != routes_.end()) {
                         body = it->second.body;
                         ctype = it->second.content_type;
-                        status = 200;
+                        status = it->second.status;
                     }
                 }
             }

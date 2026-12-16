@@ -5,6 +5,7 @@
 #include "compaction.h"
 #include "escalation.h"
 #include "json.h"
+#include "llm.h"
 #include "tools.h"
 #include "toolcall_text.h"
 
@@ -96,6 +97,30 @@ int main() {
                             std::istreambuf_iterator<char>());
         check(content == "y y y", "edit all replaced every occurrence");
     }
+    // argument aliases: модели из других харнессов шлют file_path/old_string
+    {
+        tim::ToolResult w = tim::execute_tool(
+            "write",
+            parse_args(R"({"file_path":"alias.txt","content":"hello old world"})"),
+            root);
+        check(!w.is_error && fs::exists(root + "/alias.txt"),
+              "write accepts file_path");
+        tim::ToolResult r =
+            tim::execute_tool("read", parse_args(R"({"file_path":"alias.txt"})"),
+                              root);
+        check(!r.is_error && r.text.find("hello old world") != std::string::npos,
+              "read accepts file_path");
+        tim::ToolResult e = tim::execute_tool(
+            "edit",
+            parse_args(R"({"file_path":"alias.txt","old_string":"old","new_string":"new"})"),
+            root);
+        check(!e.is_error, "edit accepts old_string/new_string");
+        tim::ToolResult b = tim::execute_tool(
+            "bash", parse_args(R"({"cmd":"echo alias-cmd","timeout_ms":5000})"),
+            root);
+        check(!b.is_error && b.text.find("alias-cmd") != std::string::npos,
+              "bash accepts cmd and timeout_ms");
+    }
     // list
     {
         tim::ToolResult r = tim::execute_tool("list", parse_args(R"({})"), root);
@@ -145,14 +170,26 @@ int main() {
     {
         static std::vector<std::string> pushed;
         static std::string last_request;
+        static std::string last_edit_request;
+        static int generate_calls;
+        static int edit_calls;
         pushed.clear();
         last_request.clear();
+        last_edit_request.clear();
+        generate_calls = 0;
+        edit_calls = 0;
 
         LlamaHostApi api{};
         api.size = sizeof(LlamaHostApi);
         api.free_string = [](LlamaPluginHost*, char* s) { std::free(s); };
         api.image_generate_start = [](LlamaPluginHost*, const char* request) -> void* {
+            ++generate_calls;
             last_request = request ? request : "";
+            return reinterpret_cast<void*>(0x1);
+        };
+        api.image_edit_start = [](LlamaPluginHost*, const char* request) -> void* {
+            ++edit_calls;
+            last_edit_request = request ? request : "";
             return reinterpret_cast<void*>(0x1);
         };
         api.image_generate_wait = [](LlamaPluginHost*, void*, int) -> char* {
@@ -184,6 +221,70 @@ int main() {
               "generate_image sends prompt");
         check(last_request.find("\"size\":\"64x64\"") != std::string::npos,
               "generate_image sends size");
+        check(generate_calls == 1 && edit_calls == 0,
+              "plain generation uses image_generate_start");
+
+        // С референсом: идёт в image_edit_start, а не в generate.
+        {
+            tim::ToolResult re = tim::execute_tool(
+                "generate_image",
+                parse_args(R"({"prompt":"make them reptiloids","image":"/tmp/ref.png"})"),
+                root);
+            check(!re.is_error, "generate_image edit ok");
+            check(edit_calls == 1 && generate_calls == 1,
+                  "edit uses image_edit_start, not generate");
+            check(last_edit_request.find(
+                      "\"reference_path\":\"/tmp/ref.png\"") != std::string::npos,
+                  "edit sends reference_path");
+        }
+        {
+            tim::ToolResult re = tim::execute_tool(
+                "generate_image",
+                parse_args(R"({"prompt":"x","image":"https://example.com/a.png"})"),
+                root);
+            check(!re.is_error && edit_calls == 2, "edit with URL ok");
+            check(last_edit_request.find(
+                      "\"reference_url\":\"https://example.com/a.png\"") !=
+                      std::string::npos,
+                  "edit sends reference_url");
+        }
+        {
+            tim::ToolResult re = tim::execute_tool(
+                "generate_image",
+                parse_args(R"({"prompt":"x","image":"rel/ref.png"})"), root);
+            check(!re.is_error && edit_calls == 3, "edit with relative path ok");
+            check(last_edit_request.find(
+                      "\"reference_path\":\"" + root + "/rel/ref.png\"") !=
+                      std::string::npos,
+                  "relative reference resolves against the project root");
+        }
+
+        // Старый хост без image_edit_start: отказ ДО вызова, и НЕ откат
+        // к генерации без референса.
+        {
+            static int old_generate_calls;
+            old_generate_calls = 0;
+            LlamaHostApi old_edit_api{};
+            old_edit_api.size = offsetof(LlamaHostApi, image_edit_start);
+            old_edit_api.image_generate_start =
+                [](LlamaPluginHost*, const char*) -> void* {
+                ++old_generate_calls;
+                return reinterpret_cast<void*>(0x1);
+            };
+            old_edit_api.image_generate_wait =
+                [](LlamaPluginHost*, void*, int) -> char* {
+                return strdup(
+                    R"({"ok":true,"files":[{"path":"/tmp/x.png"}]})");
+            };
+            old_edit_api.image_generate_cancel = [](LlamaPluginHost*, void*) {};
+            tim::g_api = &old_edit_api;
+            tim::ToolResult ro = tim::execute_tool(
+                "generate_image",
+                parse_args(R"({"prompt":"x","image":"/tmp/ref.png"})"), root);
+            check(ro.is_error, "edit on old host errors");
+            check(old_generate_calls == 0,
+                  "old host does not silently fall back to generate");
+        }
 
         // Старый хост без поля: отказ ДО вызова, а не nullptr-вызов.
         LlamaHostApi old_api{};
@@ -198,7 +299,7 @@ int main() {
     }
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 16, "sixteen tools");
+        check(tim::tool_specs().size() == 20, "twenty tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
@@ -206,6 +307,51 @@ int main() {
               "tools json has archive_search");
         check(tj.find("\"generate_image\"") != std::string::npos,
               "tools json has generate_image");
+        check(tj.find("\"image\":{\"type\":\"string\"}") != std::string::npos,
+              "tools json has image parameter");
+        check(tj.find("\"web_render\"") != std::string::npos,
+              "tools json has web_render");
+        check(tj.find("\"ask_user\"") != std::string::npos,
+              "tools json has ask_user");
+        check(tj.find("\"browser\"") != std::string::npos,
+              "tools json has browser");
+    }
+
+    // browser: без хоста честно сообщает, что недоступен
+    {
+        const tim::ToolResult br = tim::execute_tool(
+            "browser", parse_args(R"({"url":"https://example.com"})"), root);
+        check(br.is_error && br.text.find("interactive browser") != std::string::npos,
+              "browser without host reports unsupported");
+    }
+
+    // ask_user: без вопроса ошибка, без хоста — честный отказ
+    {
+        const tim::ToolResult r = tim::execute_tool(
+            "ask_user", parse_args(R"({"question":"which project?"})"), root);
+        check(r.is_error && r.text.find("dialog is not available") != std::string::npos,
+              "ask_user without host reports unavailable");
+    }
+
+    // headless browser tool: без хоста честно сообщает, что недоступен
+    {
+        const tim::ToolResult wr = tim::execute_tool(
+            "web_render", parse_args(R"({"url":"https://example.com"})"), root);
+        check(wr.is_error && wr.text.find("headless") != std::string::npos,
+              "web_render without host reports unsupported");
+    }
+
+    // параллелить можно только чистые чтения
+    {
+        check(tim::tool_is_read_only("read") &&
+                  tim::tool_is_read_only("grep") &&
+                  tim::tool_is_read_only("glob") &&
+                  tim::tool_is_read_only("list"),
+              "read-only tools are marked parallel-safe");
+        check(!tim::tool_is_read_only("write") &&
+                  !tim::tool_is_read_only("edit") &&
+                  !tim::tool_is_read_only("bash"),
+              "mutating tools are not parallel-safe");
     }
 
     // compaction + archive (offline, deterministic)
@@ -325,6 +471,8 @@ int main() {
                 resumed_root = r;
             };
 
+        // Разбор лога и отсутствие deadlock. Project root при resume НЕ
+        // переключается: в колбэк он приходит пустым.
         const tim::SessionLogInfo info = tim::parse_session_log(log);
         check(info.root == "/home/alex/sites/amedia", "session log root parsed");
         check(info.first_user_message == "first question",
@@ -351,6 +499,9 @@ int main() {
             tim::execute_tool("session_list", tim::Json::object(), root);
         check(lr.text.find("\n- ") != std::string::npos,
               "session_list uses real newlines");
+        // Проект сессии виден в списке: иначе сессии разных проектов путаются.
+        check(lr.text.find("[root: /home/alex/sites/amedia]") != std::string::npos,
+              "session_list shows the session root");
 
         // До фикса resume зависал на повторном захвате g_history_mtx.
         const tim::ToolResult rr =
@@ -358,11 +509,18 @@ int main() {
         check(!rr.is_error, "resume_session ok");
         check(resumed_name == "session_20261209_165423_0.log",
               "resume switches the active session");
-        check(resumed_root == "/home/alex/sites/amedia",
-              "resume switches the project root");
+        check(resumed_root.empty(),
+              "resume does not switch the project root by itself");
+        check(rr.text.find("/home/alex/sites/amedia") != std::string::npos,
+              "resume still reports the session root");
         check(tim::g_history.size() >= 3, "resume loads history into memory");
         check(fs::exists(data + "/tim_coder/session_state.json"),
               "resume persists session state");
+
+        // Явный выбор пользователя (кнопка в окне Sessions) переключает.
+        tim::resume_session("session_20261209_165423_0.log", true);
+        check(resumed_root == "/home/alex/sites/amedia",
+              "resume can switch the project root when asked");
 
         // Сохранённое состояние сессии точнее реконструкции по логу.
         {
@@ -382,6 +540,134 @@ int main() {
         tim::g_history = tim::Json::array();
         tim::data_dir = ".";
         tim::session_id = "default";
+    }
+
+    // todo plan: set / read / clear + snapshot for the UI
+    {
+        tim::data_dir = root + "/data";
+        fs::create_directories(tim::data_dir + "/tim_coder");
+        const tim::ToolResult r = tim::execute_tool(
+            "todo",
+            parse_args(R"({"items":[{"text":"build","status":"done"},{"text":"test","status":"in_progress"},{"text":"fix"}]})"),
+            root);
+        check(!r.is_error && r.text.find("[x] 1. build") != std::string::npos,
+              "todo sets a plan");
+        check(r.text.find("[>] 2. test") != std::string::npos,
+              "todo shows the current item");
+        check(r.text.find("[ ] 3. fix") != std::string::npos,
+              "todo shows pending items");
+        check(tim::plan_snapshot().size() == 3, "todo snapshot has items");
+
+        const tim::ToolResult r2 =
+            tim::execute_tool("todo", parse_args("{}"), root);
+        check(r2.text.find("test") != std::string::npos,
+              "todo without items reads the plan");
+
+        tim::execute_tool("todo", parse_args(R"({"items":[]})"), root);
+        check(tim::plan_snapshot().size() == 0, "todo clears the plan");
+        tim::data_dir = ".";
+    }
+
+    // per-project history: separate conversations + a persistent project list
+    {
+        const std::string data = root + "/data_projects";
+        fs::remove_all(data, ec);
+        fs::create_directories(data + "/tim_coder");
+        tim::data_dir = data;
+        {
+            std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+            tim::g_history = tim::Json::array();
+        }
+
+        tim::switch_project_history("/proj/a");
+        {
+            std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+            tim::g_history.push_back(tim::make_user_message("A question", "[]"));
+        }
+        tim::save_history();
+
+        tim::switch_project_history("/proj/b");
+        check(tim::g_history.size() == 0,
+              "switching to a new project starts an empty history");
+        {
+            std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+            tim::g_history.push_back(tim::make_user_message("B question", "[]"));
+        }
+        tim::save_history();
+
+        tim::switch_project_history("/proj/a");
+        check(tim::g_history.size() == 1 &&
+                  tim::g_history.at(0).get("content").as_string() ==
+                      "A question",
+              "switching back restores the project history");
+
+        const tim::Json list = tim::project_list();
+        check(list.get("active").as_string() == "/proj/a",
+              "project list marks the active project");
+        check(list.get("projects").size() == 2,
+              "project list keeps both projects for later selection");
+
+        check(!tim::remove_project("/proj/a"),
+              "cannot forget the active project");
+        check(tim::remove_project("/proj/b"), "forget removes a project");
+        check(tim::project_list().get("projects").size() == 1,
+              "forgotten project leaves the list");
+
+        tim::data_dir = ".";
+        {
+            std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+            tim::g_history = tim::Json::array();
+        }
+    }
+
+    // user cleanup: all saved sessions (logs, states, archive, RAG scopes)
+    {
+        const std::string data = root + "/data_clear";
+        tim::data_dir = data;
+        fs::create_directories(data + "/tim_coder/sessions");
+        fs::create_directories(data + "/tim_coder/archive/session_x");
+        std::ofstream(data + "/tim_coder/sessions/session_a.log") << "x";
+        std::ofstream(data + "/tim_coder/sessions/session_b.log") << "y";
+        std::ofstream(data + "/tim_coder/session_state.json") << "[]";
+        std::ofstream(data + "/tim_coder/session_state.session_a.json") << "[]";
+        std::ofstream(data + "/tim_coder/archive/session_x/part_0.txt") << "z";
+
+        // Проект в реестре должен пережить очистку (выбрать его снова можно).
+        tim::switch_project_history("/proj/keep");
+
+        int cleared_scopes = 0;
+        std::vector<std::string> scopes;
+        tim::rag_scope_clear = [&](const std::string& s) {
+            ++cleared_scopes;
+            scopes.push_back(s);
+            return 1;
+        };
+        const int removed = tim::clear_saved_sessions();
+        check(removed >= 5, "clear_saved_sessions removes stored entries");
+        check(!fs::exists(data + "/tim_coder/sessions/session_a.log") &&
+                  !fs::exists(data + "/tim_coder/sessions/session_b.log"),
+              "clear removes session logs");
+        check(!fs::exists(data + "/tim_coder/session_state.session_a.json"),
+              "clear removes saved session states");
+        check(!fs::exists(data + "/tim_coder/archive"),
+              "clear removes the context archive");
+        check(cleared_scopes == 1 && scopes.at(0) == tim::kArchiveScope,
+              "clear resets the archive scope but keeps long-term memory");
+
+        cleared_scopes = 0;
+        const int removed2 = tim::clear_saved_sessions(true);
+        (void)removed2;
+        check(cleared_scopes == 2,
+              "clear can also reset memory when explicitly requested");
+
+        const tim::Json kept = tim::project_list();
+        check(kept.get("projects").size() == 1,
+              "clear keeps the project list");
+        check(kept.get("projects").at(0).get("messages").as_int(-1) == 0,
+              "clear resets project message counts");
+
+        tim::rag_scope_clear = nullptr;
+        tim::data_dir = ".";
     }
 
     // textual tool-call parsing (models that don't use native tool_calls)
@@ -462,9 +748,77 @@ doc_
               "json dump keeps valid utf8");
     }
 
-    // escalation: when to retry and how the role reaches request_json
+    // truncation continuation: длина ответа не должна обрывать итог
     {
-        using tim::decide_escalation;
+        check(tim::finish_reason_truncated("length"),
+              "length finish is truncated");
+        check(tim::finish_reason_truncated("max_tokens"),
+              "max_tokens finish is truncated");
+        check(!tim::finish_reason_truncated("stop"),
+              "stop finish is complete");
+        check(tim::merge_continuation("abc", "def") == "abcdef",
+              "continuation appends without overlap");
+        check(tim::merge_continuation("abcdef", "defghi") == "abcdefghi",
+              "continuation merges the repeated tail");
+        check(tim::merge_continuation("", "x") == "x",
+              "continuation handles empty base");
+        check(tim::merge_continuation("abc", "") == "abc",
+              "continuation handles empty add");
+        check(tim::is_retryable_llm_error("http 429 rate limit"),
+              "429 is retryable");
+        check(tim::is_retryable_llm_error("timeout"),
+              "timeout is retryable");
+        check(tim::is_retryable_llm_error("empty stream response"),
+              "empty stream is retryable");
+        check(!tim::is_retryable_llm_error("http 401 unauthorized"),
+              "401 is not retryable");
+        check(!tim::is_retryable_llm_error("no provider"),
+              "no provider is not retryable");
+        check(!tim::is_retryable_llm_error(""),
+              "empty error is not retryable");
+
+        const std::string pad(200, 'a');
+        check(tim::looks_incomplete_answer(pad + " (незакрытая скобка"),
+              "unbalanced prose bracket looks incomplete");
+        check(!tim::looks_incomplete_answer(pad + " (закрытая)"),
+              "balanced prose is complete");
+        check(tim::looks_incomplete_answer(pad + " ```cpp\nint x;"),
+              "unclosed code fence looks incomplete");
+        check(!tim::looks_incomplete_answer(pad + " ```\ncode(\n```"),
+              "brackets inside code do not flag the answer");
+        check(!tim::looks_incomplete_answer("коротко ("),
+              "short text is not flagged");
+    }
+
+    // мультимодальность: вложения уходят в запрос, но не в сохраняемую историю
+    {
+        const std::string att =
+            R"([{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}])";
+        tim::Json msg = tim::make_user_message("смотри", att);
+        check(msg.get("content").is_array(),
+              "attachments make a content array");
+        check(msg.get("content").size() == 2, "text + one image part");
+        tim::Json h = tim::Json::array();
+        h.push_back(msg);
+        tim::Json saved = tim::strip_message_attachments(h);
+        check(saved.at(0).get("content").is_string(),
+              "history keeps only text");
+        check(saved.at(0).get("content").as_string().find("смотри") !=
+                  std::string::npos,
+              "history keeps the text");
+        check(saved.at(0).get("content").as_string().find("base64") ==
+                  std::string::npos,
+              "history drops the image payload");
+        tim::Json plain = tim::make_user_message("hi", "[]");
+        check(plain.get("content").is_string(),
+              "no attachments -> plain string");
+        tim::Json broken = tim::make_user_message("hi", "not json");
+        check(broken.get("content").is_string(),
+              "bad attachments -> plain string");
+    }
+
+    // escalation: when to retry and how the role reaches request_json
+    {        using tim::decide_escalation;
         using tim::with_model_role;
 
         const auto failed =

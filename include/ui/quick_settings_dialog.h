@@ -49,6 +49,7 @@ public:
     void setStopServerCallback(ServerControlCallback cb) { stop_server_callback_ = std::move(cb); }
     void setRestartServerCallback(ServerControlCallback cb) { restart_server_callback_ = std::move(cb); }
     void setModelChangedCallback(ServerControlCallback cb) { model_changed_callback_ = std::move(cb); }
+    void setThemeAppliedCallback(ServerControlCallback cb) { theme_applied_callback_ = std::move(cb); }
 
 private:
     // Вкладки
@@ -85,6 +86,7 @@ private:
     ServerControlCallback stop_server_callback_;
     ServerControlCallback restart_server_callback_;
     ServerControlCallback model_changed_callback_;
+    ServerControlCallback theme_applied_callback_;
 };
 
 } // namespace ui

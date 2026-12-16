@@ -36,6 +36,22 @@ namespace core {
 
 class ImageUsageLedger;
 
+/* Референс для image-to-image: одно входное изображение.
+ *
+ * Почему байты, а не строка URL: хост сам скачивает URL или читает файл и
+ * отправляет провайдеру data-URL. Так MIME и размер проверяются ДО платного
+ * вызова, а хеш содержимого годится для дедупликации. */
+struct ImageReference {
+    enum class Source { none, url, path };
+    Source source = Source::none;
+    std::string url;   // http(s) или data: URL
+    std::string path;  // локальный файл
+    std::string bytes; // заполняется хостом после проверки
+    std::string media_type;
+
+    bool empty() const { return source == Source::none; }
+};
+
 struct ImageRequest {
     std::string prompt;
     /* OpenAI-совместимая схема отдельного поля не имеет, поэтому при
@@ -45,6 +61,7 @@ struct ImageRequest {
     std::string model;   // пусто = модель из настроек
     int n = 1;           // v1 поддерживает только 1
     bool force = false;  // перегенерировать даже при готовом файле
+    ImageReference reference;
 };
 
 struct ImageFileInfo {
@@ -62,6 +79,10 @@ struct ImageResult {
     std::vector<ImageFileInfo> files;
     std::string model;
     std::string provider;
+    /* "generate" или "edit": по этому полю видно, участвовал ли референс.
+     * Подмена одного другим запрещена. */
+    std::string mode;
+    std::string reference_sha256;
     /* nullopt = цена неизвестна. Ноль здесь означал бы «бесплатно»,
      * а это разные утверждения. */
     std::optional<double> cost_usd;
@@ -151,6 +172,9 @@ public:
 
 private:
     std::string resolved_output_dir() const;
+    bool resolve_reference(ImageReference& reference,
+                           const std::atomic<bool>* cancel,
+                           ImageResult& result);
     bool fetch_image(const std::string& url, std::string& out,
                      const std::atomic<bool>* cancel, ImageResult& result);
     bool save_image(const std::string& directory, const std::string& stem,

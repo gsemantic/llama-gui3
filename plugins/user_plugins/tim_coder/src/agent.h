@@ -56,7 +56,8 @@ public:
 
     // Прогоняет сообщение пользователя до конца. Возвращает финальный текст
     // или сообщение об ошибке (начинается с "error: " / "cancelled").
-    std::string run(const std::string& user_message, std::atomic<bool>& cancel);
+    std::string run(const std::string& user_message, std::atomic<bool>& cancel,
+                    const std::string& attachments_json = std::string("[]"));
 
 private:
     LlamaPluginHost* host_;

@@ -6,6 +6,8 @@
 // ConfigStore::patch (та же нормализация, что у форм UI).
 #include "news_tools.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -49,35 +51,48 @@ NewsToolReply fail(std::string text) { return {true, true, std::move(text)}; }
 
 ConfigStore* store_or_null() { return agent_bridge::config_store(); }
 
+// Секреты (пароли приложений, API-ключи) модели не показываем: она может
+// менять их через settings_set, но не должна видеть значения в контексте.
+// Одна функция на чтение и на ответ об изменении: иначе один из путей
+// однажды забудет маскировку.
+void redact_secrets(Json& cfg) {
+    Json sink = cfg.get("sink");
+    if (!sink.is_object()) return;
+    Json params = sink.get("params");
+    if (!params.is_object()) return;
+    bool redacted = false;
+    for (const char* key : {"app_password", "api_key", "password"}) {
+        if (params.contains(key) && !params.get(key).as_string().empty()) {
+            params[key] = "***";
+            redacted = true;
+        }
+    }
+    if (redacted) {
+        sink["params"] = params;
+        cfg["sink"] = sink;
+    }
+}
+
+// Лог для Sink-ов: в консоль хоста, если он есть, иначе в stderr.
+LogFn host_log() {
+    return [](const std::string& msg) {
+        LlamaPluginHost* host = agent_bridge::host();
+        const LlamaHostApi* api = agent_bridge::api();
+        if (host && api && api->log) {
+            api->log(host, LLAMA_LOG_INFO, msg.c_str());
+        } else {
+            std::fprintf(stderr, "%s\n", msg.c_str());
+        }
+    };
+}
+
 // --- settings_get ---------------------------------------------------------
 
 NewsToolReply tool_settings_get(const Json& a) {
     ConfigStore* store = store_or_null();
     if (!store) return fail("error: config store is not initialized");
     Json cfg = store->as_json();
-
-    // Секреты (пароли приложений, API-ключи) модели не показываем: она может
-    // менять их через settings_set, но не должна видеть значения в контексте.
-    {
-        Json sink = cfg.get("sink");
-        if (sink.is_object()) {
-            Json params = sink.get("params");
-            if (params.is_object()) {
-                bool redacted = false;
-                for (const char* key : {"app_password", "api_key", "password"}) {
-                    if (params.contains(key) &&
-                        !params.get(key).as_string().empty()) {
-                        params[key] = "***";
-                        redacted = true;
-                    }
-                }
-                if (redacted) {
-                    sink["params"] = params;
-                    cfg["sink"] = sink;
-                }
-            }
-        }
-    }
+    redact_secrets(cfg);
 
     const std::string section = arg_string(a, "section");
     if (section.empty()) return ok(cfg.dump());
@@ -118,6 +133,7 @@ NewsToolReply tool_settings_set(const Json& a) {
         keys.push(k);
         summary[k] = after.get(k);
     }
+    redact_secrets(summary);
     r["changed"] = keys;
     r["config"] = summary;
     if (changed.empty()) r["note"] = "no values changed";
@@ -341,6 +357,101 @@ NewsToolReply tool_page_fetch(const Json& a) {
     out["headless"] = r.used_headless;
     out["thin_content"] = headless_browser::is_thin_content(r.html);
     out["hint"] = "call page_report with this snapshot_id to see structure";
+    return ok(out.dump());
+}
+
+// --- source_probe ---------------------------------------------------------
+
+// Один адрес → что это: лента, страница-список или отдельная статья.
+// Сеть делает Fetcher (тот же, что у обхода), разбор структуры — recon.
+NewsToolReply tool_source_probe(const Json& a) {
+    const std::string url = arg_string(a, "url");
+    if (url.empty()) return fail("error: 'url' is required");
+
+    ConfigStore* store = store_or_null();
+    if (!store) return fail("error: config store is not initialized");
+    const Config cfg = store->get();
+    NetworkConfig net = cfg.network;
+    if (arg_bool(a, "render", false)) net.headless_enabled = true;
+
+    Fetcher fetcher;
+    if (!fetcher.init()) {
+        return fail("error: HTTP client is unavailable (libcurl not found)");
+    }
+
+    const auto short_text = [](const std::string& s, std::size_t n) {
+        return s.size() <= n ? s : s.substr(0, n) + "…";
+    };
+
+    Json out = Json::object();
+    out["url"] = url;
+
+    // 1) Пробуем как ленту: Fetcher сам разберёт RSS/Atom или найдёт
+    // <link rel=alternate> в HTML-странице.
+    const FetchResult feed = fetcher.fetch(url, "rss", net);
+    if (feed.ok && !feed.items.empty()) {
+        out["kind"] = "feed";
+        out["suggested_type"] = "rss";
+        out["final_url"] = feed.final_url;
+        out["items_total"] = static_cast<int64_t>(feed.items.size());
+        Json sample = Json::array();
+        const std::size_t limit = std::min<std::size_t>(feed.items.size(), 10);
+        for (std::size_t i = 0; i < limit; ++i) {
+            Json it = Json::object();
+            it["title"] = short_text(feed.items[i].title, 160);
+            it["link"] = feed.items[i].link;
+            if (!feed.items[i].pub_date.empty())
+                it["pub_date"] = feed.items[i].pub_date;
+            sample.push(it);
+        }
+        out["items"] = sample;
+        out["hint"] = "это лента: sources add с type=rss";
+        return ok(out.dump());
+    }
+
+    // 2) Не лента: забираем как обычную страницу и смотрим структуру.
+    const FetchResult page = fetcher.fetch(url, "page", net);
+    if (!page.ok) {
+        return fail("error: fetch failed: " +
+                    (page.error.empty() ? std::string("unknown error")
+                                        : page.error));
+    }
+    ReconMeta meta;
+    if (!recon_save(snapshot_dir(), url, page.final_url, page.html,
+                    page.used_headless, &meta)) {
+        return fail("error: cannot save page snapshot to " + snapshot_dir());
+    }
+    const std::string final_url =
+        page.final_url.empty() ? url : page.final_url;
+    const Json report = recon_report(page.html, final_url, SourceExtract{});
+    const bool listing = report.get("list_detected").as_bool(false);
+
+    out["kind"] = listing ? "listing" : "article";
+    out["suggested_type"] = listing ? "page" : "article";
+    out["snapshot_id"] = meta.id;
+    out["final_url"] = final_url;
+    out["list_detected"] = listing;
+    out["title"] = report.get("title").as_string("");
+    out["headless"] = page.used_headless;
+    out["thin_content"] = headless_browser::is_thin_content(page.html);
+    out["items_total"] = report.get("items_total").as_int(0);
+
+    const Json& cands = report.get("candidates");
+    if (cands.is_array()) {
+        Json brief = Json::array();
+        for (std::size_t i = 0; i < cands.size() && i < 5; ++i) {
+            Json c = Json::object();
+            c["strategy"] = cands[i].get("strategy");
+            c["title"] = cands[i].get("title");
+            c["body_chars"] = cands[i].get("body_chars");
+            c["image"] = cands[i].get("image");
+            brief.push(c);
+        }
+        out["candidates"] = brief;
+    }
+    out["hint"] = listing
+        ? "это страница-список/анонсов: sources add с type=page"
+        : "это отдельная статья: sources add с type=article; схему проверь extraction_test";
     return ok(out.dump());
 }
 
@@ -715,6 +826,109 @@ NewsToolReply tool_sink_check(const Json&) {
     return {true, ec ? true : false, out.dump()};
 }
 
+// Готовая статья без источника (копирайт): пишем её в активный приёмник.
+// confirm=false только показывает, что произойдёт: публикация без согласия
+// пользователя запрещена правилами агента.
+NewsToolReply tool_publish_article(const Json& a) {
+    ConfigStore* store = store_or_null();
+    if (!store) return fail("error: config store is not initialized");
+    const Config cfg = store->get();
+
+    const std::string title = arg_string(a, "title");
+    const std::string body = arg_string(a, "body");
+    if (title.empty()) return fail("error: 'title' is required");
+    if (body.empty()) return fail("error: 'body' is required");
+    const bool confirm = arg_bool(a, "confirm", false);
+
+    Article art;
+    const std::string image = arg_string(a, "image");
+    const std::string url = arg_string(a, "url");
+    art.url = url.empty() ? "manual://" + sha256_hex(title).substr(0, 16) : url;
+    art.id = sha256_hex(art.url);
+    art.source = "agent";
+    art.fetched_at = iso8601_now();
+    art.title_original = title;
+    art.title_rewritten = title;
+    art.body_original = body;
+    art.body_rewritten = body;
+    art.language = cfg.rewrite.language;
+    /* Локальный путь в source_image попал бы под resolve_url() и превратился
+     * бы в «URL» от manual://…; картинку передаём приёмнику через
+     * featured_image, а в Article храним только настоящий URL. */
+    if (image.find("://") != std::string::npos) art.source_image = image;
+    art.seo_focus_keyword = arg_string(a, "focus_keyword");
+    art.seo_meta_description = arg_string(a, "meta_description");
+    art.seo_title = arg_string(a, "seo_title");
+    art.content_hash = sha256_hex(title + "\n" + body);
+
+    Storage storage;
+    SinkConfig sink_cfg = cfg.sink;
+    const std::string data_root = agent_bridge::data_root();
+    sink_cfg.data_dir =
+        std::filesystem::path(data_root).parent_path().string();
+    sink_cfg.params["taxonomy_auto_assign"] = cfg.rewrite.taxonomy.auto_assign;
+    sink_cfg.params["internal_related_max"] = cfg.links.internal_related_max;
+    if (!image.empty()) sink_cfg.params["featured_image"] = image;
+    const std::string status = arg_string(a, "status");
+    if (!status.empty()) sink_cfg.params["status"] = status;
+
+    Json out = Json::object();
+    out["ok"] = true;
+    out["sink_type"] = sink_cfg.type;
+    out["title"] = title;
+    out["url"] = art.url;
+    if (!image.empty()) out["image"] = image;
+    out["status"] = sink_cfg.params.get("status").as_string("draft");
+
+    if (!confirm) {
+        out["preview"] = true;
+        out["note"] =
+            "ничего не записано; передай confirm=true после согласия пользователя";
+        return ok(out.dump());
+    }
+
+    /* Каталоги создаются только на реальной записи: preview не должен
+     * оставлять следов на диске. */
+    const std::string storage_root =
+        cfg.sink.output_dir.empty() ? data_root : cfg.sink.output_dir;
+    if (!storage.init_root(storage_root)) {
+        return fail("error: cannot initialize storage at " + storage_root);
+    }
+    out["storage_root"] = storage_root;
+    out["local_article_path"] = storage.article_json_path(art);
+
+    std::unique_ptr<Sink> sink =
+        SinkRegistry::instance().create(sink_cfg, storage, host_log());
+    if (!sink) return fail("error: unknown sink type: " + sink_cfg.type);
+
+    if (!arg_bool(a, "force", false)) {
+        // Как в worker: сначала реальное состояние приёмника, потом
+        // локальный индекс. Иначе ручная статья задвоится на сайте.
+        const Presence p = sink->presence(art);
+        if (p == Presence::Present) {
+            out["skipped"] = "already_in_sink";
+            return ok(out.dump());
+        }
+        if (storage.is_duplicate(art)) {
+            if (p == Presence::Absent) {
+                storage.forget(art);
+            } else {
+                out["skipped"] = "duplicate";
+                out["note"] =
+                    "такая статья уже есть в индексе; force=true переиздаст";
+                return ok(out.dump());
+            }
+        }
+    }
+
+    if (!sink->write(art)) {
+        return fail("error: sink write failed (see host log)");
+    }
+    storage.mark_written(art);
+    out["written"] = true;
+    return ok(out.dump());
+}
+
 } // namespace
 
 std::string news_tools_specs_json() {
@@ -761,6 +975,13 @@ std::string news_tools_specs_json() {
         "Chromium (для SPA/динамических сайтов). Возвращает snapshot_id.",
         R"({"type":"object","properties":{"url":{"type":"string"},"render":{"type":"boolean","description":"Принудительный headless-рендер, исполняет JS"}},"required":["url"]})");
 
+    add("source_probe",
+        "Определить, что находится по адресу: лента (RSS/Atom, в т.ч. найденная "
+        "в HTML), страница-список/анонсов или отдельная статья. Возвращает "
+        "kind, suggested_type, snapshot_id для HTML, число и примеры элементов "
+        "ленты. Используй перед sources add, чтобы не угадывать type.",
+        R"({"type":"object","properties":{"url":{"type":"string"},"render":{"type":"boolean","description":"headless-рендер для динамических страниц"}},"required":["url"]})");
+
     add("page_report",
         "Разобрать снапшот: заголовок, meta/og, headings, кандидаты извлечения "
         "текста/фото/автора, container_candidates (готовые CSS-селекторы "
@@ -805,6 +1026,14 @@ std::string news_tools_specs_json() {
         "password), HTTP (задан ли URL) или local_file (каталог записи).",
         R"({"type":"object","properties":{}})");
 
+    add("publish_article",
+        "Опубликовать ГОТОВУЮ статью без источника (копирайт) в активный "
+        "приёмник. confirm=false (по умолчанию) только показывает план и "
+        "ничего не пишет; confirm=true пишет после согласия пользователя. "
+        "image может быть URL или локальным путём (WordPress-приёмник читает "
+        "локальный файл). status по умолчанию из профиля (обычно draft).",
+        R"({"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string","description":"текст или лёгкий markdown"},"image":{"type":"string","description":"URL или локальный путь иллюстрации"},"url":{"type":"string","description":"канонический URL статьи, необязательно"},"status":{"type":"string","description":"draft|publish|pending|private"},"focus_keyword":{"type":"string"},"meta_description":{"type":"string"},"seo_title":{"type":"string"},"confirm":{"type":"boolean","description":"true = реально записать в приёмник"},"force":{"type":"boolean","description":"переиздать, даже если индекс считает дубликатом"}},"required":["title","body"]})");
+
     return arr.dump();
 }
 
@@ -816,6 +1045,7 @@ NewsToolReply execute_news_tool(const std::string& name,
     if (name == "sources") return tool_sources(a);
     if (name == "crawl") return tool_crawl(a);
     if (name == "page_fetch") return tool_page_fetch(a);
+    if (name == "source_probe") return tool_source_probe(a);
     if (name == "page_report") return tool_page_report(a);
     if (name == "page_search") return tool_page_search(a);
     if (name == "extraction_test") return tool_extraction_test(a);
@@ -823,6 +1053,7 @@ NewsToolReply execute_news_tool(const std::string& name,
     if (name == "diagnose") return tool_diagnose(a);
     if (name == "rewrite_preview") return tool_rewrite_preview(a);
     if (name == "sink_check") return tool_sink_check(a);
+    if (name == "publish_article") return tool_publish_article(a);
     return {};
 }
 

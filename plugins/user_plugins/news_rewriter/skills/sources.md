@@ -25,6 +25,8 @@ Description: Типы источников news_rewriter и как их наст
 ## Правила
 
 - Перед добавлением проверь, нет ли уже такого URL (`sources` list).
+- Тип определяй через `source_probe {"url": "..."}`: `feed` → `rss`,
+  `listing` → `page`, `article` → `article`. Не угадывай.
 - Для динамических сайтов (SPA) сначала включи headless-рендер в секции
   `network` (`headless_enabled`, `browser_path`, `headless_timeout_ms`).
 - Маркеры подбирай по реальной странице и проверяй, а не угадывай.

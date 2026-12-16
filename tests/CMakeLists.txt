@@ -30,6 +30,13 @@ target_link_libraries(test_model_catalog PRIVATE core nlohmann_json::nlohmann_js
 target_include_directories(test_model_catalog PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME ModelCatalog COMMAND test_model_catalog)
 
+# Безопасная сериализация JSON: невалидный UTF-8 не должен бросать исключение
+# через C-ABI плагина (это роняло приложение на web_render).
+add_executable(test_json_safe_dump core/test_json_safe_dump.cpp)
+target_link_libraries(test_json_safe_dump PRIVATE nlohmann_json::nlohmann_json)
+target_include_directories(test_json_safe_dump PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME JsonSafeDump COMMAND test_json_safe_dump)
+
 # Image service: разбор запроса, цена, файлы, дедупликация и ошибки провайдера.
 # Сеть подменяется фейковым транспортом, каталог — временным.
 add_executable(test_image_service core/test_image_service.cpp)
@@ -45,6 +52,15 @@ target_include_directories(test_image_job PRIVATE
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/src/plugins)
 add_test(NAME ImageJob COMMAND test_image_job)
+
+# Интерактивный браузер (CDP over pipe): настоящий headless Chromium на
+# локальном HTML, без сети. Если Chromium не установлен — SKIP (77).
+add_executable(test_browser_session plugins/test_browser_session.cpp)
+target_link_libraries(test_browser_session PRIVATE
+    plugin_core core nlohmann_json::nlohmann_json)
+target_include_directories(test_browser_session PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME BrowserSession COMMAND test_browser_session)
+set_tests_properties(BrowserSession PROPERTIES SKIP_RETURN_CODE 77)
 
 # Переносимый снимок настроек: машинные поля и секреты вычищаются, настройки
 # и провайдеры остаются. Чистая функция, без файлов и сети.

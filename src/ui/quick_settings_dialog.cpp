@@ -79,11 +79,17 @@ void QuickSettingsDialog::render() {
         // Кнопки управления
         if (ImGui::Button("Save")) {
             save_settings();
+            if (theme_applied_callback_) {
+                theme_applied_callback_();
+            }
             hide();
         }
         ImGui::SameLine();
         if (ImGui::Button("Apply")) {
             apply_settings();
+            if (theme_applied_callback_) {
+                theme_applied_callback_();
+            }
         }
         ImGui::SameLine();
         if (ImGui::Button("Reset")) {
@@ -310,10 +316,18 @@ void QuickSettingsDialog::render_ui_tab() {
     auto& display = settings_.display();
 
     // Theme
-    const char* themes[] = {"Dark", "Light", "Auto"};
-    int current_theme = settings_.is_dark_theme() ? 0 : 1;
-    
-    if (ImGui::Combo("Theme", &current_theme, themes, 3)) {
+    const char* themes[] = {"Dark", "Light", "Auto", "Blue Bottle"};
+    int current_theme;
+    switch (settings_.get_theme()) {
+        case llama_gui::core::ThemeType::BlueBottle: current_theme = 3; break;
+        case llama_gui::core::ThemeType::Light:      current_theme = 1; break;
+        case llama_gui::core::ThemeType::Auto:        current_theme = 2; break;
+        case llama_gui::core::ThemeType::Custom:
+        case llama_gui::core::ThemeType::Dark:
+        default:                                       current_theme = 0; break;
+    }
+
+    if (ImGui::Combo("Theme", &current_theme, themes, 4)) {
         settings_.set_theme(static_cast<llama_gui::core::ThemeType>(current_theme));
         settings_modified_ = true;
     }

@@ -313,6 +313,7 @@ require_known_price = false
 | 2026-12-14 | catalog/filter | Проекция models.dev расширена: `modalities` (input/output), `image_input`/`image_output` и полный `cost` сохраняются в кэш и в ABI-JSON `model_info`; кэш получил `projection_version = 2`, и у старого кэша etag не читается, иначе refresh вернул бы 304 и новые поля не появились бы никогда. Селектор чата (`CloudServicesDialog`) больше не показывает image/video/embedding-модели: эвристика по токенам имени + `image_output` из каталога + модель из `[image]`; в поле Model выводится предупреждение, если такая модель всё же выбрана. `test_model_catalog` 12/12, `llama-gui-core` собирается. |
 
 | 2026-12-14 | P4b | Журнал вызовов: `include/core/image_usage.h` + `src/core/image_usage.cpp` — потокобезопасный `ImageUsageLedger` (запись, снимок, стоимость сессии, число изображений, вызовы с неизвестной ценой, очистка). `ImageService` получил необязательный указатель на журнал и пишет туда КАЖДЫЙ реальный вызов провайдера (кэш-попадания не пишутся, неизвестная цена помечена `price_known=false`, а не нулём). Хост передаёт боевой синглтон; в секции «Генерация изображений» показаны расход, лимит, счётчики и последние 10 вызовов, есть очистка журнала (лимит при этом не сбрасывается). `test_image_usage` 1/1, `test_image_service` 20/20, `llama-gui-core` собирается. |
+| 2026-12-16 | P0 (edit) | Пробы Agnes для image-to-image: поле `image` в `/images/generations` принимает http(s) URL и data-URL (PNG/JPEG). Референс реально используется: «шахматный» PNG 64×64 вернулся теми же квадрантами в 1024×1024; фото по URL и его data-URL дали средний цвет, совпадающий с исходником. Невалидный URL → 400 `invalid_request` «media URL could not be downloaded» (не игнорируется). Data-URL до ~2 МБ JSON (PNG 1,5 МБ) принят. `/images/edits` для image-модели отвергнут: 400 «Use /v1/images/generations». Подробный план правки — `docs/IMAGE_EDIT_PLAN.md`. |
 
 ## 15. Ограничения Agnes (проверено запросами)
 
@@ -325,3 +326,5 @@ require_known_price = false
 | `style`, `quality` | Не поддерживаются → `invalid_request`. |
 | `seed` | Принимается без ошибки (влияние на результат не проверялось). |
 | `model`, `prompt` | Работают; image-модели перечислены в `GET /v1/models`. |
+| `image` (референс) | Поддерживается в `/images/generations`: http(s) URL (провайдер скачивает сам) и data-URL (PNG, JPEG проверены). Референс реально участвует в генерации (проверено «шахматным» тестом). Невалидный URL → 400 `invalid_request` «media URL could not be downloaded». Ограничение размера не найдено до ~2 МБ JSON (PNG 1,5 МБ). |
+| `/images/edits` | Для `agnes-image-2.0-flash` не работает: 400 «Model … is an image model. Use /v1/images/generations.» |

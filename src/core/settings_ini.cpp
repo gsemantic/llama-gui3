@@ -136,6 +136,13 @@ void Settings::load_display_settings(const IniParser::Document& doc) {
     set_from_ini(doc, "display", "window_x", display_settings_.window_x);
     set_from_ini(doc, "display", "window_y", display_settings_.window_y);
     set_from_ini(doc, "display", "use_dark_theme", display_settings_.use_dark_theme);
+    {
+        int theme_val = 0;
+        set_from_ini(doc, "display", "theme", theme_val);
+        if (theme_val >= 0) {
+            current_theme_ = static_cast<ThemeType>(theme_val);
+        }
+    }
     set_from_ini(doc, "display", "font_size", display_settings_.font_size);
     set_from_ini(doc, "display", "font_family", display_settings_.font_family);
     set_from_ini(doc, "display", "enable_animation", display_settings_.enable_animation);
@@ -481,6 +488,7 @@ void Settings::save_display_settings(IniParser::Document& doc) const {
     add_to_ini(doc, "display", "window_x", display_settings_.window_x);
     add_to_ini(doc, "display", "window_y", display_settings_.window_y);
     add_to_ini(doc, "display", "use_dark_theme", display_settings_.use_dark_theme);
+    add_to_ini(doc, "display", "theme", static_cast<int>(current_theme_));
     add_to_ini(doc, "display", "font_size", display_settings_.font_size);
     add_to_ini(doc, "display", "font_family", display_settings_.font_family);
     add_to_ini(doc, "display", "enable_animation", display_settings_.enable_animation);

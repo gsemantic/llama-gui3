@@ -178,6 +178,11 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
         }
     });
 
+    // Callback to apply theme (rebuild ImGui style + fonts)
+    settings_dialog_->set_theme_applied_callback([this]() {
+        apply_theme();
+    });
+
     // Set model browse callback for file dialog in settings
     settings_dialog_->setModelBrowseCallback([this](std::function<void(const std::string&)> done) {
         file_dialog_manager_->pick_file("Select Model File", std::move(done), "", "model_files");
@@ -224,6 +229,11 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
             server_manager_->restart_server();
             pending_reconnect_ = true;
         }
+    });
+
+    // Callback to apply theme (rebuild ImGui style + fonts)
+    quick_settings_dialog_->setThemeAppliedCallback([this]() {
+        apply_theme();
     });
 
     // Initialize localization system (Russian is the default language)
@@ -865,7 +875,9 @@ void MainWindow::run() {
 #ifdef USE_OPENGL
         glViewport(0, 0, (int)ImGui::GetIO().DisplaySize.x, (int)ImGui::GetIO().DisplaySize.y);
         // Фон главного окна — зависит от темы
-        if (settings_.is_dark_theme()) {
+        if (settings_.is_blue_bottle_theme()) {
+            glClearColor(0.02f, 0.05f, 0.15f, 1.0f);
+        } else if (settings_.is_dark_theme()) {
             glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
         } else {
             glClearColor(0.85f, 0.85f, 0.85f, 1.0f);
@@ -1573,6 +1585,50 @@ bool MainWindow::init_opengl() {
 }
 
 void MainWindow::setup_imgui_style() {
+    if (settings_.is_blue_bottle_theme()) {
+        // === Тема "blue-bottle": глубокий синий + стеклянные полупрозрачные панели ===
+        ImGui::StyleColorsDark();
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.WindowRounding = 12.0f;
+        style.ChildRounding = 8.0f;
+        style.PopupRounding = 8.0f;
+        style.FrameRounding = 6.0f;
+        style.GrabRounding = 6.0f;
+        style.TabRounding = 6.0f;
+        style.WindowBorderSize = 1.0f;
+        style.ChildBorderSize = 1.0f;
+        style.PopupBorderSize = 1.0f;
+        style.FrameBorderSize = 1.0f;
+
+        // Глубокий синий фоновый слой
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.04f, 0.08f, 0.22f, 0.62f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.06f, 0.10f, 0.26f, 0.55f);
+        style.Colors[ImGuiCol_PopupBg] = ImVec4(0.05f, 0.09f, 0.24f, 0.92f);
+
+        // «Стеклянные» полупрозрачные фреймы + светлая светлая граница (стеклянный блик)
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.22f, 0.40f, 0.35f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.24f, 0.34f, 0.58f, 0.50f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.30f, 0.42f, 0.70f, 0.60f);
+
+        // Светлые тени/подсветки: светлые границы и акценты
+        style.Colors[ImGuiCol_Border] = ImVec4(0.70f, 0.80f, 0.95f, 0.35f);
+        style.Colors[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+
+        // Светлый текст + голубовато-лазурные акценты
+        style.Colors[ImGuiCol_Text] = ImVec4(0.90f, 0.94f, 1.00f, 1.0f);
+        style.Colors[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.62f, 0.78f, 1.0f);
+        style.Colors[ImGuiCol_Header] = ImVec4(0.25f, 0.45f, 0.85f, 0.40f);
+        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.35f, 0.55f, 0.95f, 0.60f);
+        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.40f, 0.60f, 1.00f, 0.70f);
+        style.Colors[ImGuiCol_CheckMark] = ImVec4(0.45f, 0.80f, 1.00f, 1.0f);
+        style.Colors[ImGuiCol_SliderGrab] = ImVec4(0.40f, 0.75f, 1.00f, 0.90f);
+        style.Colors[ImGuiCol_SliderGrabActive] = ImVec4(0.55f, 0.85f, 1.00f, 1.0f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.20f, 0.30f, 0.55f, 0.40f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.30f, 0.45f, 0.75f, 0.60f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.40f, 0.55f, 0.85f, 0.75f);
+        return;
+    }
+
     if (settings_.is_dark_theme()) {
         ImGui::StyleColorsDark();
     } else {
@@ -1834,6 +1890,13 @@ void MainWindow::reload_fonts() {
 
     // Font texture will be rebuilt automatically on next NewFrame()
     // The fonts are already built in load_fonts_with_cyrillic()
+}
+
+void MainWindow::apply_theme() {
+    // Пересобираем стиль ImGui в соответствии с выбранной темой
+    setup_imgui_style();
+    // Перезагружаем шрифты (в теме "blue-bottle" — более «текучий» sans)
+    reload_fonts();
 }
 
 void MainWindow::open_embedding_model_picker(const std::function<void(const std::string&)>& on_result) {

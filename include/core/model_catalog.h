@@ -24,6 +24,7 @@
 #include <functional>
 #include <mutex>
 #include <atomic>
+#include <unordered_map>
 
 namespace llama_gui {
 namespace core {
@@ -60,6 +61,12 @@ struct CatalogModel {
      * text/{input,output}; срезать незнакомые поля значит терять данные
      * при каждом обновлении каталога. */
     std::string cost_json;
+
+    /* Предвычисленные нормализованные имена (normalize_model_name). Каталог
+     * большой (10k+ моделей), и нормализовать их на каждый lookup значило
+     * сжигать CPU в UI-потоке на каждом кадре. */
+    std::string norm_id;
+    std::string norm_name;
 };
 
 /* Результат сопоставления модели хоста с каталогом. */
@@ -221,6 +228,10 @@ private:
     mutable std::mutex mutex_;
     std::vector<CatalogModel> models_;
     std::string etag_;
+    /* Мемоизация сопоставления: UI спрашивает про одну и ту же модель
+     * каждый кадр, а полный перебор каталога недешёв. Ключ включает вид
+     * (cloud/local) и оба аргумента. Сбрасывается при перезагрузке каталога. */
+    mutable std::unordered_map<std::string, CatalogModelInfo> lookup_cache_;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> refreshing_{false};
     std::atomic<bool> refresh_started_{false};

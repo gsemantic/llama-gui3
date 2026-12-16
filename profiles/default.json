@@ -66,19 +66,39 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 0,
+        "context_length": 1000000,
         "enabled": true,
-        "endpoint_url": "https://api.subq.ai/v1",
+        "endpoint_url": "https://api.yenisei.ru/v1",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "subq-savant-latest",
+        "model_id": "yenisei-mana",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "SubQ",
+        "provider_name": "yenisei",
         "reasoning_budget": 7030,
         "reasoning_enabled": true,
         "recent_models": [
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "yenisei-mana",
+                "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-2.5-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "yenisei-max",
+                "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-3.0-flash",
+                "provider_name": "agnes"
+            },
             {
                 "endpoint_url": "https://api.subq.ai/v1",
                 "id": "subq-savant-latest",
@@ -88,16 +108,6 @@
                 "endpoint_url": "https://freemodel.in/v1",
                 "id": "grok-4.7",
                 "provider_name": "freemodel"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-3.0-flash",
-                "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-2.5-flash",
-                "provider_name": "agnes"
             },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1/",
@@ -118,16 +128,6 @@
                 "endpoint_url": "https://api.subq.ai/v1/",
                 "id": "subq-savant-1.4",
                 "provider_name": "SubQ"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-flash",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://api.orcarouter.ai/v1/",
-                "id": "deepseek/deepseek-v4.1-flash-free",
-                "provider_name": "orca"
             }
         ],
         "saved_providers": [
@@ -218,11 +218,22 @@
                 "timeout_ms": 120000,
                 "top_p": -1.0,
                 "use_tor": false
+            },
+            {
+                "endpoint_url": "https://api.deepinfra.com/v1/openai",
+                "max_output_tokens": 1024,
+                "model_id": "yenisei-mana",
+                "name": "deepinfra",
+                "socks5_proxy_host": "127.0.0.1:9050",
+                "temperature": -1.0,
+                "timeout_ms": 300000,
+                "top_p": -1.0,
+                "use_tor": false
             }
         ],
         "socks5_proxy_host": "127.0.0.1:9050",
         "temperature": -1.0,
-        "timeout_ms": 120000,
+        "timeout_ms": 300000,
         "top_p": -1.0,
         "use_tor": false
     },
@@ -234,9 +245,10 @@
         "tim_coder.compact_enabled": "1",
         "tim_coder.compact_keep_turns": "4",
         "tim_coder.compact_threshold": "0.750000",
+        "tim_coder.escalation_role": "",
         "tim_coder.max_steps": "30",
         "tim_coder.model_role": "session",
-        "tim_coder.project_root": ".",
+        "tim_coder.project_root": "/home/alex/projects/anna/",
         "tim_coder.skills_dir": "plugins/tim_coder/skills",
         "tim_coder.textual_tool_calls": "1"
     },
@@ -408,6 +420,20 @@
                 "reasoning": false,
                 "tools": false,
                 "vision": false
+            },
+            {
+                "context": 65536,
+                "kind": "image",
+                "max_output": 0,
+                "model_id": "yenisei-image",
+                "name": "yenisei-image",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "yenisei",
+                "reasoning": false,
+                "tools": false,
+                "vision": false
             }
         ],
         "providers": [
@@ -422,6 +448,12 @@
                 "endpoint_url": "https://apihub.agnes-ai.com/v1",
                 "name": "agnes",
                 "timeout_ms": 120000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_YENISEI",
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "name": "yenisei",
+                "timeout_ms": 300000
             }
         ],
         "roles": [

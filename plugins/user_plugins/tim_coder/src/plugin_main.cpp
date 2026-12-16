@@ -5,6 +5,7 @@
 #include "plugins/plugin_api.h"
 
 #include "agent.h"
+#include "compaction.h"
 #include "tools.h"
 
 #include "imgui.h"
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -41,6 +43,10 @@ struct SessionLogger {
     std::string path;
     bool enabled = false;
     bool session_open = false;
+    // Лог сессии, к которой вернулись через resume: следующий ход должен
+    // дописаться в него, а не создать новый файл (иначе одна сессия
+    // оказывается размазана по двум логам, а session_id — по третьему).
+    std::string pending;
 
     const std::string& log_path() const { return path; }
 
@@ -49,6 +55,12 @@ struct SessionLogger {
         std::lock_guard<std::mutex> lk(mtx);
         if (path.empty()) return std::string();
         return fs::path(path).stem().string();
+    }
+
+    // При следующем ходе открыть существующий лог на дозапись.
+    void set_next_log(const std::string& p) {
+        std::lock_guard<std::mutex> lk(mtx);
+        pending = p;
     }
 
     // Закрыть текущий лог, чтобы следующий ход создал новый файл. Нужно и
@@ -64,6 +76,7 @@ struct SessionLogger {
         enabled = false;
         session_open = false;
         path.clear();
+        pending.clear();
     }
 
     std::string data_dir() const {
@@ -106,10 +119,30 @@ struct SessionLogger {
              << g_session_seq.fetch_add(1) << ".log";
         path = dir + "/" + name.str();
 
-        out.open(path, std::ios::out | std::ios::trunc);
+        // Resume вернул нас в существующую сессию: дописываем её лог.
+        const bool appending = !pending.empty();
+        if (appending) {
+            path = pending;
+            pending.clear();
+        }
+
+        out.open(path, appending ? (std::ios::out | std::ios::app)
+                                 : (std::ios::out | std::ios::trunc));
         if (!out) return false;
         enabled = true;
         session_open = true;
+
+        if (appending) {
+            out << "\n=== turn ===\n";
+            out << "time: " << std::put_time(&tm, "%Y-%m-%d %H:%M:%S") << "\n";
+            out << "user_message: " << user_message << "\n";
+            out << "root: " << root << "\n";
+            out << "skills_dir: " << skills_dir << "\n";
+            out << "max_steps: " << max_steps << "\n";
+            out << "=========================\n\n";
+            out.flush();
+            return false;
+        }
 
         out << "=== tim_coder session ===\n";
         out << "started: " << std::put_time(&tm, "%Y-%m-%d %H:%M:%S") << "\n";
@@ -247,14 +280,29 @@ std::atomic<bool> g_session_pinned{false};
 std::atomic<bool> g_settings_ui_dirty{false};
 // Счётчик подмен истории вне агент-цикла (resume / new session).
 // on_message не перезаписывает историю, если за время хода он изменился.
-std::atomic<unsigned long long> g_history_generation{0};
 
 // Новая сессия: ротация лога, открепление resume и новый каталог архива.
 void switch_to_new_session_log() {
     g_session_logger.rotate();
     g_session_pinned.store(false, std::memory_order_relaxed);
     tim::session_id = "default";
-    g_history_generation.fetch_add(1, std::memory_order_relaxed);
+    tim::g_history_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Пользовательская очистка всех сессий: закрыть текущий лог, удалить логи,
+// сохранённые состояния, архив и их RAG-индексы, очистить историю и начать
+// с чистой новой сессии. Возвращает число удалённых файлов/записей.
+int clear_all_sessions(bool clear_memory) {
+    // Сначала закрываем лог: иначе удаляли бы файл, в который ещё пишем.
+    g_session_logger.rotate();
+    const int removed = tim::clear_saved_sessions(clear_memory);
+    {
+        std::lock_guard<std::mutex> lk(tim::g_history_mtx);
+        tim::g_history = tim::Json::array();
+    }
+    switch_to_new_session_log();
+    tim::save_history();
+    return removed;
 }
 
 std::string get_setting(const std::string& key, const std::string& def) {
@@ -330,18 +378,27 @@ std::string resolve_skills_dir() {
 #endif
 }
 
-char* on_message(LlamaPluginHost* host, const char* user_message, void* user_data) {
-    (void)host; (void)user_data;
+char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
+                     const char* attachments_json) {
+    (void)host;
     if (!g_api || !g_host) return strdup("error: plugin not initialized");
 
     std::lock_guard<std::mutex> lk(g_busy_mutex);
     g_busy.store(true);
     g_cancel.store(false);
+
+    const std::string project_root =
+        get_setting("tim_coder.project_root", ".");
+    // У каждого проекта своя история: при смене корня текущая беседа
+    // сохраняется, а из выбранного проекта загружается его. Делаем это ДО
+    // снимка generation, иначе смена проекта в начале хода выглядела бы как
+    // «историю подменили во время хода» и результат не сохранился бы.
+    tim::switch_project_history(project_root);
     const unsigned long long history_gen_at_start =
-        g_history_generation.load(std::memory_order_relaxed);
+        tim::g_history_generation.load(std::memory_order_relaxed);
 
     tim::AgentConfig cfg;
-    cfg.root = get_setting("tim_coder.project_root", ".");
+    cfg.root = project_root;
     cfg.skills_dir = resolve_skills_dir();
     cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
@@ -429,7 +486,8 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     };
 
     tim::Agent agent(g_host, g_api, cfg);
-    std::string result = agent.run(msg, g_cancel);
+    std::string result = agent.run(
+        msg, g_cancel, attachments_json ? attachments_json : "[]");
 
     // Сохраняем уже сжатую историю и финальный ответ. Так следующий ход
     // начинает с сводки/хвоста, а не с полного старого транскрипта.
@@ -437,7 +495,7 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     // Если во время хода история была заменена (session_resume/session_new),
     // working_history относится к прежнему диалогу и записывать его поверх
     // восстановленной истории нельзя.
-    if (g_history_generation.load(std::memory_order_relaxed) ==
+    if (tim::g_history_generation.load(std::memory_order_relaxed) ==
         history_gen_at_start) {
         std::lock_guard<std::mutex> lk(tim::g_history_mtx);
         if (working_history.is_array()) tim::g_history = working_history;
@@ -483,6 +541,19 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
 
     g_busy.store(false);
     return strdup(result.c_str());
+}
+
+// Обычный вход без вложений и мультимодальный (on_message_ex) с ними.
+char* on_message(LlamaPluginHost* host, const char* user_message,
+                 void* user_data) {
+    (void)user_data;
+    return run_agent_turn(host, user_message, nullptr);
+}
+
+char* on_message_ex(LlamaPluginHost* host, const char* user_message,
+                    const char* attachments_json, void* user_data) {
+    (void)user_data;
+    return run_agent_turn(host, user_message, attachments_json);
 }
 
 void on_stop(LlamaPluginHost* host, void* user_data) {
@@ -560,24 +631,34 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     tim::request_new_session = []() { switch_to_new_session_log(); };
 
     // Возврат к более ранней сессии: pinned session_id сохраняет её архив и
-    // память, а project root переключается на тот, что записан в логе.
+    // память, следующий ход дописывается в её же лог. Project root НЕ
+    // меняем автоматически (иначе одна фраза «resume» уводит работу в другой
+    // проект) — root из лога передаётся, только когда пользователь явно
+    // переключил проект кнопкой в окне Sessions.
     tim::request_resume_session = [](const std::string& session_name,
                                      const std::string& root) {
         g_session_logger.rotate();
         g_session_pinned.store(true, std::memory_order_relaxed);
         tim::session_id = fs::path(session_name).stem().string();
         if (tim::session_id.empty()) tim::session_id = "default";
+        g_session_logger.set_next_log(
+            (fs::path(tim::data_dir) / "tim_coder" / "sessions" / session_name)
+                .string());
         if (!root.empty() && g_api && g_host && g_api->settings_set) {
             if (g_api->settings_set(g_host, "tim_coder.project_root",
                                     root.c_str())) {
                 g_settings_ui_dirty.store(true, std::memory_order_relaxed);
             }
         }
-        g_history_generation.fetch_add(1, std::memory_order_relaxed);
+        tim::g_history_generation.fetch_add(1, std::memory_order_relaxed);
     };
 
     // Восстанавливаем историю диалога из локального файла (если есть).
     tim::load_history();
+    // План прошлой работы (todo) переживает перезапуск.
+    tim::load_plan();
+    // История активного проекта (session_state.json) и реестр проектов.
+    tim::switch_project_history(get_setting("tim_coder.project_root", "."));
 
     // Прокидываем RAG хоста в инструменты (если поддерживается).
     if (api->rag_search_ex)
@@ -616,6 +697,42 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
             return api->rag_process_document(host, path.c_str()) == 1;
         };
 
+    // Headless-браузер хоста (append-only): рендер страницы с JS и консоль,
+    // как в devtools. Без этого агент знал только curl и отказывался от
+    // браузера, хотя хост его умеет.
+    if (api->size >=
+            offsetof(LlamaHostApi, site_parse) + sizeof(api->site_parse) &&
+        api->site_parse) {
+        tim::site_parse = [host, api](const std::string& url,
+                                     const std::string& opts) -> std::string {
+            char* p = api->site_parse(host, url.c_str(), opts.c_str());
+            std::string s = p ? p : "";
+            if (p && api->free_string) api->free_string(host, p);
+            return s;
+        };
+    }
+
+    // Интерактивный браузер хоста (append-only): CDP-сессия с кликами,
+    // вводом и eval для проверки залогиненного UI.
+    if (api->size >=
+            offsetof(LlamaHostApi, browser_open) + sizeof(api->browser_open) &&
+        api->browser_open && api->browser_run && api->browser_close) {
+        tim::browser_open = [host, api](const std::string& url,
+                                       const std::string& opts) -> void* {
+            return api->browser_open(host, url.c_str(), opts.c_str());
+        };
+        tim::browser_run = [host, api](void* h, const std::string& script,
+                                       int timeout_ms) -> std::string {
+            char* p = api->browser_run(host, h, script.c_str(), timeout_ms);
+            std::string s = p ? p : "";
+            if (p && api->free_string) api->free_string(host, p);
+            return s;
+        };
+        tim::browser_close = [host, api](void* h) {
+            api->browser_close(host, h);
+        };
+    }
+
     // Автоиндексация прошлых сессий в RAG при старте (в фоне, чтобы не
     // блокировать init). Делает историю прошлых диалогов доступной через
     // memory_search без ручного вызова memory_index.
@@ -644,6 +761,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     mode.name = "tim_coder";
     mode.display_name = "Tim Coder";
     mode.on_message = on_message;
+    mode.on_message_ex = on_message_ex;
     mode.on_stop = on_stop;
     mode.is_busy = is_busy;
     mode.user_data = nullptr;
@@ -901,8 +1019,98 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
             if (ImGui::BeginTabItem("Sessions")) {
                 ImGui::TextWrapped("Every request is logged in tim_coder/sessions. "
                                    "Resume restores the history of an earlier "
-                                   "session and switches the project root to the "
-                                   "one recorded in its log.");
+                                   "session and keeps writing to its log; the "
+                                   "project root stays as it is unless you "
+                                   "switch it below.");
+                ImGui::Separator();
+                ImGui::TextUnformatted("Projects (each keeps its own history):");
+                const tim::Json reg = tim::project_list();
+                const std::string active = reg.get("active").as_string_or("");
+                ImGui::Text("Active project: %s", active.c_str());
+                ImGui::TextWrapped(
+                    "Each project keeps its own conversation history. "
+                    "Open switches tim_coder.project_root and loads that "
+                    "project's history (the current one is saved first).");
+                static std::string project_status;
+                static std::string pending_forget;
+                static bool want_open_forget_popup = false;
+                const tim::Json& list = reg.get("projects");
+                if (!list.is_array() || list.size() == 0) {
+                    ImGui::TextDisabled("no projects yet");
+                }
+                for (size_t i = 0; i < list.size(); ++i) {
+                    const tim::Json& e = list.at(i);
+                    const std::string root = e.get("root").as_string_or("");
+                    if (root.empty()) continue;
+                    ImGui::PushID(root.c_str());
+                    if (root == active) {
+                        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f),
+                                           "● %s", root.c_str());
+                    } else {
+                        if (ImGui::SmallButton("Open")) {
+                            if (g_busy.load()) {
+                                project_status =
+                                    "cannot switch while the agent is working";
+                            } else if (g_api && g_host && g_api->settings_set &&
+                                       g_api->settings_set(
+                                           g_host, "tim_coder.project_root",
+                                           root.c_str())) {
+                                tim::switch_project_history(root);
+                                g_settings_ui_dirty.store(
+                                    true, std::memory_order_relaxed);
+                                project_status = "switched to " + root;
+                            } else {
+                                project_status =
+                                    "error: cannot set project root";
+                            }
+                        }
+                        ImGui::SameLine();
+                        ImGui::Text("%s", root.c_str());
+                    }
+                    ImGui::SameLine();
+                    const long long stamp = e.get("last_used").as_int(0);
+                    char when[32] = "never";
+                    if (stamp > 0) {
+                        std::time_t t = static_cast<std::time_t>(stamp);
+                        std::tm tm{};
+                        localtime_r(&t, &tm);
+                        std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+                    }
+                    ImGui::TextDisabled("(%lld msgs, %s)",
+                                        e.get("messages").as_int(0), when);
+                    if (root != active) {
+                        ImGui::SameLine();
+                        if (ImGui::SmallButton("Forget")) {
+                            pending_forget = root;
+                            want_open_forget_popup = true;
+                        }
+                    }
+                    ImGui::PopID();
+                }
+                if (!project_status.empty()) {
+                    ImGui::Separator();
+                    ImGui::TextWrapped("%s", project_status.c_str());
+                }
+                if (want_open_forget_popup) {
+                    ImGui::OpenPopup("Forget project?");
+                    want_open_forget_popup = false;
+                }
+                if (ImGui::BeginPopupModal("Forget project?", nullptr,
+                                           ImGuiWindowFlags_AlwaysAutoResize)) {
+                    ImGui::TextWrapped("Delete the saved history of:");
+                    ImGui::TextWrapped("%s", pending_forget.c_str());
+                    if (ImGui::Button("Forget")) {
+                        project_status =
+                            tim::remove_project(pending_forget)
+                                ? "forgot " + pending_forget
+                                : "error: cannot forget the active project";
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+                ImGui::Separator();
                 ImGui::Text("History messages: %d", (int)([&]{ std::lock_guard<std::mutex> lk(tim::g_history_mtx); return tim::g_history.size(); }()));
                 ImGui::Text("Current session: %s", tim::session_id.c_str());
                 ImGui::Text("Current project root: %s",
@@ -922,6 +1130,48 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     switch_to_new_session_log();
                 }
 
+                static std::string resume_status;
+                static std::string pending_project_switch;
+                static bool want_open_project_popup = false;
+                static bool want_open_clear_popup = false;
+
+                ImGui::SameLine();
+                if (ImGui::Button("Clear all sessions...")) {
+                    want_open_clear_popup = true;
+                }
+                if (want_open_clear_popup) {
+                    ImGui::OpenPopup("Clear all sessions?");
+                    want_open_clear_popup = false;
+                }
+                if (ImGui::BeginPopupModal("Clear all sessions?", nullptr,
+                                           ImGuiWindowFlags_AlwaysAutoResize)) {
+                    ImGui::TextWrapped(
+                        "Delete ALL saved sessions: logs, saved states, the "
+                        "context archive and the archive index. "
+                        "The current conversation is cleared too. "
+                        "This cannot be undone.");
+                    static bool clear_memory_too = false;
+                    ImGui::Checkbox("Also clear long-term memory (memory_search)",
+                                    &clear_memory_too);
+                    ImGui::TextDisabled(
+                        "Off by default: memory is accumulated knowledge, not "
+                        "the session list.");
+                    if (g_busy.load()) {
+                        ImGui::TextDisabled("The agent is working right now — stop it first.");
+                    } else if (ImGui::Button("Delete all")) {
+                        const int removed = clear_all_sessions(clear_memory_too);
+                        resume_status =
+                            "cleared: " + std::to_string(removed) +
+                            " files/entries removed" +
+                            (clear_memory_too ? " (memory cleared)" : " (memory kept)");
+                        clear_memory_too = false;
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
+
                 ImGui::Separator();
                 ImGui::TextUnformatted("Earlier sessions:");
                 fs::path sessions_dir = fs::path(tim::data_dir) / "tim_coder" / "sessions";
@@ -933,7 +1183,6 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 }
                 // Свежие сверху: имя содержит дату и время.
                 std::sort(files.begin(), files.end(), std::greater<std::string>());
-                static std::string resume_status;
                 if (files.empty()) {
                     ImGui::TextDisabled("no saved sessions");
                 }
@@ -941,14 +1190,16 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                 for (size_t i = 0; i < files.size() && i < 20; ++i) {
                     ImGui::PushID(files[i].c_str());
                     std::string preview;
+                    std::string session_root;
                     {
                         std::ifstream f(sessions_dir / files[i]);
                         std::string line;
                         while (std::getline(f, line)) {
-                            if (line.rfind("user_message: ", 0) == 0) {
+                            if (line.rfind("root: ", 0) == 0 && session_root.empty())
+                                session_root = line.substr(6);
+                            if (line.rfind("user_message: ", 0) == 0 && preview.empty())
                                 preview = line.substr(14);
-                                break;
-                            }
+                            if (!session_root.empty() && !preview.empty()) break;
                         }
                     }
                     if (preview.size() > 60) preview = preview.substr(0, 60) + "...";
@@ -956,7 +1207,21 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                         const tim::ToolResult r = tim::resume_session(files[i]);
                         resume_status = r.text;
                     }
-                    ImGui::SameLine();
+                    // Проект сессии виден сразу: иначе resume из другого
+                    // проекта выглядит как «Tim Coder переключился сам».
+                    if (!session_root.empty()) {
+                        ImGui::SameLine();
+                        if (session_root != get_setting("tim_coder.project_root", ".")) {
+                            if (ImGui::SmallButton("Switch project")) {
+                                pending_project_switch = session_root;
+                                want_open_project_popup = true;
+                            }
+                            ImGui::SameLine();
+                        }
+                        ImGui::TextDisabled("[root: %s]", session_root.c_str());
+                    } else {
+                        ImGui::SameLine();
+                    }
                     ImGui::Text("%s", files[i].c_str());
                     if (!preview.empty()) {
                         ImGui::SameLine();
@@ -964,9 +1229,62 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     }
                     ImGui::PopID();
                 }
+
+                // Переключение проекта — явное действие пользователя, а не
+                // побочный эффект resume. OpenPopup нельзя звать внутри
+                // BeginPopupModal-проверки, поэтому открываем отдельно.
+                if (want_open_project_popup) {
+                    ImGui::OpenPopup("Switch project?");
+                    want_open_project_popup = false;
+                }
+                if (ImGui::BeginPopupModal("Switch project?", nullptr,
+                                           ImGuiWindowFlags_AlwaysAutoResize)) {
+                    ImGui::Text("Set tim_coder.project_root to:");
+                    ImGui::TextWrapped("%s", pending_project_switch.c_str());
+                    if (ImGui::Button("Switch")) {
+                        if (g_api && g_host && g_api->settings_set &&
+                            g_api->settings_set(g_host, "tim_coder.project_root",
+                                                pending_project_switch.c_str())) {
+                            g_settings_ui_dirty.store(true, std::memory_order_relaxed);
+                            resume_status = "project root switched to " +
+                                             pending_project_switch;
+                            pending_project_switch.clear();
+                        } else {
+                            resume_status = "error: cannot switch project root";
+                        }
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel")) {
+                        ImGui::CloseCurrentPopup();
+                    }
+                    ImGui::EndPopup();
+                }
                 if (!resume_status.empty()) {
                     ImGui::Separator();
                     ImGui::TextWrapped("%s", resume_status.c_str());
+                }
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Plan")) {
+                const tim::Json plan = tim::plan_snapshot();
+                if (plan.size() == 0) {
+                    ImGui::TextDisabled("no plan");
+                } else {
+                    for (size_t i = 0; i < plan.size(); ++i) {
+                        const tim::Json& e = plan.at(i);
+                        const std::string st = e.get("status").as_string_or("pending");
+                        const std::string text = e.get("text").as_string_or("");
+                        const int n = static_cast<int>(i + 1);
+                        if (st == "done") {
+                            ImGui::TextDisabled("[x] %d. %s", n, text.c_str());
+                        } else if (st == "in_progress") {
+                            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
+                                               "[>] %d. %s", n, text.c_str());
+                        } else {
+                            ImGui::Text("[ ] %d. %s", n, text.c_str());
+                        }
+                    }
                 }
                 ImGui::EndTabItem();
             }

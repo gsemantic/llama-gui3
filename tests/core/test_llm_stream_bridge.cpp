@@ -408,10 +408,20 @@ void test_new_host_api_fields_are_append_only() {
                       offsetof(LlamaHostApi, image_generate_wait) + sizeof(void*));
     TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_push_image),
                       offsetof(LlamaHostApi, image_generate_cancel) + sizeof(void*));
+    /* Интерактивный браузер (append-only). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, browser_open),
+                      offsetof(LlamaHostApi, agent_mode_push_image) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, browser_run),
+                      offsetof(LlamaHostApi, browser_open) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, browser_close),
+                      offsetof(LlamaHostApi, browser_run) + sizeof(void*));
+    /* Редактирование по референсу (append-only). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, image_edit_start),
+                      offsetof(LlamaHostApi, browser_close) + sizeof(void*));
     /* Хвост структуры — последнее добавленное поле. Сюда же добавляется
      * assert для следующего поля; суть проверки — «ничего не вставлено
      * в середину». */
-    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_push_image) + sizeof(void*),
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, image_edit_start) + sizeof(void*),
                       sizeof(LlamaHostApi));
 }
 

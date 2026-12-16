@@ -129,15 +129,27 @@ void MainWindow::load_fonts_with_cyrillic() {
     exe_dir = exe_dir.substr(0, exe_dir.find_last_of('/'));
 
     // Try to load system fonts with Cyrillic support
-    const char* cyrillic_fonts[] = {
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        nullptr
-    };
+    // Тема "blue-bottle" переключается на более «текучий» sans (Liberation),
+    // остальные темы используют дефолтный набор (DejaVu).
+    std::vector<const char*> font_candidates;
+    if (settings_.is_blue_bottle_theme()) {
+        font_candidates = {
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            nullptr
+        };
+    } else {
+        font_candidates = {
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            nullptr
+        };
+    }
 
     bool loaded_cyrillic = false;
-    for (const char* font_path : cyrillic_fonts) {
+    for (const char* font_path : font_candidates) {
         if (font_path && access(font_path, F_OK) == 0) {
             ImFontConfig config;
             config.OversampleH = 2;

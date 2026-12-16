@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <thread>
@@ -764,6 +767,15 @@ public:
             media_id = m.first;
             media_url = m.second;
         }
+        /* Явно заданная обложка — часть задачи, а не украшение: если она не
+         * залилась, не создаём пост без неё и не рапортуем успех. */
+        if (!featured_image_.empty() && media_id == 0) {
+            if (log_) {
+                log_("WordPressSink: обложка задана, но загрузка в медиатеку "
+                     "не удалась — публикация отменена");
+            }
+            return false;
+        }
 
         // Тело статьи в HTML. Hero-картинку вставляем в текст ТОЛЬКО если не
         // удалось залить её в медиатеку WP (media_id == 0): тогда обложка
@@ -832,7 +844,9 @@ public:
         std::string html = body_to_html(article.body_rewritten);
         if (media_id == 0) {
             const std::string hero_src = media_url.empty() ? image_url : media_url;
-            if (!hero_src.empty()) {
+            /* Локальный путь в <img src> на сайте не работает: лучше без
+             * картинки, чем битая ссылка на /home/alex/... */
+            if (!hero_src.empty() && hero_src.find("://") != std::string::npos) {
                 html = "<p><img src=\"" + html_escape(hero_src) + "\" alt=\"" +
                        html_escape(alt) + "\"></p>\n" + html;
             }
@@ -1076,20 +1090,45 @@ private:
                                               const std::string& alt = "",
                                               const std::string& referer = "") {
         std::pair<int, std::string> none{0, ""};
-        // CDN (Дзен/Яндекс) нередко требуют Referer, иначе отдают заглушку
-        // вместо картинки — заливка такого «файла» в WP падает с 500.
-        std::vector<std::string> dl_headers;
-        if (!referer.empty()) dl_headers.push_back("Referer: " + referer);
-        HttpResponse img = client_.get(image_url, nc, dl_headers);
-        if (!img.ok || img.body.empty()) {
-            if (log_) log_("WordPressSink: не удалось скачать картинку " + image_url);
-            return none;
+        // Локальный файл (например сгенерированная иллюстрация) читаем с
+        // диска: HTTP-клиент умеет только URL. Если путь не существует,
+        // работаем как раньше — скачиваем как URL.
+        std::string bytes;
+        std::string mime;
+        std::error_code local_ec;
+        const bool local =
+            image_url.find("://") == std::string::npos &&
+            std::filesystem::is_regular_file(image_url, local_ec);
+        std::string fname;
+        if (local) {
+            std::ifstream in(image_url, std::ios::binary);
+            if (!in) {
+                if (log_) log_("WordPressSink: не удалось открыть картинку " + image_url);
+                return none;
+            }
+            bytes.assign(std::istreambuf_iterator<char>(in),
+                         std::istreambuf_iterator<char>());
+            mime = detect_image_mime(bytes);
+            fname = std::filesystem::path(image_url).filename().string();
+        } else {
+            // CDN (Дзен/Яндекс) нередко требуют Referer, иначе отдают заглушку
+            // вместо картинки — заливка такого «файла» в WP падает с 500.
+            std::vector<std::string> dl_headers;
+            if (!referer.empty()) dl_headers.push_back("Referer: " + referer);
+            HttpResponse img = client_.get(image_url, nc, dl_headers);
+            if (!img.ok || img.body.empty()) {
+                if (log_) log_("WordPressSink: не удалось скачать картинку " + image_url);
+                return none;
+            }
+            bytes = img.body;
+            // Тип берём по РЕАЛЬНЫМ байтам файла, а не по расширению в URL (CDN
+            // часто без расширения → application/octet-stream → WP отвергает → 500).
+            mime = detect_image_mime(bytes);
+            if (mime.empty()) mime = mime_from_url(image_url);
+            fname = filename_from_url(image_url);
         }
-        // Тип берём по РЕАЛЬНЫМ байтам файла, а не по расширению в URL (CDN
-        // часто без расширения → application/octet-stream → WP отвергает → 500).
-        std::string mime = detect_image_mime(img.body);
-        if (mime.empty()) mime = mime_from_url(image_url);
-        std::string fname = filename_from_url(image_url);
+        if (bytes.empty()) return none;
+        if (mime.empty()) mime = "application/octet-stream";
         const std::string ext = ext_for_mime(mime);
         if (!ext.empty()) {
             const std::size_t dot = fname.find_last_of('.');
@@ -1104,7 +1143,7 @@ private:
             "Content-Disposition: attachment; filename=\"" + fname + "\"",
             "Authorization: Basic " + auth};
 
-        HttpResponse media_resp = client_.post(media_ep, img.body, nc, headers);
+        HttpResponse media_resp = client_.post(media_ep, bytes, nc, headers);
         if (!media_resp.ok || media_resp.status != 201) {
             if (log_) {
                 std::string detail = media_resp.body;

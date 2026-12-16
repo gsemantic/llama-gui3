@@ -91,6 +91,9 @@ public:
     // Callback для уведомления о смене модели (для перезапуска сервера)
     void set_model_changed_callback(std::function<void(const std::string&)> callback) { model_changed_callback_ = std::move(callback); }
 
+    // Callback для применения темы (пересборка стиля и шрифтов)
+    void set_theme_applied_callback(std::function<void()> callback) { theme_applied_callback_ = std::move(callback); }
+
     // Колбэк для выбора файла модели (browse button)
     void setModelBrowseCallback(std::function<void(std::function<void(const std::string&)>)> cb);
 
@@ -295,6 +298,7 @@ private:
     llama_gui::core::ConfigManager* config_manager_;
     std::function<void()> server_started_callback_;
     std::function<void(const std::string&)> model_changed_callback_;
+    std::function<void()> theme_applied_callback_;
 
     // System prompt settings module
     std::unique_ptr<SystemPromptSettings> system_prompt_settings_;

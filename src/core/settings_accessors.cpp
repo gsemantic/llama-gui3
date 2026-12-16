@@ -7,7 +7,7 @@ namespace core {
 // Theme methods
 void Settings::set_theme(ThemeType theme) {
     current_theme_ = theme;
-    display_settings_.use_dark_theme = (theme == ThemeType::Dark || theme == ThemeType::Auto);
+    display_settings_.use_dark_theme = (theme == ThemeType::Dark || theme == ThemeType::Auto || theme == ThemeType::BlueBottle);
 }
 
 ThemeType Settings::get_theme() const {
@@ -15,7 +15,11 @@ ThemeType Settings::get_theme() const {
 }
 
 bool Settings::is_dark_theme() const {
-    return current_theme_ == ThemeType::Dark || current_theme_ == ThemeType::Auto;
+    return current_theme_ == ThemeType::Dark || current_theme_ == ThemeType::Auto || current_theme_ == ThemeType::BlueBottle;
+}
+
+bool Settings::is_blue_bottle_theme() const {
+    return current_theme_ == ThemeType::BlueBottle;
 }
 
 // Server URL methods

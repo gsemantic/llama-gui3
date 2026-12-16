@@ -8,10 +8,46 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <map>
+#include <sstream>
+#include <thread>
 
 namespace tim {
 
 namespace {
+
+std::string today_stamp() {
+    std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&t, &tm);
+    char buf[16] = {0};
+    std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tm);
+    return buf;
+}
+
+// Инструкции проекта: AGENTS.md (или CLAUDE.md) из корня. Как у нормальных
+// агентов — проект задаёт свои правила, а не только модель.
+std::string project_instructions(const std::string& root) {
+    const char* names[] = {"AGENTS.md", "CLAUDE.md"};
+    for (const char* name : names) {
+        std::ifstream f(std::filesystem::path(root) / name, std::ios::binary);
+        if (!f) continue;
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        std::string text = ss.str();
+        if (text.empty()) continue;
+        constexpr size_t kMax = 20000;
+        if (text.size() > kMax)
+            text = text.substr(0, kMax) + "\n...[truncated]";
+        return std::string("\n\n## Инструкции проекта (") + name + ")\n" + text;
+    }
+    return std::string();
+}
 
 std::string base_prompt() {
     return R"(Ты — tim_coder, минимальный AI-кодер, работающий в терминале проекта.
@@ -24,9 +60,17 @@ std::string base_prompt() {
 - Команды запускай через bash.
 - Не выдумывай содержимое файлов: сначала прочитай.
 - Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
+- Если команда упала: прочитай stderr и код выхода, исправь причину. Не повторяй тот же вызов с мелкими изменениями.
+- Для веб-страниц под логином, JS-рендеринга и консоли браузера (devtools) используй web_render (headless Chromium хоста), а не только curl.
+- Проверяй результат инструментами: не заявляй успех, не запустив проверку.
+- Не перекладывай проверку на пользователя: если можешь проверить сам (bash, web_render, логи) — проверь и покажи результат.
+- Если задача неоднозначна и без ответа можно сделать не то — спроси пользователя инструментом ask_user; не спрашивай о том, что можешь выяснить сам.
+- Для многошаговых задач веди план инструментом todo и отмечай прогресс (pending/in_progress/done).
 - Как только информации достаточно — внеси изменения через edit/write и запусти проверки, затем дай итоговый ответ БЕЗ вызова инструментов.
 - Завершая задачу, всегда давай краткий итог: что изменено, какие проверки запущены и что осталось сделать.
-- Не останавливайся на фразе-плане («Let me inspect…»): если нужно прочитать файл, вызови read в этом же ходе.)";
+- Не останавливайся на фразе-плане («Let me inspect…»): если нужно прочитать файл, вызови read в этом же ходе.
+- Для правки изображения передавай исходник в generate_image полем image (URL или локальный путь). При edit описывай ТОЛЬКО текущее изменение: не переноси тему прошлых сообщений (птица, сезон, сюжет) в промпт, если пользователь не просил. Ты не видишь референс, поэтому не описывай и не достраивай «исходную сцену» и не утверждай, что на нём есть. Если инструмент ответил, что редактирование не поддержано, скажи честно и НЕ генерируй замену.
+- Ответ должен быть законченным: не обрывай его на полуслове.)";
 }
 
 std::string tools_request() {
@@ -84,11 +128,15 @@ bool has_tool_markup(const std::string& s) {
 
 } // namespace
 
-std::string Agent::run(const std::string& user_message, std::atomic<bool>& cancel) {
+std::string Agent::run(const std::string& user_message,
+                       std::atomic<bool>& cancel,
+                       const std::string& attachments_json) {
     const std::vector<Skill> skills = load_skills(cfg_.skills_dir);
     const std::string system_prompt = base_prompt() +
         "\n\nProject root: " + cfg_.root +
+        "\nCurrent date: " + today_stamp() +
         "\nbash already runs in the project root; do not cd to /workspace." +
+        project_instructions(cfg_.root) +
         "\n\nДолговременная память: у тебя есть инструменты memory_search и "
         "memory_index. Используй memory_search, когда пользователь ссылается "
         "на предыдущие задачи/решения/файлы из прошлых сессий, чтобы "
@@ -113,19 +161,15 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
     Json messages = cfg_.history;
     if (!messages.is_array()) messages = Json::array();
-    {
-        Json u = Json::object();
-        u.set("role", Json(std::string("user")));
-        u.set("content", Json(user_message));
-        messages.push_back(u);
-    }
+    messages.push_back(make_user_message(user_message, attachments_json));
 
     // Возвращаем наружу уже сжатую историю при любом выходе из run().
+    // Вложения не сохраняем: base64-картинка нужна только текущему запросу.
     struct HistorySink {
         Json* out;
         const Json* src;
         ~HistorySink() {
-            if (out && src) *out = *src;
+            if (out && src) *out = strip_message_attachments(*src);
         }
     } history_sink{cfg_.history_out, &messages};
 
@@ -137,6 +181,24 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
     bool require_tool_next = false;
     int finalize_attempts = 0;
     std::vector<std::string> changed_files;
+    // Уже полученная часть ответа, оборванного по лимиту токенов: следующая
+    // генерация продолжает её, а не начинает заново.
+    std::string carried_text;
+    int continuation_count = 0;
+    // Ошибки инструментов подряд: после двух подряд просим сменить подход,
+    // а не повторять тот же упавший вызов.
+    int consecutive_errors = 0;
+    int error_nudges = 0;
+    int tool_calls_total = 0;
+    // Файлы изменены после последней успешной команды: перед финальным
+    // ответом один раз просим запустить проверку.
+    bool dirty_since_check = false;
+    bool verify_nudged = false;
+    int incomplete_nudges = 0;
+    std::map<std::string, std::string> failed_calls;  // сигнатура -> ошибка
+    auto with_carried = [&](const std::string& t) {
+        return carried_text.empty() ? t : merge_continuation(carried_text, t);
+    };
 
     auto remember_change = [&](const std::string& path) {
         if (path.empty()) return;
@@ -225,30 +287,43 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
         LlmTurn turn;
         std::string streamed;
-        bool ok = llm_.run(
-            system_prompt, messages.dump(), request_json, turn,
-            [&](const std::string& t) { streamed += t; }, cancel);
-
-        /* Эскалация: шаг упал — один раз повторяем его сильной моделью.
-         * Правило «когда повторять» живёт в escalation.h и проверяется
-         * тестом. */
-        const EscalationDecision escalation = decide_escalation(
-            ok, cancel.load(), turn.error, cfg_.model_role,
-            cfg_.escalation_role);
-        if (escalation.retry) {
-            if (cfg_.log) {
-                cfg_.log("step " + std::to_string(step) + " failed (" +
-                         turn.error + "), escalating to " + escalation.role);
-            }
-            LlmTurn retry;
-            std::string retry_streamed;
-            const std::string escalated =
-                with_model_role(request_json, escalation.role);
+        bool ok = false;
+        // Повтор транзиентной ошибки (429/5xx/сеть): без этого при пустой
+        // роли эскалации один сбой провайдера заканчивал весь ход.
+        for (int attempt = 0;; ++attempt) {
+            streamed.clear();
             ok = llm_.run(
-                system_prompt, messages.dump(), escalated, retry,
-                [&](const std::string& t) { retry_streamed += t; }, cancel);
-            turn = retry;
-            streamed = retry_streamed;
+                system_prompt, messages.dump(), request_json, turn,
+                [&](const std::string& t) { streamed += t; }, cancel);
+
+            /* Эскалация: шаг упал — один раз повторяем его сильной моделью.
+             * Правило «когда повторять» живёт в escalation.h и проверяется
+             * тестом. */
+            const EscalationDecision escalation = decide_escalation(
+                ok, cancel.load(), turn.error, cfg_.model_role,
+                cfg_.escalation_role);
+            if (escalation.retry) {
+                if (cfg_.log) {
+                    cfg_.log("step " + std::to_string(step) + " failed (" +
+                             turn.error + "), escalating to " + escalation.role);
+                }
+                LlmTurn retry;
+                std::string retry_streamed;
+                const std::string escalated =
+                    with_model_role(request_json, escalation.role);
+                ok = llm_.run(
+                    system_prompt, messages.dump(), escalated, retry,
+                    [&](const std::string& t) { retry_streamed += t; }, cancel);
+                turn = retry;
+                streamed = retry_streamed;
+                break;
+            }
+            if (ok || cancel.load() || turn.error == "cancelled") break;
+            if (attempt >= 2 || !is_retryable_llm_error(turn.error)) break;
+            if (cfg_.log)
+                cfg_.log("transient error (" + turn.error + "), retry " +
+                         std::to_string(attempt + 1));
+            std::this_thread::sleep_for(std::chrono::seconds(attempt + 1));
         }
         if (!ok) {
             if (turn.error == "cancelled" || cancel.load()) return "cancelled";
@@ -358,6 +433,30 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             if (cfg_.log) cfg_.log("provider reported tools_rejected -> tools off");
         }
 
+        // Ответ оборван по лимиту токенов: просим продолжение, а не отдаём
+        // половину фразы как итог. Только для текстового хода без вызовов.
+        if (finish_reason_truncated(turn.finish_reason) &&
+            turn.tool_calls.empty() && tools_enabled &&
+            continuation_count < 2 && !current_text.empty()) {
+            ++continuation_count;
+            carried_text = merge_continuation(carried_text, current_text);
+            if (cfg_.log)
+                cfg_.log("length-continuation " +
+                         std::to_string(continuation_count) + ": " +
+                         std::to_string(carried_text.size()) + " chars");
+            Json am = Json::object();
+            am.set("role", Json(std::string("assistant")));
+            am.set("content", Json(current_text));
+            messages.push_back(am);
+            Json n = Json::object();
+            n.set("role", Json(std::string("user")));
+            n.set("content", Json(std::string(
+                "Продолжи ответ ровно с того места, где он оборвался. "
+                "Не повторяй уже написанное, не начинай заново.")));
+            messages.push_back(n);
+            continue;
+        }
+
         if (turn.tool_calls.empty()) {
             // Финализация: tools выключены. Даём модели ещё пару попыток
             // ответить текстом; если она снова «зовёт» инструменты или
@@ -365,7 +464,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
             if (!tools_enabled) {
                 if (!current_text.empty()) {
                     if (cfg_.log) cfg_.log("FINAL (tools off): " + current_text);
-                    return current_text;
+                    return with_carried(current_text);
                 }
                 if (finalize_attempts < 2) {
                     ++finalize_attempts;
@@ -390,12 +489,14 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
             // Модель иногда останавливается на фразе-плане («Let me inspect…»)
             // без реальных правок. Подталкиваем её продолжить и применить изменения.
+            // Короткий ответ после реальной работы («Готово.») планом не считаем.
             const std::string answer =
                 current_text.empty() ? last_text : current_text;
             const bool looks_like_stub =
                 answer.find("Let me") != std::string::npos ||
                 answer.find("inspect") != std::string::npos ||
-                answer.size() < 80;
+                (!answer.empty() && answer.back() == ':') ||
+                (answer.size() < 80 && tool_calls_total == 0);
             if (looks_like_stub && nudge_count < 5 && step < max_steps) {
                 ++nudge_count;
                 require_tool_next = true;
@@ -410,13 +511,53 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                 messages.push_back(n);
                 continue;
             }
+            // Провайдер сказал stop, но текст явно оборван (незакрытый
+            // блок кода/скобка): просим закончить, а не отдаём половину.
+            if (!current_text.empty() && incomplete_nudges < 1 &&
+                step < max_steps &&
+                looks_incomplete_answer(current_text)) {
+                ++incomplete_nudges;
+                carried_text = merge_continuation(carried_text, current_text);
+                if (cfg_.log)
+                    cfg_.log("nudge: answer looks incomplete, asking to finish");
+                Json am = Json::object();
+                am.set("role", Json(std::string("assistant")));
+                am.set("content", Json(current_text));
+                messages.push_back(am);
+                Json n = Json::object();
+                n.set("role", Json(std::string("user")));
+                n.set("content", Json(std::string(
+                    "Ответ оборвался (незакрытый блок кода или скобка). "
+                    "Продолжи ровно с места обрыва и закончи ответ. "
+                    "Не повторяй уже написанное.")));
+                messages.push_back(n);
+                continue;
+            }
+            // Правки были, а проверки после них нет: один раз просим
+            // запустить сборку/тесты, прежде чем принимать итоговый ответ.
+            if (dirty_since_check && !verify_nudged && nudge_count < 5 &&
+                step < max_steps) {
+                verify_nudged = true;
+                ++nudge_count;
+                require_tool_next = true;
+                if (cfg_.log)
+                    cfg_.log("nudge: files changed but not verified yet");
+                Json n = Json::object();
+                n.set("role", Json(std::string("user")));
+                n.set("content", Json(std::string(
+                    "Ты изменил файлы, но не запустил проверку после последней "
+                    "правки. Запусти сборку/тесты (bash), исправь ошибки и "
+                    "только потом давай итоговый ответ.")));
+                messages.push_back(n);
+                continue;
+            }
             if (!current_text.empty()) {
                 if (cfg_.log) cfg_.log("FINAL (no tool calls): " + current_text);
-                return current_text;
+                return with_carried(current_text);
             }
             if (!last_text.empty()) {
                 if (cfg_.log) cfg_.log("FINAL (last text): " + last_text);
-                return last_text;
+                return with_carried(last_text);
             }
             const std::string report = final_report();
             if (cfg_.log) cfg_.log("RETURN final_report (empty answer)");
@@ -429,7 +570,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         if (!tools_enabled) {
             if (!current_text.empty()) {
                 if (cfg_.log) cfg_.log("RETURN tools_off text: " + current_text);
-                return current_text;
+                return with_carried(current_text);
             }
             if (finalize_attempts < 2) {
                 ++finalize_attempts;
@@ -515,6 +656,36 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         // Выполняем инструменты и кладём результаты.
         bool session_switched = false;
         std::string switch_text;
+
+        // Независимые read-only вызовы в одной пачке выполняем параллельно:
+        // это ускоряет разведку (много read/grep за шаг), а результаты всё
+        // равно кладутся в исходном порядке. Пачку с любым изменяющим
+        // вызовом не распараллеливаем, иначе read мог бы не увидеть write.
+        std::map<size_t, std::future<ToolResult>> pending;
+        {
+            bool all_parallel = turn.tool_calls.size() > 1;
+            for (size_t k = 0; all_parallel && k < turn.tool_calls.size(); ++k) {
+                const auto& c = turn.tool_calls[k];
+                const std::string sig = c.name + '\x1f' + stored_args[k];
+                if (!arg_valid[k] || failed_calls.count(sig) > 0 ||
+                    !tool_is_read_only(c.name)) {
+                    all_parallel = false;
+                }
+            }
+            if (all_parallel) {
+                for (size_t k = 0; k < turn.tool_calls.size(); ++k) {
+                    const std::string name = turn.tool_calls[k].name;
+                    const Json args = call_args[k];
+                    const std::string root = cfg_.root;
+                    pending.emplace(
+                        k, std::async(std::launch::async,
+                                      [name, args, root]() {
+                                          return execute_tool(name, args, root);
+                                      }));
+                }
+            }
+        }
+
         for (size_t k = 0; k < turn.tool_calls.size(); ++k) {
             const auto& c = turn.tool_calls[k];
             if (cfg_.log) cfg_.log("  call " + c.name + " args: " + stored_args[k]);
@@ -531,11 +702,47 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
                 continue;
             }
 
-            ToolResult r = execute_tool(c.name, call_args[k], cfg_.root);
-            if (!r.is_error) {
+            // Тот же самый вызов уже падал в этом ходе: не исполняем его
+            // снова (модель часто повторяет упавшую команду дословно),
+            // а возвращаем ошибку с требованием сменить подход.
+            const std::string call_sig = c.name + '\x1f' + stored_args[k];
+            auto failed = failed_calls.find(call_sig);
+            if (failed != failed_calls.end()) {
+                std::string prev = failed->second;
+                if (prev.size() > 500) prev = prev.substr(0, 500) + "…";
+                tm.set("content", Json(
+                    "error: this exact call already failed earlier: " + prev +
+                    "\nDo not repeat it: change the command/approach or check "
+                    "your assumption first."));
+                messages.push_back(tm);
+                ++consecutive_errors;
+                if (cfg_.log)
+                    cfg_.log("  result " + c.name +
+                             " (error): repeated failed call blocked");
+                push_event("\x03" + std::string("repeated failed call blocked: ") +
+                           c.name);
+                continue;
+            }
+
+            ToolResult r;
+            auto pit = pending.find(k);
+            if (pit != pending.end()) r = pit->second.get();
+            else r = execute_tool(c.name, call_args[k], cfg_.root);
+            ++tool_calls_total;
+            if (r.is_error) {
+                ++consecutive_errors;
+                failed_calls[call_sig] = r.text;
+            } else {
+                consecutive_errors = 0;
                 if (c.name == "edit" || c.name == "write") {
-                    remember_change(call_args[k].get("path").as_string_or(""));
+                    std::string changed =
+                        call_args[k].get("path").as_string_or("");
+                    if (changed.empty())
+                        changed = call_args[k].get("file_path").as_string_or("");
+                    remember_change(changed);
+                    dirty_since_check = true;
                 }
+                if (c.name == "bash") dirty_since_check = false;
                 // Переключение сессии/проекта завершает текущий ход: старый
                 // контекст больше не актуален, а следующий ход начнётся уже
                 // с восстановленной истории.
@@ -566,6 +773,22 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
         if (session_switched) {
             if (cfg_.log) cfg_.log("session switched; ending the turn");
             return switch_text;
+        }
+
+        // Две ошибки подряд: модель застряла. Просим прочитать ошибку и
+        // сменить подход, но не выключаем инструменты.
+        if (consecutive_errors >= 2 && error_nudges < 3 && step < max_steps) {
+            ++error_nudges;
+            if (cfg_.log)
+                cfg_.log("nudge: " + std::to_string(consecutive_errors) +
+                         " tool errors in a row, asking to change approach");
+            Json n = Json::object();
+            n.set("role", Json(std::string("user")));
+            n.set("content", Json(std::string(
+                "Последние вызовы инструментов падают. Прочитай stderr и код "
+                "выхода, не повторяй тот же вызов; смени подход или сначала "
+                "проверь предположение.")));
+            messages.push_back(n);
         }
 
         // Защита от вырожденного цикла: одна и та же пачка вызовов повторяется
@@ -613,7 +836,7 @@ std::string Agent::run(const std::string& user_message, std::atomic<bool>& cance
 
     if (!last_text.empty()) {
         if (cfg_.log) cfg_.log("FINAL (max steps tail): " + last_text);
-        return last_text;
+        return with_carried(last_text);
     }
     if (cfg_.log) cfg_.log("RETURN max_steps_reached");
     return "error: max steps reached (" + std::to_string(max_steps) + ")";

@@ -100,6 +100,28 @@ static const char* kCatalog = R"JSON({
   }
 })JSON";
 
+/* Каталог 10k+ моделей: нормализованные имена считаются один раз при
+ * загрузке, а не на каждый lookup (иначе UI-поток сжигал 100% CPU на
+ * списке моделей провайдера). */
+void test_normalized_fields_precomputed() {
+    const auto models = parse_catalog(kCatalog);
+    TEST_ASSERT(!models.empty());
+    for (const auto& m : models) {
+        TEST_ASSERT_EQUAL(m.norm_id, normalize_model_name(m.model_id));
+    }
+    const auto info = match_model(models, "", "Qwen3 32B");
+    TEST_ASSERT(info.found);
+
+    /* Запись, собранная вручную без предвычисленных полей, всё равно
+     * сопоставляется: fallback на нормализацию сохранён. */
+    CatalogModel manual;
+    manual.model_id = "manual-model";
+    manual.name = "Manual Model";
+    std::vector<CatalogModel> one{manual};
+    const auto manual_info = match_model(one, "", "manual/model");
+    TEST_ASSERT(manual_info.found);
+}
+
 void test_parse_projection() {
     const auto models = parse_catalog(kCatalog);
     TEST_ASSERT_EQUAL(models.size(), static_cast<size_t>(6));
@@ -300,6 +322,7 @@ void test_resolve_context_window_local_uses_loaded_n_ctx() {
 int main() {
     REGISTER_TEST(test_normalize_endpoint);
     REGISTER_TEST(test_normalize_model_name);
+    REGISTER_TEST(test_normalized_fields_precomputed);
     REGISTER_TEST(test_parse_projection);
     REGISTER_TEST(test_match_exact_by_endpoint);
     REGISTER_TEST(test_match_reference_when_endpoint_differs);

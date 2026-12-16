@@ -176,6 +176,17 @@ if(BUILD_NEWS_REWRITER_TESTS)
     target_include_directories(news_rewriter_tests PRIVATE ${NEWS_REWRITER_INCLUDES})
     target_link_libraries(news_rewriter_tests PRIVATE news_rewriter_core)
     target_compile_options(news_rewriter_tests PRIVATE -Wall -Wextra)
+
+    # Инструменты агента (news_tools) живут в .so, а не в core: отдельный
+    # офлайн-тест линкует их исходник с заглушкой хоста.
+    add_executable(news_rewriter_agent_tests
+        tests/test_agent_tools.cpp
+        src/agent_bridge.cpp
+        src/news_tools.cpp
+    )
+    target_include_directories(news_rewriter_agent_tests PRIVATE ${NEWS_REWRITER_INCLUDES})
+    target_link_libraries(news_rewriter_agent_tests PRIVATE news_rewriter_core)
+    target_compile_options(news_rewriter_agent_tests PRIVATE -Wall -Wextra)
 endif()
 
 message(STATUS "Building news_rewriter:")

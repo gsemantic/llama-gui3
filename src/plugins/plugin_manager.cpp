@@ -19,6 +19,8 @@
 #include "plugins/plugin_rag_api.h"
 #include "plugins/plugin_rag_index.h"
 #include "plugins/plugin_settings_guard.h"
+#include "plugins/plugin_browser.h"
+#include "plugins/plugin_json_util.h"
 #include "core/version.h"
 #include "core/openrouter_client.h"
 #include "core/env_manager.h"
@@ -513,7 +515,9 @@ int host_state_set(LlamaPluginHost* host, const char* key, const char* json_valu
 namespace {
 
 char* json_to_cstr(const nlohmann::json& j) {
-    return strdup(j.dump().c_str());
+    // Невалидный UTF-8 (текст страницы, вывод команды) не должен бросать
+    // исключение через C-ABI плагина: это роняет всё приложение.
+    return strdup(plugin::dump_json_safe(j).c_str());
 }
 
 template <typename T>
@@ -654,6 +658,42 @@ int host_site_parser_clear(LlamaPluginHost* host) {
     if (!to_pd(host)) return 0;
     site_parser::Store::instance().clear();
     return 1;
+}
+
+// --- Интерактивный браузер (browser_open/run/close) ---
+// Реализация — plugin_browser.cpp (CDP over pipe). Хендл принадлежит плагину:
+// он обязан вызвать browser_close до выгрузки библиотеки.
+
+void* host_browser_open(LlamaPluginHost* host, const char* url,
+                        const char* opts_json) {
+    if (!to_pd(host)) return nullptr;
+    auto session = std::make_unique<plugin::BrowserSession>();
+    std::string error;
+    if (!session->open(url ? url : "", opts_json ? opts_json : "", &error)) {
+        std::cerr << "[PluginManager] browser_open failed: " << error
+                  << std::endl;
+        return nullptr;
+    }
+    return session.release();
+}
+
+char* host_browser_run(LlamaPluginHost* host, void* handle,
+                       const char* script_json, int timeout_ms) {
+    (void)host;
+    if (!handle) {
+        return strdup("{\"ok\":false,\"error\":\"bad browser handle\"}");
+    }
+    auto* session = static_cast<plugin::BrowserSession*>(handle);
+    return strdup(
+        session->run(script_json ? script_json : "[]", timeout_ms).c_str());
+}
+
+void host_browser_close(LlamaPluginHost* host, void* handle) {
+    (void)host;
+    if (!handle) return;
+    auto* session = static_cast<plugin::BrowserSession*>(handle);
+    session->close();
+    delete session;
 }
 
 int host_chat_send_message(LlamaPluginHost* host, const char* message) {
@@ -1375,7 +1415,7 @@ char* host_llm_chat_messages(LlamaPluginHost* host, const char* system_prompt,
         nlohmann::json err;
         err["ok"] = 0;
         err["error"] = content.empty() ? "LLM-вызов не удался" : content;
-        std::string e = err.dump();
+        std::string e = plugin::dump_json_safe(err);
         return strdup(e.c_str());
     }
 
@@ -1385,7 +1425,7 @@ char* host_llm_chat_messages(LlamaPluginHost* host, const char* system_prompt,
     out["finish_reason"] = finish_reason;
     out["prompt_tokens"] = prompt_tokens;
     out["completion_tokens"] = completion_tokens;
-    std::string s = out.dump();
+    std::string s = plugin::dump_json_safe(out);
     return strdup(s.c_str());
 }
 
@@ -1813,8 +1853,9 @@ char* host_llm_ast_symbols(LlamaPluginHost* host, const char* path,
 {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager || !path) return nullptr;
-    const std::string json = ast_symbols_for_file(
-        path, language ? std::string(language) : std::string()).dump();
+    const std::string json = plugin::dump_json_safe(
+        ast_symbols_for_file(path, language ? std::string(language)
+                                            : std::string()));
     return strdup(json.c_str());
 }
 
@@ -1863,7 +1904,7 @@ char* host_rag_search(LlamaPluginHost* host, const char* query, int k,
         j["end_line"] = c.end_line;
         arr.push_back(std::move(j));
     }
-    return strdup(arr.dump().c_str());
+    return strdup(plugin::dump_json_safe(arr).c_str());
 }
 
 int host_rag_process_document(LlamaPluginHost* host, const char* path) {
@@ -2053,15 +2094,29 @@ core::ImageServiceConfig build_image_config(PluginImpl* manager) {
                                             fallback_key);
 }
 
-void* host_image_generate_start(LlamaPluginHost* host, const char* request_json) {
+static void* image_start_common(LlamaPluginHost* host,
+                                const char* request_json, bool edit) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager || !request_json) return nullptr;
 
     core::ImageRequest request;
     std::string error;
     if (!core::ImageService::parse_request_json(request_json, request, error)) {
-        std::cerr << "[PluginManager] image_generate_start: " << error
-                  << std::endl;
+        std::cerr << "[PluginManager] "
+                  << (edit ? "image_edit_start" : "image_generate_start")
+                  << ": " << error << std::endl;
+        return nullptr;
+    }
+    /* Режимы не смешиваются: generate не принимает референс (иначе старый
+     * хост молча проигнорировал бы его), edit без референса бессмыслен. */
+    if (edit && request.reference.empty()) {
+        std::cerr << "[PluginManager] image_edit_start: reference_url or "
+                     "reference_path is required" << std::endl;
+        return nullptr;
+    }
+    if (!edit && !request.reference.empty()) {
+        std::cerr << "[PluginManager] image_generate_start: reference requires "
+                     "image_edit_start" << std::endl;
         return nullptr;
     }
 
@@ -2083,6 +2138,14 @@ void* host_image_generate_start(LlamaPluginHost* host, const char* request_json)
     /* Мьютекс отпущен: job встанет в очередь и возьмёт его сам на время
      * генерации, чтобы стоимость сессии не гонялась между вызовами. */
     return plugin::image_start(*service, manager->image_mutex, config, request);
+}
+
+void* host_image_generate_start(LlamaPluginHost* host, const char* request_json) {
+    return image_start_common(host, request_json, false);
+}
+
+void* host_image_edit_start(LlamaPluginHost* host, const char* request_json) {
+    return image_start_common(host, request_json, true);
 }
 
 char* host_image_generate_wait(LlamaPluginHost* host, void* handle,
@@ -2368,6 +2431,16 @@ const LlamaHostApi& host_api_table() {
         a.image_generate_wait = host_image_generate_wait;
         a.image_generate_cancel = host_image_generate_cancel;
         a.agent_mode_push_image = host_agent_mode_push_image;
+
+        /* Интерактивный браузер (append-only): старый плагин поля не
+         * читает, новый проверяет offsetof против size. */
+        a.browser_open = host_browser_open;
+        a.browser_run = host_browser_run;
+        a.browser_close = host_browser_close;
+
+        /* Редактирование по референсу (append-only): отдельная функция,
+         * чтобы старый хост не проигнорировал референс молча. */
+        a.image_edit_start = host_image_edit_start;
         return a;
     }();
     return api;

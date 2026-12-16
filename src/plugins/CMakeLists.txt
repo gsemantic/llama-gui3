@@ -1,6 +1,7 @@
 # Plugin system host — управление загрузкой/выгрузкой плагинов
 add_library(plugin_core STATIC
     plugin_manager.cpp
+    plugin_browser.cpp
     plugin_rag_gate.cpp
     plugin_rag_api.cpp
     plugin_rag_index.cpp

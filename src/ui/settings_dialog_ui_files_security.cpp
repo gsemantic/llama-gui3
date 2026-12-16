@@ -26,10 +26,19 @@ void SettingsDialog::render_ui_settings() {
         const char* themes[] = {
             TRF("settings.ui.theme.dark", "Dark"),
             TRF("settings.ui.theme.light", "Light"),
-            TRF("settings.ui.theme.auto", "Auto")
+            TRF("settings.ui.theme.auto", "Auto"),
+            TRF("settings.ui.theme.bluebottle", "Blue Bottle")
         };
-        int current_theme = settings_.is_dark_theme() ? 0 : (settings_.get_theme() == core::ThemeType::Light ? 1 : 2);
-        if (ImGui::Combo(TRF("settings.ui.theme.appearance", "Appearance Theme"), &current_theme, themes, 3)) {
+        int current_theme;
+        switch (settings_.get_theme()) {
+            case core::ThemeType::BlueBottle: current_theme = 3; break;
+            case core::ThemeType::Light:      current_theme = 1; break;
+            case core::ThemeType::Auto:        current_theme = 2; break;
+            case core::ThemeType::Custom:
+            case core::ThemeType::Dark:
+            default:                           current_theme = 0; break;
+        }
+        if (ImGui::Combo(TRF("settings.ui.theme.appearance", "Appearance Theme"), &current_theme, themes, 4)) {
             settings_.set_theme(static_cast<core::ThemeType>(current_theme));
             settings_modified_ = true;
         }

@@ -603,6 +603,77 @@ struct LlamaHostApi {
      */
     void (*agent_mode_push_image)(LlamaPluginHost* host, const char* path,
                                   const char* caption);
+
+    /* --- Интерактивный браузер (append-only, проверка offsetof) ---
+     *
+     * Сессия headless Chromium через DevTools Protocol: не только отдать
+     * отрендеренную страницу, но и выполнить сценарий действий (переход,
+     * клик, ввод, eval, скриншот) и собрать консоль/исключения JS.
+     *
+     *   open(host, url, opts_json) -> непрозрачный хендл или nullptr.
+     *     opts_json (все поля необязательны):
+     *       {"browser_path":"chromium","user_data_dir":"",
+     *        "timeout_ms":30000,"window_width":1280,"window_height":800}
+     *     url может быть пустым — тогда сессия стартует на about:blank.
+     *
+     *   run(host, handle, script_json, timeout_ms) -> malloc'd JSON.
+     *     script_json — массив действий:
+     *       {"action":"goto","url":...}
+     *       {"action":"wait","ms":...}
+     *       {"action":"wait_for","selector":...,"timeout_ms":...}
+     *       {"action":"click","selector":...}
+     *       {"action":"fill","selector":...,"value":...}
+     *       {"action":"eval","expr":...,"await":true}
+     *       {"action":"text"} | {"action":"html","selector":...}
+     *       {"action":"screenshot","path":...}
+     *       {"action":"wait_load"}
+     *       {"action":"cookie","name":...,"value":...,"url":...}
+     *     Ответ:
+     *       {"ok":true,"results":[{...по действию...}],
+     *        "console":[{"level":...,"text":...,"source":...,"line":...}],
+     *        "exceptions":[{"text":...,"source":...,"line":...}],
+     *        "network":[{"url":...,"status":N,"mime":...} | {"url":...,"error":...}]}
+     *     timeout_ms <= 0 — лимит по умолчанию (60 с).
+     *
+     *   close(host, handle): завершает Chromium и освобождает хендл.
+     *     Плагин обязан закрыть сессию до ll_plugin_shutdown.
+     *
+     * Строки освобождаются free_string. Старый хост оставляет указатели
+     * нулевыми; новый плагин проверяет offsetof(LlamaHostApi, browser_open)
+     * против api->size.
+     */
+    void* (*browser_open)(LlamaPluginHost* host, const char* url,
+                          const char* opts_json);
+    char* (*browser_run)(LlamaPluginHost* host, void* handle,
+                         const char* script_json, int timeout_ms);
+    void  (*browser_close)(LlamaPluginHost* host, void* handle);
+
+    /* --- Редактирование изображения по референсу (append-only, offsetof) ---
+     *
+     * Та же работа, что image_generate_start, но запрос ОБЯЗАН нести одно
+     * входное изображение:
+     *
+     *   {"prompt":"...", "size":"", "model":"", "force":false,
+     *    "reference_url":"https://... | data:image/png;base64,...",
+     *    "reference_path":"/path/to/file.png"}
+     *
+     * Ровно одно из reference_url/reference_path; оба сразу, ни одного или
+     * пустое значение — bad_request. Хост сам скачивает URL (без API-ключа)
+     * или читает файл, проверяет MIME и размер и отправляет провайдеру
+     * data-URL. Провайдеру референс уходит только вместе с промптом: это
+     * edit, а НЕ генерация с нуля. Если референс не принят, возвращается
+     * ошибка (bad_reference/unsupported_reference/provider_error); молчаливой
+     * подмены на text-to-image быть не должно.
+     *
+     * wait/cancel те же, что у image_generate_*: хендл одного типа.
+     *
+     * Отдельная функция, а не новое поле в JSON image_generate_start:
+     * старый хост не знает нового поля, проигнорировал бы его и
+     * сгенерировал картинку с нуля. Здесь старый хост оставляет указатель
+     * нулевым, и новый плагин честно отказывает, проверяя
+     * offsetof(LlamaHostApi, image_edit_start) против api->size.
+     */
+    void* (*image_edit_start)(LlamaPluginHost* host, const char* request_json);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

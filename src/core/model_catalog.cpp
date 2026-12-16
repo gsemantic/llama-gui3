@@ -285,6 +285,8 @@ std::vector<CatalogModel> parse_catalog(const std::string& raw_json) {
             cm.model_id = m.value("id", mit.key());
             cm.canonical_id = m.value("canonical_id", m.value("canonical_model_id", ""));
             cm.name = m.value("name", cm.model_id);
+            cm.norm_id = normalize_model_name(cm.model_id);
+            cm.norm_name = normalize_model_name(cm.name);
             cm.family = m.value("family", "");
             cm.base_url = extract_base_url(m);
             cm.tools_supported = extract_tools(m);
@@ -405,8 +407,11 @@ CatalogModelInfo match_model(const std::vector<CatalogModel>& models,
     const std::string wanted = normalize_model_name(model_id);
     if (!wanted.empty()) {
         for (const auto& m : models) {
-            if (normalize_model_name(m.model_id) == wanted ||
-                normalize_model_name(m.name) == wanted) {
+            const std::string mid =
+                m.norm_id.empty() ? normalize_model_name(m.model_id) : m.norm_id;
+            const std::string mname =
+                m.norm_name.empty() ? normalize_model_name(m.name) : m.norm_name;
+            if (mid == wanted || mname == wanted) {
                 fill_info(info, m, "reference");
                 return info;
             }
@@ -540,6 +545,8 @@ void ModelCatalog::load_cache_locked() {
                 cm.model_id = m.value("model_id", "");
                 cm.canonical_id = m.value("canonical_id", "");
                 cm.name = m.value("name", "");
+                cm.norm_id = normalize_model_name(cm.model_id);
+                cm.norm_name = normalize_model_name(cm.name);
                 cm.family = m.value("family", "");
                 cm.base_url = m.value("base_url", "");
                 cm.tools_supported = m.value("tools_supported", false);
@@ -576,6 +583,7 @@ void ModelCatalog::load_cache_locked() {
     }
     if (!loaded.empty()) {
         models_ = std::move(loaded);
+        lookup_cache_.clear();
     }
 
     /* Старая проекция не знала модальностей и полного cost. Если прочитать
@@ -708,6 +716,7 @@ void ModelCatalog::refresh_now() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         models_ = parsed;
+        lookup_cache_.clear();
         if (!response_etag.empty()) etag_ = response_etag;
     }
     save_cache(parsed, response_etag);
@@ -723,13 +732,25 @@ void ModelCatalog::refresh_async(std::function<void()> done) {
 
 CatalogModelInfo ModelCatalog::lookup(const std::string& endpoint_url,
                                const std::string& model_id) const {
+    const std::string key = "c\x1f" + endpoint_url + "\x1f" + model_id;
     std::lock_guard<std::mutex> lock(mutex_);
-    return match_model(models_, endpoint_url, model_id);
+    auto it = lookup_cache_.find(key);
+    if (it != lookup_cache_.end()) return it->second;
+    CatalogModelInfo info = match_model(models_, endpoint_url, model_id);
+    if (lookup_cache_.size() > 5000) lookup_cache_.clear();
+    lookup_cache_.emplace(key, info);
+    return info;
 }
 
 CatalogModelInfo ModelCatalog::lookup_local(const std::string& model_path) const {
+    const std::string key = "l\x1f" + model_path;
     std::lock_guard<std::mutex> lock(mutex_);
-    return match_local_model(models_, model_path);
+    auto it = lookup_cache_.find(key);
+    if (it != lookup_cache_.end()) return it->second;
+    CatalogModelInfo info = match_local_model(models_, model_path);
+    if (lookup_cache_.size() > 5000) lookup_cache_.clear();
+    lookup_cache_.emplace(key, info);
+    return info;
 }
 
 bool ModelCatalog::lookup_price(const std::string& endpoint_url,

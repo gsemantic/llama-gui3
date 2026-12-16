@@ -31,7 +31,8 @@ enum class ThemeType {
     Dark,
     Light,
     Auto,
-    Custom
+    Custom,
+    BlueBottle   // Тема оформления "blue-bottle": глубокий синий + стеклянные полупрозрачные панели
 };
 
 /**
@@ -575,6 +576,7 @@ public:
     void set_theme(ThemeType theme);
     ThemeType get_theme() const;
     bool is_dark_theme() const;
+    bool is_blue_bottle_theme() const;
 
     // Валидация настроек
     bool validate() const;

@@ -77,6 +77,27 @@ ImageRequest simple_request(const std::string& prompt = "a red dot") {
     return r;
 }
 
+std::string write_png(const TempDir& dir, const std::string& name = "ref.png") {
+    const fs::path path = dir.path / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const std::string bytes = png_bytes();
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    return path.string();
+}
+
+ImageRequest reference_request(ImageReference::Source source,
+                               const std::string& value) {
+    ImageRequest r = simple_request();
+    r.reference.source = source;
+    if (source == ImageReference::Source::path) {
+        r.reference.path = value;
+    } else {
+        r.reference.url = value;
+    }
+    return r;
+}
+
 }  // namespace
 
 void test_sha256_vectors() {
@@ -169,6 +190,7 @@ void test_generates_b64_image_with_metadata() {
     TEST_ASSERT_TRUE(seen_body.find("\"prompt\":\"a red dot\"") != std::string::npos);
     TEST_ASSERT_TRUE(seen_body.find("\"response_format\":\"b64_json\"") !=
                      std::string::npos);
+    TEST_ASSERT_TRUE(seen_body.find("\"image\"") == std::string::npos);
 
     TEST_ASSERT_EQUAL(result.files.size(), size_t(1));
     TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
@@ -486,6 +508,159 @@ void test_settings_ini_roundtrip() {
     TEST_ASSERT_TRUE(restored.image().max_cost_per_session == 2.0);
 }
 
+void test_parse_reference_fields() {
+    ImageRequest r;
+    std::string error;
+    TEST_ASSERT_TRUE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_url":"https://x/i.png"})", r, error));
+    TEST_ASSERT_TRUE(r.reference.source == ImageReference::Source::url);
+    TEST_ASSERT_EQUAL(r.reference.url, std::string("https://x/i.png"));
+
+    TEST_ASSERT_TRUE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_path":"/tmp/i.png"})", r, error));
+    TEST_ASSERT_TRUE(r.reference.source == ImageReference::Source::path);
+    TEST_ASSERT_EQUAL(r.reference.path, std::string("/tmp/i.png"));
+
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_url":"https://x/i.png","reference_path":"/tmp/i.png"})",
+        r, error));
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_url":""})", r, error));
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_path":""})", r, error));
+    TEST_ASSERT_FALSE(ImageService::parse_request_json(
+        R"({"prompt":"cat","reference_url":123})", r, error));
+}
+
+void test_reference_path_is_sent_as_data_url() {
+    TempDir dir;
+    const std::string ref = write_png(dir);
+    auto config = base_config(dir);
+    config.price_per_image = 0.02;
+    std::string seen_body;
+
+    ImageService service(config,
+        [&seen_body](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            TEST_ASSERT_TRUE(req.post);
+            seen_body = req.body;
+            return response(200, b64_response());
+        });
+
+    const ImageResult result =
+        service.generate(reference_request(ImageReference::Source::path, ref));
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(result.mode, std::string("edit"));
+    TEST_ASSERT_FALSE(result.reference_sha256.empty());
+    TEST_ASSERT_TRUE(seen_body.find("\"image\":\"data:image/png;base64,") !=
+                     std::string::npos);
+
+    std::ifstream meta_in(result.files[0].path + ".json");
+    const std::string meta((std::istreambuf_iterator<char>(meta_in)),
+                           std::istreambuf_iterator<char>());
+    TEST_ASSERT_TRUE(meta.find("edit") != std::string::npos);
+    TEST_ASSERT_TRUE(meta.find("reference_sha256") != std::string::npos);
+    TEST_ASSERT_TRUE(meta.find("reference_source") != std::string::npos);
+}
+
+void test_reference_url_is_downloaded_without_auth() {
+    TempDir dir;
+    std::string seen_body;
+    int gets = 0;
+
+    ImageService service(base_config(dir),
+        [&](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (!req.post) {
+                ++gets;
+                TEST_ASSERT_EQUAL(req.authorization, std::string());
+                TEST_ASSERT_EQUAL(req.url,
+                                  std::string("https://cdn.example/ref.png"));
+                return response(200, png_bytes());
+            }
+            seen_body = req.body;
+            return response(200, b64_response());
+        });
+
+    const ImageResult result = service.generate(reference_request(
+        ImageReference::Source::url, "https://cdn.example/ref.png"));
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(gets, 1);
+    TEST_ASSERT_TRUE(seen_body.find("data:image/png;base64,") !=
+                     std::string::npos);
+}
+
+void test_data_url_reference_needs_no_download() {
+    TempDir dir;
+    int gets = 0;
+    int posts = 0;
+    ImageService service(base_config(dir),
+        [&](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (req.post) {
+                ++posts;
+            } else {
+                ++gets;
+            }
+            return response(200, b64_response());
+        });
+
+    const ImageResult result = service.generate(reference_request(
+        ImageReference::Source::url,
+        std::string("data:image/png;base64,") + kPngB64));
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(gets, 0);
+    TEST_ASSERT_EQUAL(posts, 1);
+}
+
+void test_bad_reference_makes_no_provider_call() {
+    TempDir dir;
+    int posts = 0;
+    ImageService service(base_config(dir),
+        [&posts](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (req.post) ++posts;
+            return response(404, "nope");
+        });
+
+    const ImageResult result = service.generate(reference_request(
+        ImageReference::Source::url, "https://cdn.example/missing.png"));
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("bad_reference"));
+    TEST_ASSERT_EQUAL(posts, 0);
+}
+
+void test_reference_changes_file_stem() {
+    ImageRequest a = simple_request();
+    a.reference.bytes = png_bytes();
+    ImageRequest b = simple_request();
+    b.reference.bytes = png_bytes() + "x";
+    ImageRequest none = simple_request();
+
+    TEST_ASSERT_TRUE(ImageService::file_stem(a, "m") !=
+                     ImageService::file_stem(b, "m"));
+    TEST_ASSERT_TRUE(ImageService::file_stem(a, "m") !=
+                     ImageService::file_stem(none, "m"));
+    TEST_ASSERT_EQUAL(ImageService::file_stem(a, "m"),
+                      ImageService::file_stem(a, "m"));
+}
+
+/* 4xx провайдера на запрос с референсом не должен превращаться в повторную
+ * генерацию без него: это была бы та самая подмена. */
+void test_provider_error_with_reference_does_not_fallback() {
+    TempDir dir;
+    int posts = 0;
+    ImageService service(base_config(dir),
+        [&posts](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            if (req.post) {
+                ++posts;
+                return response(400, R"({"error":{"message":"bad image"}})");
+            }
+            return response(200, png_bytes());
+        });
+
+    const ImageResult result = service.generate(reference_request(
+        ImageReference::Source::url, "https://cdn.example/ref.png"));
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(posts, 1);
+}
+
 int main() {
     REGISTER_TEST(test_sha256_vectors);
     REGISTER_TEST(test_parse_request_json);
@@ -508,5 +683,12 @@ int main() {
     REGISTER_TEST(test_path_confinement);
     REGISTER_TEST(test_settings_roundtrip);
     REGISTER_TEST(test_settings_ini_roundtrip);
+    REGISTER_TEST(test_parse_reference_fields);
+    REGISTER_TEST(test_reference_path_is_sent_as_data_url);
+    REGISTER_TEST(test_reference_url_is_downloaded_without_auth);
+    REGISTER_TEST(test_data_url_reference_needs_no_download);
+    REGISTER_TEST(test_bad_reference_makes_no_provider_call);
+    REGISTER_TEST(test_reference_changes_file_stem);
+    REGISTER_TEST(test_provider_error_with_reference_does_not_fallback);
     return test::TestRunner::instance().run();
 }

@@ -32,6 +32,7 @@ src/recon.h/.cpp           снапшоты страниц + отчёт/поис
 src/config_store.h/.cpp    единый потокобезопасный конфиг (в core)
 skills/rewrite_params.md   как менять параметры рерайта
 skills/sources.md          типы источников и лимиты
+skills/workflows.md        сквозные сценарии: вход/выход из чата, копирайт, иллюстрация
 ```
 
 Сохранённая схема извлечения живёт в `SourceExtract::strategy` (id варианта из
@@ -72,6 +73,7 @@ worker применяет её и в обычном обходе (`extract_page_
 | Инструмент | Аргументы | Действие |
 |---|---|---|
 | `page_fetch` | `url`, `render?` | HTTP; при тонком контенте/флаге — headless. Снапшот в `<data_dir>/news_rewriter/recon/`, сводка + `snapshot_id` |
+| `source_probe` | `url`, `render?` | Что по адресу: лента (RSS/Atom, в т.ч. найденная в HTML), список/анонсы или статья; `suggested_type` для `sources add` |
 | `page_report` | `snapshot_id?` | Метаданные, JSON-LD, headings, кандидаты extractor'а, признаки списка, ошибки консоли |
 | `page_search` | `snapshot_id`, `pattern`, `context?` | Поиск по сохранённому DOM с контекстом |
 | `extraction_test` | `snapshot_id`, `strategy?` или `title_marker`/`body_marker` | Пробное извлечение + метрики + вердикт |
@@ -99,18 +101,21 @@ worker применяет её и в обычном обходе (`extract_page_
 `diagnose` (жалоба словами → доказательства: полный извлечённый текст,
 кандидаты обложки, рекламные строки, сравнение стратегий, настройки рерайта,
 подсказки; ничего не меняет), `rewrite_preview` (рерайт без записи),
-`sink_check` (WP/HTTP/local), расширение `crawl` (статус статей, счётчики).
+`sink_check` (WP/HTTP/local), `publish_article` (готовая статья без
+источника в приёмник; `confirm=false` — только предпросмотр), расширение
+`crawl` (статус статей, счётчики).
 Исправления агент применяет через `settings_set`/`extraction_save` только
 после согласия пользователя и затем повторяет диагностику.
 
 ### Фаза 4. UX и полировка
 
 Мини-форма главных параметров в `render_extras`, одобрение preview из чата,
-навыки `recon.md`/`publishing.md`, документация, живые тесты.
+навыки `recon.md`/`publishing.md`/`workflows.md`, документация, живые тесты.
 
-Генерация изображений: `generate_image {prompt, size?, caption?}` в наборе
+Генерация изображений: `generate_image {prompt, size?, caption?, image?}` в наборе
 инструментов агента (способность хоста `image_generate_start/wait/cancel`,
-модель — секция `[image]` в settings.ini или роль `image` реестра моделей).
+для правки по референсу — `image_edit_start`; модель — секция `[image]` в
+settings.ini или роль `image` реестра моделей).
 Картинка показывается в чате через `agent_mode_push_image`, ожидание
 прерывается кнопкой Стоп (`tim::is_cancelled`).
 

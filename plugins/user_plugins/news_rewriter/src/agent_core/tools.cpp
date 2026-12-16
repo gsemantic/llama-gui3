@@ -1172,7 +1172,7 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
 // Генерация изображения через возможность хоста (image_generate_*).
 // Асинхронный ABI ждём короткими кусками: так видна кнопка Стоп и не
 // блокируется отмена. Сам файл сохраняет хост, плагин только просит.
-ToolResult tool_generate_image(const Json& a) {
+ToolResult tool_generate_image(const Json& a, const std::string& root) {
     if (!g_api || !g_host) {
         return {"error: host API is not available", true};
     }
@@ -1188,13 +1188,40 @@ ToolResult tool_generate_image(const Json& a) {
         return {"error: missing prompt", true};
     }
 
+    /* image превращает генерацию в редактирование. Если хост не умеет
+     * edit, честно отказываем: нельзя сгенерировать «похожее» и выдать
+     * это за правку исходника. */
+    const std::string image = json_string(a, "image");
+    const bool edit = !image.empty();
+    if (edit) {
+        const std::size_t edit_needed =
+            offsetof(LlamaHostApi, image_edit_start) + sizeof(void*);
+        if (g_api->size < edit_needed || !g_api->image_edit_start) {
+            return {"error: this host does not support image editing; the reference was NOT used and no image was generated", true};
+        }
+    }
+
     Json req = Json::object();
     req.set("prompt", Json(prompt));
     const std::string size = json_string(a, "size");
     if (!size.empty()) req.set("size", Json(size));
+    if (edit) {
+        if (image.rfind("http://", 0) == 0 || image.rfind("https://", 0) == 0 ||
+            image.rfind("data:", 0) == 0) {
+            req.set("reference_url", Json(image));
+        } else {
+            /* Относительный путь модель понимает от корня проекта (там
+             * работает bash), а не от CWD процесса хоста. */
+            fs::path ref(image);
+            if (ref.is_relative() && !root.empty()) ref = fs::path(root) / ref;
+            req.set("reference_path", Json(ref.string()));
+        }
+    }
     const std::string request_json = req.dump();
 
-    void* handle = g_api->image_generate_start(g_host, request_json.c_str());
+    void* handle = edit
+        ? g_api->image_edit_start(g_host, request_json.c_str())
+        : g_api->image_generate_start(g_host, request_json.c_str());
     if (!handle) {
         return {"error: image generation was rejected (check [image] settings and the host log)", true};
     }
@@ -1307,8 +1334,8 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
-          {"generate_image", "Generate an image from a text prompt using the host's configured image model. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
-           R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"}},"required":["prompt"]})"},
+          {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
+           R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
     };
 
     // Предметные инструменты news_rewriter (настройки, источники, обход,
@@ -1426,7 +1453,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_list") r = tool_session_list(args, root);
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
-    else if (name == "generate_image") r = tool_generate_image(args);
+    else if (name == "generate_image") r = tool_generate_image(args, root);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);
