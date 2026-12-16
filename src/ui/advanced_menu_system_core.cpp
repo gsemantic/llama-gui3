@@ -141,6 +141,12 @@ void AdvancedMenuSystem::buildModernMenu() {
         });
     }
 
+    // Применяем политику видимости сразу, а не только после первого
+    // переключения workspace (иначе при старте видны все меню подряд).
+    if (workspace_manager_) {
+        updateMenuVisibilityForWorkspace(workspace_manager_->getCurrentWorkspaceType());
+    }
+
     std::cout << "✓ Modern menu built (" << menus_ordered_.size() << " menus)" << std::endl;
 }
 
@@ -158,6 +164,7 @@ void AdvancedMenuSystem::rebuildModernMenu() {
     // Очищаем все меню
     menus_ordered_.clear();
     menus_map_.clear();
+    window_menu_signature_.clear();
 
     // Перестраиваем меню с новыми переводами
     buildModernMenu();
@@ -174,7 +181,9 @@ bool AdvancedMenuSystem::addMenu(std::unique_ptr<AdvancedMenu> menu) {
         return false;
     }
 
-    std::string menu_name = menu->name;
+    // Ключ карты — стабильный menu_key (не зависит от языка), иначе имя меню.
+    // Иначе после локализации getMenu("File") перестаёт находить меню.
+    const std::string menu_name = !menu->menu_key.empty() ? menu->menu_key : menu->name;
     menus_map_[menu_name] = menu.get();
     menus_ordered_.push_back(std::move(menu));
     return true;
@@ -205,12 +214,6 @@ bool AdvancedMenuSystem::addMenuItem(const std::string& menu_name, const Advance
     return true;
 }
 
-bool AdvancedMenuSystem::addSeparator(const std::string& menu_name) {
-    AdvancedMenuItem separator;
-    separator.type = AdvancedMenuItemType::Separator;
-    return addMenuItem(menu_name, separator);
-}
-
 bool AdvancedMenuSystem::removeMenu(const std::string& menu_name) {
     auto it = menus_map_.find(menu_name);
     if (it == menus_map_.end()) {
@@ -234,42 +237,14 @@ bool AdvancedMenuSystem::removeMenu(const std::string& menu_name) {
     return true;
 }
 
-bool AdvancedMenuSystem::removeMenuItem(const std::string& menu_name, const std::string& item_name) {
-    auto it = menus_map_.find(menu_name);
-    if (it == menus_map_.end()) {
-        return false;
-    }
-
-    auto& items = it->second->items;
-    auto item_it = std::find_if(items.begin(), items.end(),
-        [&item_name](const AdvancedMenuItem& item) {
-            return item.name == item_name;
-        });
-
-    if (item_it == items.end()) {
-        return false;
-    }
-
-    items.erase(item_it);
-    std::cout << "✓ Removed menu item: " << item_name << " from menu: " << menu_name << std::endl;
-    return true;
-}
-
 void AdvancedMenuSystem::updateMenuStates() {
     // Update menu states based on current application state
-    // Список окон обновляется динамически (окна могут регистрироваться после построения меню)
+    // Список окон обновляется при изменении состава окон (см. refreshWindowMenu)
     refreshWindowMenu();
 
     for (auto& menu : menus_ordered_) {
         for (auto& item : menu->items) {
             updateMenuItemState(item);
-
-            // Обновляем и элементы подменю
-            if (item.type == AdvancedMenuItemType::Submenu) {
-                for (auto& sub_item : item.submenu_items) {
-                    updateMenuItemState(sub_item);
-                }
-            }
         }
     }
 }
@@ -286,56 +261,18 @@ void AdvancedMenuSystem::updateMenuItemState(AdvancedMenuItem& item) {
         item.checked = item.check_func();
     }
 
-    // Отключаем элементы, чьи команды являются заглушками или не зарегистрированы.
+    // Доступность пересчитывается каждый кадр, а не выставляется один раз:
+    // команда может появиться позже (плагины) или исчезнуть при выгрузке.
     // Заглушки отображаются серым (неактивными), но остаются видимыми.
-    if (!item.command.empty()) {
-        if (!command_manager_ || !command_manager_->isCommandAvailable(item.command)) {
-            item.enabled = false;
+    if (!item.command.empty() && command_manager_) {
+        item.enabled = command_manager_->isCommandAvailable(item.command);
+    }
+
+    if (item.type == AdvancedMenuItemType::Submenu) {
+        for (auto& sub_item : item.submenu_items) {
+            updateMenuItemState(sub_item);
         }
     }
-}
-
-void AdvancedMenuSystem::setMenuItemEnabled(const std::string& menu_name, const std::string& item_name, bool enabled) {
-    auto* menu = findMenuInternal(menu_name);
-    if (menu) {
-        for (auto& item : menu->items) {
-            if (item.name == item_name) {
-                item.enabled = enabled;
-                return;
-            }
-        }
-    }
-}
-
-void AdvancedMenuSystem::setMenuEnabled(const std::string& menu_name, bool enabled) {
-    auto* menu = findMenuInternal(menu_name);
-    if (menu) {
-        menu->enabled = enabled;
-    }
-}
-
-void AdvancedMenuSystem::setMenuItemChecked(const std::string& menu_name, const std::string& item_name, bool checked) {
-    auto* menu = findMenuInternal(menu_name);
-    if (menu) {
-        for (auto& item : menu->items) {
-            if (item.name == item_name) {
-                item.checked = checked;
-                return;
-            }
-        }
-    }
-}
-
-bool AdvancedMenuSystem::isMenuItemChecked(const std::string& menu_name, const std::string& item_name) const {
-    auto* menu = const_cast<AdvancedMenuSystem*>(this)->findMenuInternal(menu_name);
-    if (menu) {
-        for (const auto& item : menu->items) {
-            if (item.name == item_name) {
-                return item.checked;
-            }
-        }
-    }
-    return false;
 }
 
 // Фабричные методы создания меню перенесены в advanced_menu_system_factories.cpp
@@ -360,15 +297,6 @@ AdvancedMenuItem createSeparator() {
     return item;
 }
 
-AdvancedMenuItem createCheckboxItem(const std::string& name, const std::string& command,
-                                   std::function<bool()> check_func, std::function<void(bool)> toggle_func,
-                                   const std::string& shortcut, const std::string& tooltip) {
-    AdvancedMenuItem item = createCommandItem(name, command, shortcut, tooltip);
-    item.check_func = std::move(check_func);
-    item.toggle_func = std::move(toggle_func);
-    return item;
-}
-
 AdvancedMenuItem createWindowToggleItem(const std::string& name, const std::string& window_name,
                                        const std::string& shortcut, const std::string& tooltip) {
     AdvancedMenuItem item = createCommandItem(name, "toggle_window_" + window_name, shortcut, tooltip);
@@ -383,27 +311,8 @@ AdvancedMenuItem createWindowToggleItem(const std::string& name, const std::stri
 // Workspace Manager методы
 // =========================================================================
 
-void AdvancedMenuSystem::setWorkspaceManager(WorkspaceManager* workspace_manager) {
-    workspace_manager_ = workspace_manager;
-}
-
-void AdvancedMenuSystem::switchToWorkspace(WorkspaceType type) {
-    std::cout << "[MENU] switchToWorkspace called: " << workspace_type_to_string(type) << std::endl;
-    if (workspace_manager_) {
-        workspace_manager_->switchWorkspace(type);
-        std::cout << "[MENU] switchToWorkspace completed" << std::endl;
-    }
-}
-
-void AdvancedMenuSystem::switchToWorkspace(const std::string& name) {
-    std::cout << "[MENU] switchToWorkspace(string) called: " << name << std::endl;
-    if (workspace_manager_) {
-        workspace_manager_->switchWorkspace(name);
-        std::cout << "[MENU] switchToWorkspace completed" << std::endl;
-    }
-}
-
 void AdvancedMenuSystem::updateMenuVisibilityForWorkspace(WorkspaceType type) {
+    (void)type;
     if (!workspace_manager_) return;
 
     const auto& config = workspace_manager_->getCurrentWorkspace();
@@ -424,8 +333,15 @@ void AdvancedMenuSystem::updateMenuVisibilityForWorkspace(WorkspaceType type) {
 
     // Скрываем/показываем меню в зависимости от workspace
     for (auto& menu : menus_ordered_) {
-        // Меню Workspace и Window всегда видимы для переключения
-        if (menu->menu_key == "Workspace" || menu->menu_key == "Window") {
+        // Меню Window всегда видимо для переключения окон
+        if (menu->menu_key == "Window") {
+            menu->enabled = true;
+            continue;
+        }
+
+        // Меню плагинов (без стабильного menu_key) не описаны в конфиге
+        // workspace и не должны из-за этого исчезать после переключения.
+        if (menu->menu_key.empty()) {
             menu->enabled = true;
             continue;
         }

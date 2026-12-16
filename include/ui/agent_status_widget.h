@@ -29,11 +29,6 @@ public:
     void initialize(agents::AgentRegistry* registry);
 
     /**
-     * @brief Отрисовка виджета
-     */
-    void render();
-
-    /**
      * @brief Обновление статуса
      */
     void update();
@@ -60,11 +55,6 @@ public:
     int get_total_count() const;
 
 private:
-    /**
-     * @brief Отрисовка индикатора агента
-     */
-    void render_agent_indicator(const std::string& name, bool active, bool ready);
-
     agents::AgentRegistry* registry_ = nullptr;
     
     std::string active_agent_;

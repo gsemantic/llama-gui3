@@ -19,7 +19,7 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createFileMenu() {
 
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.file.open", "Open"),
-        "open_file", "Ctrl+O", "Open a file"));
+        "open_file", "", "Open a file"));
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.file.save", "Save"),
         "save_file", "Ctrl+S", "Save current conversation"));
@@ -164,21 +164,21 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createSettingsMenu() {
     profiles_submenu.type = AdvancedMenuItemType::Submenu;
     profiles_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.settings.profiles.manage", "Manage Profiles"),
-        "show_profile_manager", "Ctrl+Shift+P", "Open profile manager"));
+        "show_profile_manager", "", "Open profile manager"));
     profiles_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.settings.profiles.save_current", "Save Current Profile"),
-        "save_current_profile", "Ctrl+Shift+S", "Save current profile"));
+        "save_current_profile", "", "Save current profile"));
     menu->items.push_back(profiles_submenu);
 
     // Резервные копии
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.settings.backups", "Backups"),
-        "show_backup_manager", "Ctrl+Shift+B", "Open backup manager"));
+        "show_backup_manager", "", "Open backup manager"));
 
     // Settings Viewer
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.settings.ini_viewer", "INI File Viewer"),
-        "toggle_window_settings_viewer", "Ctrl+Alt+I", "View and edit all settings in INI format"));
+        "toggle_window_settings_viewer", "", "View and edit all settings in INI format"));
 
     return menu;
 }
@@ -297,9 +297,32 @@ void AdvancedMenuSystem::populateWindowMenu(AdvancedMenu& menu) {
 }
 
 void AdvancedMenuSystem::refreshWindowMenu() {
-    // Окна могут регистрироваться после построения меню — обновляем список каждый кадр.
-    // Ищем по menu_key (стабильному), а не по локализованному имени: menus_map_
-    // хранит ключ "Окно"/"Window", поэтому поиск по строке "Window" дал бы nullptr.
+    // Окна могут регистрироваться после построения меню. Пересобираем список
+    // только когда изменился состав окон/имена/группы, а не каждый кадр:
+    // частая пересборка аллоцирует и ломает указатели на пункты меню.
+    if (!window_manager_) return;
+
+    const auto windows = window_manager_->getAllWindowStates();
+    std::vector<std::string> signature_parts;
+    signature_parts.reserve(windows.size());
+    for (const auto& ws : windows) {
+        if (ws.name.empty() || ws.name[0] == '_') continue;
+        std::string display = window_manager_->getImGuiName(ws.name);
+        if (display.empty()) display = ws.name;
+        signature_parts.push_back(ws.name + "\x1f" + display + "\x1f" +
+                                  window_manager_->getWindowMenuGroup(ws.name));
+    }
+    std::sort(signature_parts.begin(), signature_parts.end());
+
+    std::string signature;
+    for (const auto& part : signature_parts) {
+        signature += part;
+        signature += '\n';
+    }
+    if (signature == window_menu_signature_) return;
+    window_menu_signature_ = signature;
+
+    // Ищем по menu_key (стабильному), а не по локализованному имени.
     for (auto& menu : menus_ordered_) {
         if (menu && menu->menu_key == "Window") {
             populateWindowMenu(*menu);

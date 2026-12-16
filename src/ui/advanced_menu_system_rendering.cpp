@@ -2,9 +2,7 @@
 #include "../include/ui/language_selector.h"
 #include "../external/imgui/imgui.h"
 #include "../include/ui/localization_manager.h"
-#include <algorithm>
 #include <iostream>
-#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -151,12 +149,25 @@ void AdvancedMenuSystem::renderMenuItems(const std::string& menu_key,
     };
 
     // ------------------------------------------------------------------
-    // Без записей порядка — прежнее поведение + фильтрация скрытых
+    // Без записей порядка — прежнее поведение + фильтрация скрытых.
+    // Разделители схлопываются: не рисуем разделитель перед скрытым пунктом,
+    // в начале списка и в конце (иначе остаются висячие и двойные линии).
     // ------------------------------------------------------------------
     if (!use_entries) {
+        bool drawn_any = false;
+        bool pending_sep = false;
         for (const auto& it : items) {
-            if (it.type != AdvancedMenuItemType::Separator && !item_visible(it)) continue;
+            if (it.type == AdvancedMenuItemType::Separator) {
+                if (drawn_any) pending_sep = true;
+                continue;
+            }
+            if (!item_visible(it)) continue;
+            if (pending_sep) {
+                ImGui::Separator();
+                pending_sep = false;
+            }
             draw_item(it);
+            drawn_any = true;
         }
         return;
     }
@@ -241,34 +252,6 @@ void AdvancedMenuSystem::renderMenuItems(const std::string& menu_key,
         }
         if (consumed.count(&it) > 0) continue;
         draw_with_sep(it);
-    }
-}
-
-void AdvancedMenuSystem::handleKeyboardShortcuts() {
-    // Handle keyboard shortcuts for menu items
-    for (auto& menu : menus_ordered_) {
-        for (const auto& item : menu->items) {
-            if (!item.enabled || item.shortcut.empty()) {
-                continue;
-            }
-
-            // Check if the shortcut key combination is pressed
-            // This is a simplified implementation
-            // In a real implementation, you'd parse the shortcut string
-            // and check the actual key state
-        }
-    }
-
-    // Горячая клавиша Ctrl+L для переключения языка
-    if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_L)) {
-        auto& lang_mgr = getLocalizationManager();
-        std::vector<std::string> codes = lang_mgr.getAvailableLanguageCodes();
-        if (codes.size() > 1) {
-            std::string current = lang_mgr.getCurrentLanguageCode();
-            auto it = std::find(codes.begin(), codes.end(), current);
-            size_t idx = (it == codes.end()) ? 0 : (static_cast<size_t>(std::distance(codes.begin(), it)) + 1) % codes.size();
-            lang_mgr.setCurrentLanguage(codes[idx]);
-        }
     }
 }
 

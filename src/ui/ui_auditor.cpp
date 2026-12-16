@@ -159,8 +159,8 @@ void UiAuditor::walkItems(
             continue;
         }
 
-        // Обычный пункт: должна быть команда ИЛИ callback ИЛИ toggle_func
-        if (item.command.empty() && !item.callback && !item.toggle_func) {
+        // Обычный пункт: должна быть команда ИЛИ callback
+        if (item.command.empty() && !item.callback) {
             report.findings.push_back({UiAuditFinding::Severity::Error, "menu",
                 path, "Пункт меню без действия (нет команды и callback)"});
             continue;

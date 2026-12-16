@@ -260,17 +260,18 @@ bool WorkspaceManager::isMenuItemVisible(const std::string& menu_name, const std
 }
 
 bool WorkspaceManager::isCommandEnabled(const std::string& command_name) const {
-    // Если есть явный список отключенных команд
-    if (!current_workspace_.disabled_commands.empty()) {
-        return current_workspace_.disabled_commands.find(command_name) == current_workspace_.disabled_commands.end();
-    }
-
-    // Если есть явный список включенных команд
+    // Белый список — самый строгий: если он задан, доступно только перечисленное.
+    // Иначе чёрный список. Иначе доступно всё.
     if (!current_workspace_.enabled_commands.empty()) {
-        return current_workspace_.enabled_commands.find(command_name) != current_workspace_.enabled_commands.end();
+        return current_workspace_.enabled_commands.find(command_name) !=
+               current_workspace_.enabled_commands.end();
     }
 
-    // По умолчанию все включено
+    if (!current_workspace_.disabled_commands.empty()) {
+        return current_workspace_.disabled_commands.find(command_name) ==
+               current_workspace_.disabled_commands.end();
+    }
+
     return true;
 }
 
