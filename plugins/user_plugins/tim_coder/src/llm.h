@@ -134,6 +134,26 @@ inline Json strip_message_attachments(const Json& messages) {
     return out;
 }
 
+// История могла быть записана старой версией плагина: content иногда
+// оказывался не строкой (например, true для tool-результата). Хост
+// принимает только строку, массив частей или null, поэтому нормализуем
+// при загрузке, а не теряем весь диалог из-за одного сообщения.
+inline Json sanitize_history_content(const Json& messages) {
+    if (!messages.is_array()) return messages;
+    Json out = Json::array();
+    for (size_t i = 0; i < messages.size(); ++i) {
+        Json m = messages.at(i);
+        if (m.is_object() && m.has("content")) {
+            const Json& content = m.get("content");
+            if (!content.is_string() && !content.is_array() && !content.is_null()) {
+                m.set("content", Json(content.dump()));
+            }
+        }
+        out.push_back(m);
+    }
+    return out;
+}
+
 struct ToolCall {
     std::string id;
     std::string name;

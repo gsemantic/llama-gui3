@@ -846,6 +846,30 @@ doc_
               "broken request_json is returned as is");
     }
 
+    // history content: only string/array/null survive to the host
+    {
+        using tim::Json;
+        using tim::sanitize_history_content;
+
+        Json history = Json::array();
+        Json tool = Json::object();
+        tool.set("role", Json(std::string("tool")));
+        tool.set("content", Json(true));
+        history.push_back(tool);
+        Json user = Json::object();
+        user.set("role", Json(std::string("user")));
+        user.set("content", Json(std::string("hi")));
+        history.push_back(user);
+
+        const Json fixed = sanitize_history_content(history);
+        check(fixed.at(0).get("content").is_string(),
+              "non-string history content becomes text");
+        check(fixed.at(0).get("content").as_string_or("") == "true",
+              "original value is preserved as text");
+        check(fixed.at(1).get("content").as_string_or("") == "hi",
+              "string history content is untouched");
+    }
+
     fs::remove_all(root, ec);
     std::cout << (g_failed == 0 ? "PASS" : "FAIL") << ": " << (g_total - g_failed)
               << "/" << g_total << " checks passed\n";

@@ -159,7 +159,7 @@ std::string Agent::run(const std::string& user_message,
         cfg_.log("system_prompt:\n" + system_prompt);
     }
 
-    Json messages = cfg_.history;
+    Json messages = sanitize_history_content(cfg_.history);
     if (!messages.is_array()) messages = Json::array();
     messages.push_back(make_user_message(user_message, attachments_json));
 
