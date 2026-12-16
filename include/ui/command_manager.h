@@ -28,9 +28,6 @@ private:
     // Зарегистрированные команды
     std::unordered_map<std::string, std::unique_ptr<Command>> commands_;
     
-    // Словарь горячих клавиш -> имя команды
-    std::unordered_map<std::string, std::string> shortcuts_;
-    
     // Команды-заглушки (показывают "не реализовано", отображаются серым)
     std::unordered_set<std::string> stub_commands_;
     
@@ -65,11 +62,9 @@ public:
     
     // Регистрация команд
     bool registerCommand(const std::string& name, std::unique_ptr<Command> command);
-    bool registerShortcut(const std::string& shortcut, const std::string& command_name);
     
     // Выполнение команд
     CommandResult executeCommand(const std::string& name);
-    CommandResult executeShortcut(const std::string& shortcut);
     
     // Управление историей
     bool undo();
@@ -79,12 +74,9 @@ public:
     // Получение информации о командах
     Command* getCommand(const std::string& name);
     std::vector<std::string> getAllCommandNames() const;
-    std::vector<std::string> getAvailableShortcuts() const;
-    std::string getCommandForShortcut(const std::string& shortcut) const;
     
     // Проверка доступности
     bool isCommandRegistered(const std::string& name) const;
-    bool isShortcutRegistered(const std::string& shortcut) const;
 
     // =========================================================================
     // Заглушки (stubs)
@@ -123,9 +115,8 @@ public:
         return agent_chat_integration_;
     }
     
-    // Удаление команд и горячих клавиш
+    // Удаление команд
     bool unregisterCommand(const std::string& name);
-    bool unregisterShortcut(const std::string& shortcut);
     
     // Инициализация стандартных команд
     void initializeDefaultCommands(std::function<void()> new_chat_callback,
@@ -137,7 +128,6 @@ public:
     // Получение статистики
     struct Statistics {
         size_t total_commands = 0;
-        size_t total_shortcuts = 0;
         size_t history_size = 0;
     };
     
@@ -194,11 +184,6 @@ public:
         
         auto command = std::make_unique<CommandType>(std::forward<Args>(args)...);
         return manager_->registerCommand(name, std::move(command));
-    }
-    
-    bool registerShortcut(const std::string& shortcut, const std::string& command_name) {
-        if (!manager_) return false;
-        return manager_->registerShortcut(shortcut, command_name);
     }
 };
 

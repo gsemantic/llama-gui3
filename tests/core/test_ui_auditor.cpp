@@ -150,34 +150,6 @@ void test_audit_orphan_commands() {
     TEST_ASSERT_TRUE(found);
 }
 
-void test_audit_shortcut_mismatch() {
-    CommandManager cm;
-    AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr);
-
-    cm.registerCommand("menu_cmd", CommandFactory::createFunctionalCommand(
-        "menu_cmd", []() {}, "", "", nullptr));
-    cm.registerCommand("real_cmd", CommandFactory::createFunctionalCommand(
-        "real_cmd", []() {}, "", "", nullptr));
-    // Реестр: хоткей принадлежит real_cmd; пункт меню претендует на него же,
-    // но ссылается на menu_cmd — расхождение должно быть обнаружено.
-    cm.registerShortcut("Ctrl+Shift+1", "real_cmd");
-
-    auto menu = makeMenu("File", {{"Item", "menu_cmd"}});
-    menu->items[0].shortcut = "Ctrl+Shift+1";
-    ms.addMenu(std::move(menu));
-
-    UiAuditReport report = UiAuditor(&cm, &ms, nullptr).run();
-    bool found = false;
-    for (const auto& f : report.findings) {
-        if (f.category == "shortcut" &&
-            f.message.find("в реестре назначен") != std::string::npos) {
-            found = true;
-        }
-    }
-    TEST_ASSERT_TRUE(found);
-}
-
 void test_audit_report_text_format() {
     CommandManager cm;
     AdvancedMenuSystem ms;
@@ -242,7 +214,6 @@ static const bool _reg_clean = []() {
     test::TestRunner::instance().addTest("UiAuditor.duplicate_names", test_audit_duplicate_item_names);
     test::TestRunner::instance().addTest("UiAuditor.dead_item", test_audit_dead_menu_item);
     test::TestRunner::instance().addTest("UiAuditor.orphans", test_audit_orphan_commands);
-    test::TestRunner::instance().addTest("UiAuditor.shortcut_mismatch", test_audit_shortcut_mismatch);
     test::TestRunner::instance().addTest("UiAuditor.window_toggle_reachable", test_audit_window_toggle_is_reachable);
     test::TestRunner::instance().addTest("UiAuditor.duplicate_command_usage", test_audit_duplicate_command_usage);
     test::TestRunner::instance().addTest("UiAuditor.report_text", test_audit_report_text_format);

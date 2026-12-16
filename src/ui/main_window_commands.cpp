@@ -374,7 +374,6 @@ void MainWindow::connectSecondaryCommands() {
             const auto stats = command_manager_->getStatistics();
             const auto names = command_manager_->getAllCommandNames();
             std::string text = "Зарегистрировано команд: " + std::to_string(stats.total_commands) +
-                "\nГорячих клавиш: " + std::to_string(stats.total_shortcuts) +
                 "\nИстория (undo): " + std::to_string(stats.history_size);
             text += "\n\nКоманды:";
             for (const auto& n : names) {
@@ -415,7 +414,6 @@ void MainWindow::connectSecondaryCommands() {
                     const auto stats = command_manager_->getStatistics();
                     file << "=== Llama GUI debug info ===\n";
                     file << "Команд зарегистрировано: " << stats.total_commands << "\n";
-                    file << "Горячих клавиш: " << stats.total_shortcuts << "\n";
                     file << "Окон в WindowManager: " << window_manager_.getAllWindowNames().size() << "\n";
                     for (const auto& w : window_manager_.getAllWindowStates()) {
                         file << "  " << w.name << " pos=(" << w.position.x << "," << w.position.y

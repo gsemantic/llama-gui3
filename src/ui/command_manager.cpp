@@ -25,29 +25,6 @@ bool CommandManager::registerCommand(const std::string& name, std::unique_ptr<Co
     return true;
 }
 
-bool CommandManager::registerShortcut(const std::string& shortcut, const std::string& command_name) {
-    if (shortcut.empty() || command_name.empty()) {
-        return false;
-    }
-    
-    // Проверяем, что команда существует
-    if (commands_.find(command_name) == commands_.end()) {
-        std::cerr << TRF("general.error", "Error") << ": Cannot register shortcut: command '" << command_name << "' not found" << std::endl;
-        return false;
-    }
-    
-    // Проверяем, что горячая клавиша еще не используется
-    if (shortcuts_.find(shortcut) != shortcuts_.end()) {
-        std::cerr << TRF("general.error", "Error") << ": Shortcut '" << shortcut << "' is already registered for command '" 
-                  << shortcuts_[shortcut] << "'" << std::endl;
-        return false;
-    }
-    
-    shortcuts_[shortcut] = command_name;
-    std::cout << "✓ Registered shortcut: " << shortcut << " -> " << command_name << std::endl;
-    return true;
-}
-
 CommandManager::CommandResult CommandManager::executeCommand(const std::string& name) {
     // Интеграция с агентами - обработка команд агентов - ОТКЛЮЧЕНО
     // if (agent_chat_integration_ && !name.empty() && name[0] == '/') {
@@ -59,15 +36,6 @@ CommandManager::CommandResult CommandManager::executeCommand(const std::string& 
     // }
 
     return executeCommandInternal(name);
-}
-
-CommandManager::CommandResult CommandManager::executeShortcut(const std::string& shortcut) {
-    auto it = shortcuts_.find(shortcut);
-    if (it == shortcuts_.end()) {
-        return CommandResult{false, "", "Shortcut '" + shortcut + "' not found"};
-    }
-    
-    return executeCommandInternal(it->second);
 }
 
 bool CommandManager::undo() {
@@ -121,23 +89,6 @@ std::vector<std::string> CommandManager::getAllCommandNames() const {
     return names;
 }
 
-std::vector<std::string> CommandManager::getAvailableShortcuts() const {
-    std::vector<std::string> shortcuts;
-    shortcuts.reserve(shortcuts_.size());
-    
-    for (const auto& pair : shortcuts_) {
-        shortcuts.push_back(pair.first);
-    }
-    
-    std::sort(shortcuts.begin(), shortcuts.end());
-    return shortcuts;
-}
-
-std::string CommandManager::getCommandForShortcut(const std::string& shortcut) const {
-    auto it = shortcuts_.find(shortcut);
-    return (it != shortcuts_.end()) ? it->second : "";
-}
-
 bool CommandManager::isCommandRegistered(const std::string& name) const {
     return commands_.find(name) != commands_.end();
 }
@@ -152,10 +103,6 @@ bool CommandManager::isCommandStub(const std::string& name) const {
 
 bool CommandManager::isCommandAvailable(const std::string& name) const {
     return isCommandRegistered(name) && !isCommandStub(name);
-}
-
-bool CommandManager::isShortcutRegistered(const std::string& shortcut) const {
-    return shortcuts_.find(shortcut) != shortcuts_.end();
 }
 
 void CommandManager::setCommandExecutedCallback(std::function<void(const std::string&)> callback) {
@@ -176,31 +123,8 @@ bool CommandManager::unregisterCommand(const std::string& name) {
         return false;
     }
     
-    // Удаляем все горячие клавиши, связанные с этой командой
-    std::vector<std::string> shortcuts_to_remove;
-    for (const auto& shortcut_pair : shortcuts_) {
-        if (shortcut_pair.second == name) {
-            shortcuts_to_remove.push_back(shortcut_pair.first);
-        }
-    }
-    
-    for (const auto& shortcut : shortcuts_to_remove) {
-        shortcuts_.erase(shortcut);
-    }
-    
     commands_.erase(it);
     std::cout << "✓ Unregistered command: " << name << std::endl;
-    return true;
-}
-
-bool CommandManager::unregisterShortcut(const std::string& shortcut) {
-    auto it = shortcuts_.find(shortcut);
-    if (it == shortcuts_.end()) {
-        return false;
-    }
-    
-    shortcuts_.erase(it);
-    std::cout << "✓ Unregistered shortcut: " << shortcut << std::endl;
     return true;
 }
 
@@ -477,26 +401,13 @@ void CommandManager::initializeDefaultCommands(
         "",
         nullptr));
     
-    // Регистрируем горячие клавиши
-    registerShortcut("Ctrl+O", "open_file");
-    registerShortcut("Ctrl+S", "save_file");
-    registerShortcut("Alt+F4", "exit_app");
-    registerShortcut("Ctrl+,", "open_settings");
-    
-    // Регистрируем горячие клавиши для переключения окон
-    registerShortcut("Ctrl+1", "toggle_window_conversations");
-    registerShortcut("Ctrl+2", "toggle_window_files");
-    registerShortcut("Ctrl+3", "toggle_window_chat");
-    registerShortcut("Ctrl+4", "toggle_window_rag");
-    
-    std::cout << "✓ Default commands initialized (" << commands_.size() << " commands, " 
-              << shortcuts_.size() << " shortcuts)" << std::endl;
+    std::cout << "✓ Default commands initialized (" << commands_.size()
+              << " commands)" << std::endl;
 }
 
 CommandManager::Statistics CommandManager::getStatistics() const {
     Statistics stats;
     stats.total_commands = commands_.size();
-    stats.total_shortcuts = shortcuts_.size();
     stats.history_size = command_history_.size();
     return stats;
 }

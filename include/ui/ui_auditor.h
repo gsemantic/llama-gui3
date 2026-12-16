@@ -47,10 +47,9 @@ struct UiAuditReport {
     size_t total_menus = 0;
     size_t total_items = 0;         // включая подменю, без разделителей
     size_t total_commands = 0;      // зарегистрировано в CommandManager
-    size_t total_shortcuts = 0;     // зарегистрировано хоткеев
     size_t total_windows = 0;       // зарегистрировано окон в WindowManager
     size_t menu_stub_items = 0;     // пунктов меню, ссылающихся на заглушки
-    size_t orphan_commands = 0;     // команд вне меню и хоткеев
+    size_t orphan_commands = 0;     // команд вне меню
 
     size_t errors() const;
     size_t warnings() const;

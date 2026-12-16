@@ -213,7 +213,9 @@ void host_menu_add_item(LlamaPluginHost* host, LlamaPluginMenu* menu,
     ui::AdvancedMenuItem item;
     item.name = item_name;
     if (command_name) item.command = command_name;
-    if (shortcut) item.shortcut = shortcut;
+    // shortcut намеренно игнорируется: диспетчера хоткеев сейчас нет,
+    // а показывать неработающее сочетание в меню нельзя.
+    (void)shortcut;
     item.type = ui::AdvancedMenuItemType::Item;
 
     // Дедупликация: несколько плагинов добавляют пункты с одинаковыми
@@ -276,10 +278,6 @@ LlamaPluginCommand* host_command_register(LlamaPluginHost* host, const char* nam
         description ? description : "",
         shortcut ? shortcut : "");
     if (!cm->registerCommand(cmd_name, std::move(command))) return nullptr;
-
-    if (shortcut && *shortcut) {
-        cm->registerShortcut(shortcut, cmd_name);
-    }
 
     auto handle = std::make_unique<PluginHandle>();
     handle->name = cmd_name;

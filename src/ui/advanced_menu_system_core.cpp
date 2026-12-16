@@ -240,11 +240,10 @@ void AdvancedMenuSystem::updateMenuItemState(AdvancedMenuItem& item) {
 namespace AdvancedMenuItemFactory {
 
 AdvancedMenuItem createCommandItem(const std::string& name, const std::string& command,
-                                  const std::string& shortcut, const std::string& tooltip) {
+                                  const std::string& tooltip) {
     AdvancedMenuItem item;
     item.name = name;
     item.command = command;
-    item.shortcut = shortcut;
     item.tooltip = tooltip;
     item.enabled = true;
     item.type = AdvancedMenuItemType::Item;
@@ -258,8 +257,8 @@ AdvancedMenuItem createSeparator() {
 }
 
 AdvancedMenuItem createWindowToggleItem(const std::string& name, const std::string& window_name,
-                                       const std::string& shortcut, const std::string& tooltip) {
-    AdvancedMenuItem item = createCommandItem(name, "toggle_window_" + window_name, shortcut, tooltip);
+                                       const std::string& tooltip) {
+    AdvancedMenuItem item = createCommandItem(name, "toggle_window_" + window_name, tooltip);
     item.window_name = window_name;
     item.is_window_toggle = true;
     return item;

@@ -64,7 +64,6 @@ std::string UiAuditReport::toText(const std::string& title) const {
     out << "Объекты: меню=" << total_menus
         << " пунктов=" << total_items
         << " команд=" << total_commands
-        << " хоткеев=" << total_shortcuts
         << " окон=" << total_windows << "\n";
     out << "Итоги: ошибок=" << errors()
         << " предупреждений=" << warnings()
@@ -182,16 +181,6 @@ void UiAuditor::walkItems(
             }
         }
 
-        // Расхождение хоткея пункта меню с глобальным реестром
-        if (!item.shortcut.empty() && command_manager_) {
-            const std::string registered_cmd =
-                command_manager_->getCommandForShortcut(item.shortcut);
-            if (!registered_cmd.empty() && registered_cmd != item.command) {
-                report.findings.push_back({UiAuditFinding::Severity::Warning, "shortcut",
-                    path, "Хоткей \"" + item.shortcut + "\" в реестре назначен \""
-                          + registered_cmd + "\", а пункт ссылается на \"" + item.command + "\""});
-            }
-        }
     }
 }
 
@@ -251,28 +240,6 @@ UiAuditReport UiAuditor::run() const {
     for (const auto& [cmd, loc] : command_usage) {
         (void)loc;
         used_commands.erase(cmd);
-    }
-
-    // --- Хоткеи ---
-    if (command_manager_) {
-        const auto shortcuts = command_manager_->getAvailableShortcuts();
-        report.total_shortcuts = shortcuts.size();
-        std::map<std::string, int> shortcut_owner_count;
-        for (const auto& sc : shortcuts) {
-            const std::string cmd = command_manager_->getCommandForShortcut(sc);
-            shortcut_owner_count[sc]++;
-            if (!cmd.empty()) used_commands.erase(cmd);
-            if (!cmd.empty() && !command_manager_->isCommandRegistered(cmd)) {
-                report.findings.push_back({UiAuditFinding::Severity::Error, "shortcut",
-                    "", "Хоткей \"" + sc + "\" указывает на незарегистрированную команду \"" + cmd + "\""});
-            }
-        }
-        for (const auto& [sc, count] : shortcut_owner_count) {
-            if (count > 1) {
-                report.findings.push_back({UiAuditFinding::Severity::Warning, "shortcut",
-                    "", "Хоткей \"" + sc + "\" зарегистрирован " + std::to_string(count) + " раз"});
-            }
-        }
     }
 
     // --- Окна ---

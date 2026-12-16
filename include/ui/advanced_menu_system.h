@@ -26,7 +26,6 @@ enum class AdvancedMenuItemType {
 struct AdvancedMenuItem {
     std::string name;                    // Имя элемента меню
     std::string command;                 // Имя команды для выполнения
-    std::string shortcut;                // Горячая клавиша
     bool enabled = true;                 // Доступность элемента
     bool checked = false;                // Состояние checkbox/radio
     std::string tooltip;                 // Подсказка
@@ -145,13 +144,11 @@ private:
 namespace AdvancedMenuItemFactory {
     
     AdvancedMenuItem createCommandItem(const std::string& name, const std::string& command,
-                                      const std::string& shortcut = "", 
                                       const std::string& tooltip = "");
     
     AdvancedMenuItem createSeparator();
     
     AdvancedMenuItem createWindowToggleItem(const std::string& name, const std::string& window_name,
-                                           const std::string& shortcut = "", 
                                            const std::string& tooltip = "");
 }
 

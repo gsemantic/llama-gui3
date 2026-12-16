@@ -100,7 +100,7 @@ void AdvancedMenuSystem::renderMenuItems(const std::string& menu_key,
                 // Часть после "##" не отображается, поэтому текст пункта не меняется.
                 const std::string label =
                     it.command.empty() ? it.name : (it.name + "##" + it.command);
-                if (ImGui::MenuItem(label.c_str(), it.shortcut.c_str(), it.checked, it.enabled)) {
+                if (ImGui::MenuItem(label.c_str(), nullptr, it.checked, it.enabled)) {
                     if (it.callback) {
                         it.callback();
                     } else if (!it.command.empty() && command_manager_) {
