@@ -1,5 +1,6 @@
 // test_menu_layout.cpp — тесты MenuLayoutManager: модель, JSON round-trip,
-// группы и порядок пунктов пользовательской раскладки меню.
+// группы и порядок пунктов пользовательской раскладки меню, миграция
+// старого формата с раскладкой по workspace.
 
 #include "ui/menu_layout_manager.h"
 
@@ -17,7 +18,6 @@ int main() {
         MenuLayoutManager m;
         m.setConfigPath(path);
         assert(!m.load()); // Файла нет — не ошибка (первый запуск)
-        m.setActiveWorkspace("User");
 
         // Видимость
         m.setItemHidden("File", "cmd.open", true);
@@ -49,7 +49,6 @@ int main() {
     MenuLayoutManager m2;
     m2.setConfigPath(path);
     assert(m2.load());
-    m2.setActiveWorkspace("User");
 
     assert(m2.isItemHidden("File", "cmd.open"));
     assert(!m2.isItemHidden("File", "cmd.save"));
@@ -69,28 +68,40 @@ int main() {
     assert(m2.findMenuLayout("File")->groups[0].item_keys.size() == 1);
     assert(m2.findMenuLayout("File")->entries.size() == 3);
 
-    // Изоляция workspace
-    m2.setActiveWorkspace("Developer");
-    assert(!m2.isItemHidden("File", "cmd.open"));
-    assert(m2.findMenuLayout("File") == nullptr);
-    m2.setActiveWorkspace("User");
-    assert(m2.isItemHidden("File", "cmd.open"));
-
     // Экспорт / импорт
     std::string exported = m2.serializeToJson();
     MenuLayoutManager m3;
     assert(m3.deserializeFromJson(exported));
-    m3.setActiveWorkspace("User");
     assert(m3.isItemHidden("File", "cmd.open"));
     assert(m3.findMenuLayout("File") != nullptr);
     assert(m3.deserializeFromJson("{not json") == false); // Битый JSON
 
+    // Миграция старого формата: ролей больше нет, берётся раскладка "User"
+    MenuLayoutManager legacy;
+    const std::string legacy_json = R"({
+        "version": 1,
+        "workspaces": {
+            "User": {
+                "menus": {
+                    "File": { "hidden": true, "hidden_items": ["cmd.open"],
+                              "entries": [], "groups": [] }
+                }
+            },
+            "Developer": {
+                "menus": {
+                    "File": { "hidden": false }
+                }
+            }
+        }
+    })";
+    assert(legacy.deserializeFromJson(legacy_json));
+    assert(legacy.isMenuHidden("File"));
+    assert(legacy.isItemHidden("File", "cmd.open"));
+
     // Сброс
     m2.resetMenu("File");
     assert(m2.findMenuLayout("File") == nullptr);
-    m2.setActiveWorkspace("Developer");
     m2.resetAll();
-    m2.setActiveWorkspace("User");
     assert(m2.findMenuLayout("View") == nullptr);
 
     std::remove(path.c_str());

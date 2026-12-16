@@ -67,29 +67,60 @@ void groups_from_json(const nlohmann::json& menu_json, std::vector<MenuLayoutGro
     }
 }
 
+// Разбор объекта "menus" (общий для текущего и старого форматов)
+void parse_menus(const nlohmann::json& menus_json,
+                 std::unordered_map<std::string, MenuLayoutForMenu>& out) {
+    if (!menus_json.is_object()) return;
+
+    for (auto mit = menus_json.begin(); mit != menus_json.end(); ++mit) {
+        MenuLayoutForMenu menu_layout;
+        menu_layout.hidden = mit.value().value("hidden", false);
+
+        const nlohmann::json& hidden_json =
+            mit.value().value("hidden_items", nlohmann::json::array());
+        if (hidden_json.is_array()) {
+            for (const auto& h : hidden_json) {
+                if (h.is_string()) {
+                    menu_layout.hidden_items.push_back(h.get<std::string>());
+                }
+            }
+        }
+
+        const nlohmann::json& entries_json =
+            mit.value().value("entries", nlohmann::json::array());
+        if (entries_json.is_array()) {
+            for (const auto& e : entries_json) {
+                MenuLayoutEntry entry;
+                from_json_entry(e, entry);
+                menu_layout.entries.push_back(entry);
+            }
+        }
+
+        groups_from_json(mit.value(), menu_layout.groups);
+        out[mit.key()] = std::move(menu_layout);
+    }
+}
+
+// Старый формат хранил раскладку по workspace. Ролей больше нет, активной
+// была "User" — её и берём; иначе первую непустую.
+const nlohmann::json* pick_legacy_menus(const nlohmann::json& workspaces) {
+    if (!workspaces.is_object()) return nullptr;
+
+    auto user = workspaces.find("User");
+    if (user != workspaces.end() && user->contains("menus") &&
+        (*user)["menus"].is_object()) {
+        return &(*user)["menus"];
+    }
+
+    for (auto it = workspaces.begin(); it != workspaces.end(); ++it) {
+        if (it->contains("menus") && (*it)["menus"].is_object() && !(*it)["menus"].empty()) {
+            return &(*it)["menus"];
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
-
-// =========================================================================
-// Workspace scope
-// =========================================================================
-
-void MenuLayoutManager::setActiveWorkspace(const std::string& name) {
-    active_workspace_ = name.empty() ? "User" : name;
-}
-
-MenuLayoutForWorkspace& MenuLayoutManager::getOrCreateWorkspace(const std::string& name) {
-    return workspaces_[name.empty() ? "User" : name];
-}
-
-MenuLayoutForWorkspace* MenuLayoutManager::findWorkspace(const std::string& name) {
-    auto it = workspaces_.find(name.empty() ? "User" : name);
-    return (it != workspaces_.end()) ? &it->second : nullptr;
-}
-
-const MenuLayoutForWorkspace* MenuLayoutManager::findWorkspace(const std::string& name) const {
-    auto it = workspaces_.find(name.empty() ? "User" : name);
-    return (it != workspaces_.end()) ? &it->second : nullptr;
-}
 
 // =========================================================================
 // Загрузка / сохранение
@@ -138,57 +169,43 @@ bool MenuLayoutManager::save() const {
 }
 
 std::string MenuLayoutManager::serializeToJson() const {
-    nlohmann::json workspaces_json = nlohmann::json::object();
+    nlohmann::json menus_json = nlohmann::json::object();
 
     // Сортируем ключи для стабильного вида файла
-    std::vector<std::string> ws_names;
-    ws_names.reserve(workspaces_.size());
-    for (const auto& [name, _] : workspaces_) {
-        ws_names.push_back(name);
+    std::vector<std::string> menu_keys;
+    menu_keys.reserve(menus_.size());
+    for (const auto& [key, _] : menus_) {
+        menu_keys.push_back(key);
     }
-    std::sort(ws_names.begin(), ws_names.end());
+    std::sort(menu_keys.begin(), menu_keys.end());
 
-    for (const auto& ws_name : ws_names) {
-        const auto& ws_layout = workspaces_.at(ws_name);
-        nlohmann::json menus_json = nlohmann::json::object();
+    for (const auto& menu_key : menu_keys) {
+        const auto& menu_layout = menus_.at(menu_key);
+        nlohmann::json menu_json;
+        menu_json["hidden"] = menu_layout.hidden;
 
-        std::vector<std::string> menu_keys;
-        menu_keys.reserve(ws_layout.menus.size());
-        for (const auto& [key, _] : ws_layout.menus) {
-            menu_keys.push_back(key);
+        nlohmann::json hidden_json = nlohmann::json::array();
+        for (const auto& h : menu_layout.hidden_items) {
+            hidden_json.push_back(h);
         }
-        std::sort(menu_keys.begin(), menu_keys.end());
+        menu_json["hidden_items"] = hidden_json;
 
-        for (const auto& menu_key : menu_keys) {
-            const auto& menu_layout = ws_layout.menus.at(menu_key);
-            nlohmann::json menu_json;
-            menu_json["hidden"] = menu_layout.hidden;
-
-            nlohmann::json hidden_json = nlohmann::json::array();
-            for (const auto& h : menu_layout.hidden_items) {
-                hidden_json.push_back(h);
-            }
-            menu_json["hidden_items"] = hidden_json;
-
-            nlohmann::json entries_json = nlohmann::json::array();
-            for (const auto& e : menu_layout.entries) {
-                nlohmann::json e_json;
-                to_json(e_json, e);
-                entries_json.push_back(e_json);
-            }
-            menu_json["entries"] = entries_json;
-
-            groups_to_json(menu_json, menu_layout.groups);
-
-            menus_json[menu_key] = menu_json;
+        nlohmann::json entries_json = nlohmann::json::array();
+        for (const auto& e : menu_layout.entries) {
+            nlohmann::json e_json;
+            to_json(e_json, e);
+            entries_json.push_back(e_json);
         }
+        menu_json["entries"] = entries_json;
 
-        workspaces_json[ws_name]["menus"] = menus_json;
+        groups_to_json(menu_json, menu_layout.groups);
+
+        menus_json[menu_key] = menu_json;
     }
 
     nlohmann::json root;
-    root["version"] = 1;
-    root["workspaces"] = workspaces_json;
+    root["version"] = 2;
+    root["menus"] = menus_json;
     return root.dump(2);
 }
 
@@ -196,52 +213,21 @@ bool MenuLayoutManager::deserializeFromJson(const std::string& json_str) {
     try {
         nlohmann::json root = nlohmann::json::parse(json_str);
 
-        std::unordered_map<std::string, MenuLayoutForWorkspace> parsed;
+        std::unordered_map<std::string, MenuLayoutForMenu> parsed;
 
-        if (!root.contains("workspaces") || !root["workspaces"].is_object()) {
+        if (root.contains("menus") && root["menus"].is_object()) {
+            // Текущий формат
+            parse_menus(root["menus"], parsed);
+        } else if (root.contains("workspaces") && root["workspaces"].is_object()) {
+            // Старый формат с раскладкой по workspace
+            const nlohmann::json* legacy = pick_legacy_menus(root["workspaces"]);
+            if (!legacy) return false;
+            parse_menus(*legacy, parsed);
+        } else {
             return false;
         }
 
-        for (auto it = root["workspaces"].begin(); it != root["workspaces"].end(); ++it) {
-            MenuLayoutForWorkspace ws_layout;
-            ws_layout.workspace_name = it.key();
-
-            const nlohmann::json& menus_json = it.value().value("menus", nlohmann::json::object());
-            if (!menus_json.is_object()) continue;
-
-            for (auto mit = menus_json.begin(); mit != menus_json.end(); ++mit) {
-                MenuLayoutForMenu menu_layout;
-                menu_layout.hidden = mit.value().value("hidden", false);
-
-                const nlohmann::json& hidden_json =
-                    mit.value().value("hidden_items", nlohmann::json::array());
-                if (hidden_json.is_array()) {
-                    for (const auto& h : hidden_json) {
-                        if (h.is_string()) {
-                            menu_layout.hidden_items.push_back(h.get<std::string>());
-                        }
-                    }
-                }
-
-                const nlohmann::json& entries_json =
-                    mit.value().value("entries", nlohmann::json::array());
-                if (entries_json.is_array()) {
-                    for (const auto& e : entries_json) {
-                        MenuLayoutEntry entry;
-                        from_json_entry(e, entry);
-                        menu_layout.entries.push_back(entry);
-                    }
-                }
-
-                groups_from_json(mit.value(), menu_layout.groups);
-
-                ws_layout.menus[mit.key()] = std::move(menu_layout);
-            }
-
-            parsed[it.key()] = std::move(ws_layout);
-        }
-
-        workspaces_ = std::move(parsed);
+        menus_ = std::move(parsed);
         dirty_ = true;
         return true;
     } catch (const std::exception& e) {
@@ -254,15 +240,9 @@ bool MenuLayoutManager::deserializeFromJson(const std::string& json_str) {
 // Запросы
 // =========================================================================
 
-const MenuLayoutForWorkspace* MenuLayoutManager::findWorkspaceActive() const {
-    return findWorkspace(active_workspace_);
-}
-
 const MenuLayoutForMenu* MenuLayoutManager::findMenuLayout(const std::string& menu_key) const {
-    const auto* ws = findWorkspaceActive();
-    if (!ws) return nullptr;
-    auto it = ws->menus.find(menu_key);
-    return (it != ws->menus.end()) ? &it->second : nullptr;
+    auto it = menus_.find(menu_key);
+    return (it != menus_.end()) ? &it->second : nullptr;
 }
 
 bool MenuLayoutManager::isMenuHidden(const std::string& menu_key) const {
@@ -284,7 +264,7 @@ bool MenuLayoutManager::isItemHidden(const std::string& menu_key,
 
 MenuLayoutForMenu& MenuLayoutManager::getOrCreateMenuLayout(const std::string& menu_key) {
     markDirty();
-    return getOrCreateWorkspace(active_workspace_).menus[menu_key];
+    return menus_[menu_key];
 }
 
 void MenuLayoutManager::setMenuHidden(const std::string& menu_key, bool hidden) {
@@ -310,19 +290,17 @@ void MenuLayoutManager::setItemHidden(const std::string& menu_key,
 }
 
 std::string MenuLayoutManager::generateGroupId(const MenuLayoutForMenu& menu_layout) const {
-    // Id уникален во всей конфигурации (все workspace/меню), чтобы избежать
-    // коллизий при поиске групп между меню
+    // Id уникален во всей конфигурации, чтобы избежать коллизий
+    // при поиске групп между меню
     (void)menu_layout;
     int max_id = 0;
-    for (const auto& [_, ws_layout] : workspaces_) {
-        for (const auto& [__, menu] : ws_layout.menus) {
-            for (const auto& g : menu.groups) {
-                if (g.id.rfind("group_", 0) == 0) {
-                    try {
-                        max_id = std::max(max_id, std::stoi(g.id.substr(6)));
-                    } catch (...) {
-                        // Не числовой суффикс — игнорируем
-                    }
+    for (const auto& [_, menu] : menus_) {
+        for (const auto& g : menu.groups) {
+            if (g.id.rfind("group_", 0) == 0) {
+                try {
+                    max_id = std::max(max_id, std::stoi(g.id.substr(6)));
+                } catch (...) {
+                    // Не числовой суффикс — игнорируем
                 }
             }
         }
@@ -347,10 +325,8 @@ std::string MenuLayoutManager::createGroup(const std::string& menu_key, const st
 }
 
 void MenuLayoutManager::removeGroup(const std::string& menu_key, const std::string& group_id) {
-    auto* ws = findWorkspace(active_workspace_);
-    if (!ws) return;
-    auto it = ws->menus.find(menu_key);
-    if (it == ws->menus.end()) return;
+    auto it = menus_.find(menu_key);
+    if (it == menus_.end()) return;
 
     auto& layout = it->second;
     auto& groups = layout.groups;
@@ -383,14 +359,12 @@ void MenuLayoutManager::setGroup(const std::string& menu_key, const MenuLayoutGr
 bool MenuLayoutManager::moveItemToGroup(const std::string& menu_key, const std::string& group_id,
                                         const std::string& item_key) {
     if (item_key.empty()) return false;
-    const MenuLayoutForWorkspace* ws = findWorkspace(active_workspace_);
-    if (!ws) return false;
-    auto ws_it = ws->menus.find(menu_key);
-    if (ws_it == ws->menus.end()) return false;
+    auto found = menus_.find(menu_key);
+    if (found == menus_.end()) return false;
 
     // Целевая группа должна существовать в указанном меню
     bool group_exists = false;
-    for (const auto& g : ws_it->second.groups) {
+    for (const auto& g : found->second.groups) {
         if (g.id == group_id) {
             group_exists = true;
             break;
@@ -398,21 +372,21 @@ bool MenuLayoutManager::moveItemToGroup(const std::string& menu_key, const std::
     }
     if (!group_exists) return false;
 
-    auto* layout = &getOrCreateMenuLayout(menu_key);
+    auto& layout = found->second;
 
     // Пункт не может состоять в двух группах одновременно
-    for (auto& g : layout->groups) {
+    for (auto& g : layout.groups) {
         auto& keys = g.item_keys;
         keys.erase(std::remove(keys.begin(), keys.end(), item_key), keys.end());
     }
     // И не должен оставаться на верхнем уровне
-    layout->entries.erase(std::remove_if(layout->entries.begin(), layout->entries.end(),
+    layout.entries.erase(std::remove_if(layout.entries.begin(), layout.entries.end(),
                                          [&item_key](const MenuLayoutEntry& e) {
                                              return !e.is_group && e.key == item_key;
                                          }),
-                          layout->entries.end());
+                          layout.entries.end());
 
-    for (auto& g : layout->groups) {
+    for (auto& g : layout.groups) {
         if (g.id == group_id) {
             g.item_keys.push_back(item_key);
             markDirty();
@@ -425,10 +399,8 @@ bool MenuLayoutManager::moveItemToGroup(const std::string& menu_key, const std::
 bool MenuLayoutManager::removeItemFromGroup(const std::string& menu_key,
                                             const std::string& group_id,
                                             const std::string& item_key) {
-    auto* ws = findWorkspace(active_workspace_);
-    if (!ws) return false;
-    auto it = ws->menus.find(menu_key);
-    if (it == ws->menus.end()) return false;
+    auto it = menus_.find(menu_key);
+    if (it == menus_.end()) return false;
 
     auto& layout = it->second;
     for (auto& g : layout.groups) {
@@ -457,23 +429,14 @@ void MenuLayoutManager::setEntries(const std::string& menu_key,
 }
 
 void MenuLayoutManager::resetMenu(const std::string& menu_key) {
-    auto* ws = findWorkspace(active_workspace_);
-    if (!ws) return;
-    if (ws->menus.erase(menu_key) > 0) {
-        markDirty();
-    }
-}
-
-void MenuLayoutManager::resetActiveWorkspace() {
-    const std::string ws_name = active_workspace_.empty() ? "User" : active_workspace_;
-    if (workspaces_.erase(ws_name) > 0) {
+    if (menus_.erase(menu_key) > 0) {
         markDirty();
     }
 }
 
 void MenuLayoutManager::resetAll() {
-    if (!workspaces_.empty()) {
-        workspaces_.clear();
+    if (!menus_.empty()) {
+        menus_.clear();
         markDirty();
     }
 }

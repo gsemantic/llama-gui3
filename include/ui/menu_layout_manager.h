@@ -28,21 +28,13 @@ struct MenuLayoutEntry {
 };
 
 /**
- * @brief Пользовательская раскладка одного меню в рамках workspace
+ * @brief Пользовательская раскладка одного меню
  */
 struct MenuLayoutForMenu {
     bool hidden = false;                        // Скрыть меню целиком
     std::vector<std::string> hidden_items;      // Скрытые пункты (по ключам)
     std::vector<MenuLayoutEntry> entries;       // Порядок верхнего уровня (пусто = как по умолчанию)
     std::vector<MenuLayoutGroup> groups;        // Пользовательские группы
-};
-
-/**
- * @brief Раскладка всех меню одного workspace
- */
-struct MenuLayoutForWorkspace {
-    std::string workspace_name;
-    std::unordered_map<std::string, MenuLayoutForMenu> menus;  // По menu_key
 };
 
 /**
@@ -57,11 +49,12 @@ inline std::string make_menu_item_key(const std::string& command, const std::str
 /**
  * @brief Менеджер пользовательской раскладки меню
  *
- * Хранит per-workspace настройки видимости, порядка и групп пунктов меню.
+ * Хранит настройки видимости, порядка и групп пунктов меню.
  * Не зависит от AdvancedMenuSystem (работает со строковыми ключами), что
- * позволяет подключать его и к системе меню, и к будущему редактору.
+ * позволяет подключать его и к системе меню, и к редактору.
  *
  * Файл хранения: JSON (по умолчанию .config/llama-gui/menu_layout.json).
+ * Старый формат с раскладкой по workspace читается и мигрирует в плоский.
  */
 class MenuLayoutManager {
 public:
@@ -78,12 +71,6 @@ public:
     void setConfigPath(const std::string& path) { config_path_ = path; }
     const std::string& getConfigPath() const { return config_path_; }
 
-    /**
-     * @brief Активный workspace — область действия запросов и мутаций
-     */
-    void setActiveWorkspace(const std::string& name);
-    const std::string& getActiveWorkspace() const { return active_workspace_; }
-
     // =========================================================================
     // Загрузка / сохранение
     // =========================================================================
@@ -99,7 +86,7 @@ public:
      */
     bool save() const;
 
-    /** @brief Сериализовать всю раскладку в JSON (для экспорта) */
+    /** @brief Сериализовать раскладку в JSON (для экспорта) */
     std::string serializeToJson() const;
 
     /**
@@ -144,26 +131,17 @@ public:
     /** @brief Задать порядок верхнего уровня (пункты + позиции групп) */
     void setEntries(const std::string& menu_key, const std::vector<MenuLayoutEntry>& entries);
 
-    /** @brief Сбросить раскладку одного меню в активном workspace */
+    /** @brief Сбросить раскладку одного меню */
     void resetMenu(const std::string& menu_key);
 
-    /** @brief Сбросить всю раскладку активного workspace */
-    void resetActiveWorkspace();
-
-    /** @brief Сбросить всю раскладку (все workspace) */
+    /** @brief Сбросить всю раскладку */
     void resetAll();
 
 private:
-    MenuLayoutForWorkspace& getOrCreateWorkspace(const std::string& name);
-    MenuLayoutForWorkspace* findWorkspace(const std::string& name);
-    const MenuLayoutForWorkspace* findWorkspace(const std::string& name) const;
-    const MenuLayoutForWorkspace* findWorkspaceActive() const;
-
     std::string generateGroupId(const MenuLayoutForMenu& menu_layout) const;
 
     std::string config_path_ = ".config/llama-gui/menu_layout.json";
-    std::string active_workspace_;
-    std::unordered_map<std::string, MenuLayoutForWorkspace> workspaces_;
+    std::unordered_map<std::string, MenuLayoutForMenu> menus_;
     mutable bool dirty_ = false;
 };
 

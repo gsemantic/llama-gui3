@@ -66,6 +66,9 @@
     "menu.logging.view_logs": "View Logs",
     "menu.logging.log_level": "Log Level",
 
+    "menu.layout_editor.reset_menu": "Reset this menu",
+    "menu.layout_editor.reset_all": "Reset all",
+
     "settings.title": "Settings",
     "settings.quick": "Quick Settings",
     "settings.advanced": "Advanced Settings",

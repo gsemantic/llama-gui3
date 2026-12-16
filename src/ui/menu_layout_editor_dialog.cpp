@@ -430,8 +430,8 @@ void MenuLayoutEditorDialog::render(bool* open) {
         rebuildModel();
     }
     ImGui::SameLine();
-    if (ImGui::Button(TRF("menu.layout_editor.reset_workspace", "Сбросить workspace"))) {
-        mgr.resetActiveWorkspace();
+    if (ImGui::Button(TRF("menu.layout_editor.reset_all", "Сбросить всё"))) {
+        mgr.resetAll();
         mgr.save();
         rebuildModel();
     }

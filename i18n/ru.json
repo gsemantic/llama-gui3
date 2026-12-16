@@ -84,6 +84,9 @@
     "menu.logging.view_logs": "Просмотр логов",
     "menu.logging.log_level": "Уровень логов",
 
+    "menu.layout_editor.reset_menu": "Сбросить это меню",
+    "menu.layout_editor.reset_all": "Сбросить всё",
+
     "settings.title": "Настройки",
     "settings.quick": "Быстрые настройки",
     "settings.advanced": "Расширенные настройки",
