@@ -6,7 +6,6 @@
 #include "../core/config_manager.h"
 #include "../core/settings_snapshot.h"
 #include "file_dialog_helper.h"
-#include "workspace_manager.h"
 
 namespace llama_gui {
 namespace ui {
@@ -40,14 +39,8 @@ public:
 
     void setProfileLoadCallback(std::function<void(const std::string&)> callback);
 
-    /**
-     * @brief Привязать WorkspaceManager для редактирования видимости меню
-     */
-    void setWorkspaceManager(WorkspaceManager* wm) { workspace_manager_ = wm; }
-
 private:
     llama_gui::core::ConfigManager& config_manager_;
-    WorkspaceManager* workspace_manager_ = nullptr;
     bool is_open_ = false;
     std::function<void(const std::string&)> profile_load_callback_;
 
@@ -79,13 +72,9 @@ private:
     std::string status_message_;
     float status_timer_ = 0.0f;
 
-    // Workspace editor state
-    bool show_workspace_section_ = false;
-
     void renderProfileList();
     void renderActionButtons();
     void renderTransferSection();
-    void renderWorkspaceEditor();
     void renderCreateDialog();
     void renderDeleteConfirmDialog();
     void renderRenameDialog();

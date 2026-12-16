@@ -422,7 +422,7 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createDeveloperMenu() {
 }
 
 // =========================================================================
-// Новые меню для workspace
+// Меню инструментов: действия, не являющиеся настройками
 // =========================================================================
 
 std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createToolsMenu() {
@@ -433,8 +433,6 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createToolsMenu() {
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.tools.plugins", "Plugins"),
         "open_plugins", "", "Show loaded plugins"));
-    // "Extensions" удалён: подсистемы расширений не существует,
-    // пункт был заглушкой (см. UI-аудит).
 
 #ifdef ENABLE_LLAMA_BENCH
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
@@ -442,91 +440,56 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createToolsMenu() {
         "open_llama_bench", "", "Compare model profiles with llama-bench"));
 #endif
 
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.tools.console", "Console"),
         "toggle_console", "", "Toggle developer console"));
 
-    return menu;
-}
+    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
 
-std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createPerformanceMenu() {
-    auto menu = std::make_unique<AdvancedMenu>();
-    menu->menu_key = "Performance";
-    menu->name = TRF("menu.performance", "Performance");
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    // Действия, ранее разложенные по отдельным меню Performance/Security/Logging.
+    // Настройки этих подсистем остаются в меню Settings.
+    AdvancedMenuItem performance_submenu;
+    performance_submenu.name = TRF("menu.performance", "Performance");
+    performance_submenu.type = AdvancedMenuItemType::Submenu;
+    performance_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.performance.overlay", "Performance Overlay"),
         "toggle_performance", "", "Toggle performance overlay"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.performance.settings", "Performance Settings"),
-        "open_settings_performance", "", "Open performance settings"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    performance_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.performance.vsync", "V-Sync"),
         "toggle_vsync", "", "Toggle V-Sync"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    performance_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.performance.fps_limit", "FPS Limit"),
         "toggle_fps_limit", "", "Toggle FPS limit"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    performance_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.performance.smart_redraw", "Smart Redraw"),
         "toggle_smart_redraw", "", "Toggle smart redraw mode"));
+    menu->items.push_back(performance_submenu);
 
-    return menu;
-}
-
-std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createSecurityMenu() {
-    auto menu = std::make_unique<AdvancedMenu>();
-    menu->menu_key = "Security";
-    menu->name = TRF("menu.security", "Security");
-
-    // SSL/TLS и токен редактируются на реальной вкладке Security диалога настроек
-    // (ранее пункты были заглушками; render_security_settings() не вызывался вовсе)
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.security.ssl", "SSL/TLS Settings"),
-        "open_security_settings", "", "Configure SSL/TLS and access token"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.security.verify_ssl", "Verify SSL"),
-        "toggle_verify_ssl", "", "Toggle SSL certificate verification (applies to new connections)"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    // "File Validation" удалён: функциональность не существует (заглушка).
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.security.audit_log", "Audit Log"),
-        "show_audit_log", "", "Show security audit log"));
-
-    return menu;
-}
-
-std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createLoggingMenu() {
-    auto menu = std::make_unique<AdvancedMenu>();
-    menu->menu_key = "Logging";
-    menu->name = TRF("menu.logging", "Logging");
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.logging.settings", "Logging Settings"),
-        "open_settings_logging", "", "Configure logging"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    AdvancedMenuItem logging_submenu;
+    logging_submenu.name = TRF("menu.logging", "Logging");
+    logging_submenu.type = AdvancedMenuItemType::Submenu;
+    logging_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.logging.view_logs", "View Logs"),
         "view_logs", "", "View application logs"));
-
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+    logging_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.logging.log_level", "Log Level"),
         "toggle_log_level", "", "Cycle log level (Error → Warning → Info → Debug)"));
+    menu->items.push_back(logging_submenu);
 
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    // "Log to File"/"Flush Logs"/"Export Logs" удалены: Logger пишет только
-    // в консоль, файловое логирование не реализовано (см. UI-аудит).
+    AdvancedMenuItem security_submenu;
+    security_submenu.name = TRF("menu.security", "Security");
+    security_submenu.type = AdvancedMenuItemType::Submenu;
+    security_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.security.ssl", "SSL/TLS Settings"),
+        "open_security_settings", "", "Configure SSL/TLS and access token"));
+    security_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.security.verify_ssl", "Verify SSL"),
+        "toggle_verify_ssl", "", "Toggle SSL certificate verification (applies to new connections)"));
+    security_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createSeparator());
+    security_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.security.audit_log", "Audit Log"),
+        "show_audit_log", "", "Show security audit log"));
+    menu->items.push_back(security_submenu);
 
     return menu;
 }

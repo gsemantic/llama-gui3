@@ -75,13 +75,8 @@ void AdvancedMenuSystem::renderMenuItems(const std::string& menu_key,
         menu_key.empty() ? nullptr : menu_layout_manager_.findMenuLayout(menu_key);
     const bool use_entries = layout && !layout->entries.empty();
 
-    // Видимость пункта: отключенные workspace-команды скрываются,
-    // скрытые пользователем (раскладка) тоже
+    // Видимость пункта: скрытые пользователем (раскладка) не показываем
     auto item_visible = [&](const AdvancedMenuItem& it) -> bool {
-        if (workspace_manager_ && !it.command.empty() &&
-            !workspace_manager_->isCommandEnabled(it.command)) {
-            return false;
-        }
         if (layout) {
             const std::string key = make_menu_item_key(it.command, it.name);
             if (!key.empty() && menu_layout_manager_.isItemHidden(menu_key, key)) {

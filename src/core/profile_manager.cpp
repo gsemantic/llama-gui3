@@ -1,6 +1,5 @@
 #include "../include/core/profile_manager.h"
 #include "../include/core/settings.h"
-#include "../include/ui/workspace_manager.h"
 #include <iostream>
 #include <sstream>
 #include <fstream>
@@ -21,10 +20,6 @@ ProfileManager::~ProfileManager() = default;
 
 void ProfileManager::bindSettings(Settings* settings) {
     settings_ = settings;
-}
-
-void ProfileManager::bindWorkspaceManager(ui::WorkspaceManager* workspace_manager) {
-    workspace_manager_ = workspace_manager;
 }
 
 void ProfileManager::setProfilesDirectory(const std::string& path) {
@@ -81,9 +76,6 @@ bool ProfileManager::loadProfile(const std::string& profile_name) {
             settings_->set_current_profile_name(profile_name);
         }
 
-        // Применяем workspace конфигурацию из профиля
-        applyWorkspaceFromJson(normalized);
-
         std::cout << "[ProfileManager] Профиль загружен: " << profile_name << std::endl;
         return true;
     }
@@ -106,24 +98,7 @@ bool ProfileManager::saveProfile(const std::string& profile_name) {
     }
 
     // Сериализуем настройки
-    std::string settings_json = settings_->serialize_to_json();
-
-    // Встраиваем workspace конфигурацию
-    std::string workspace_json = getWorkspaceJson();
-    std::string final_json;
-    if (!workspace_json.empty()) {
-        try {
-            json j = json::parse(settings_json);
-            json ws = json::parse(workspace_json);
-            j["workspace"] = ws;
-            final_json = j.dump();
-        } catch (const std::exception& e) {
-            std::cerr << "[ProfileManager] Ошибка встраивания workspace: " << e.what() << std::endl;
-            final_json = settings_json;
-        }
-    } else {
-        final_json = settings_json;
-    }
+    const std::string settings_json = settings_->serialize_to_json();
 
     std::string path = getProfilePath(name);
     std::ofstream file(path);
@@ -132,7 +107,7 @@ bool ProfileManager::saveProfile(const std::string& profile_name) {
         return false;
     }
 
-    file << final_json;
+    file << settings_json;
     current_profile_name_ = name;
     if (settings_) {
         settings_->set_current_profile_name(name);
@@ -257,40 +232,6 @@ bool ProfileManager::synchronizeAtStartup() {
 
 std::string ProfileManager::getProfilePath(const std::string& profile_name) const {
     return profiles_directory_ + "/" + profile_name + ".json";
-}
-
-// =========================================================================
-// Workspace интеграция (Phase 4)
-// =========================================================================
-
-void ProfileManager::applyWorkspaceFromJson(const std::string& json_str) {
-    if (!workspace_manager_) {
-        return;
-    }
-
-    try {
-        json j = json::parse(json_str);
-        if (j.contains("workspace")) {
-            std::string ws_data = j["workspace"].dump();
-            workspace_manager_->deserializeFromJson(ws_data);
-            std::cout << "[ProfileManager] Workspace конфигурация применена из профиля" << std::endl;
-        }
-    } catch (const std::exception& e) {
-        std::cerr << "[ProfileManager] Ошибка применения workspace: " << e.what() << std::endl;
-    }
-}
-
-std::string ProfileManager::getWorkspaceJson() const {
-    if (!workspace_manager_) {
-        return "";
-    }
-
-    try {
-        return workspace_manager_->serializeToJson();
-    } catch (const std::exception& e) {
-        std::cerr << "[ProfileManager] Ошибка сериализации workspace: " << e.what() << std::endl;
-        return "";
-    }
 }
 
 // =========================================================================

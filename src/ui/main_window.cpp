@@ -7,7 +7,6 @@
 #include "quick_settings_dialog.h"
 #include "plugin_rag_dialog.h"
 #include "model_manager.h"
-#include "workspace_manager.h"
 #include "window_manager.h"
 #include "conversation_file_manager.h"
 #include "layout_controller.h"
@@ -109,7 +108,7 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
     , chat_interface_(std::make_unique<ChatInterface>(state_manager_, settings_, llama_interface_))
     , file_manager_(std::make_unique<FileManager>(state_manager_, settings_))
     , conversation_manager_(std::make_unique<ConversationManager>(state_manager_))
-    , settings_dialog_(std::make_unique<SettingsDialog>(settings_, server_manager_.get(), &workspace_manager_, &config_manager_))
+    , settings_dialog_(std::make_unique<SettingsDialog>(settings_, server_manager_.get(), &config_manager_))
     , cloud_services_dialog_(std::make_unique<CloudServicesDialog>(settings_))
     , rag_settings_dialog_(std::make_unique<RagSettingsDialog>(&settings_, this))
     , plugin_rag_dialog_(std::make_unique<PluginRagDialog>(this))
@@ -131,7 +130,7 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
     , plugin_manager_(std::make_unique<llama_gui::plugin::PluginManager>()) {
 
     // Initialize advanced menu system
-    advanced_menu_system_.initialize(command_manager_.get(), &window_manager_, &workspace_manager_);
+    advanced_menu_system_.initialize(command_manager_.get(), &window_manager_);
     advanced_menu_system_.buildModernMenu();
 
     // Редактор раскладки меню работает поверх системы меню
@@ -146,10 +145,8 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
     }
 #endif
 
-    // Привязываем WorkspaceManager к ProfileManagerDialog для редактирования видимости меню
+    // После загрузки профиля перезагружаем макет окон, чтобы размеры/позиции не слетали
     if (profile_manager_dialog_) {
-        profile_manager_dialog_->setWorkspaceManager(&workspace_manager_);
-        // После загрузки профиля перезагружаем макет окон, чтобы размеры/позиции не слетали
         profile_manager_dialog_->setProfileLoadCallback([this](const std::string& profile_name) {
             std::cout << "MainWindow: Profile loaded '" << profile_name
                       << "', reloading workspace layout" << std::endl;
@@ -379,9 +376,6 @@ bool MainWindow::initialize(int width, int height) {
     // === Инициализация ConfigManager ===
     // Привязываем внешний Settings (тот же объект что и в main.cpp)
     config_manager_.bindExternalSettings(&settings_);
-    // Привязываем WorkspaceManager ДО initialize(), иначе применение workspace из профиля
-    // при загрузке последнего профиля будет пропущено (workspace_manager_ == nullptr).
-    config_manager_.getProfileManager().bindWorkspaceManager(&workspace_manager_);
     // WorkspaceLayoutManager должен знать WindowManager ещё до загрузки __last_session__,
     // иначе load() вернётся раньше из-за нулевого указателя и состояние не восстановится.
     workspace_layout_manager_.setWindowManager(&window_manager_);
@@ -1260,24 +1254,25 @@ void MainWindow::show_settings_viewer() {
 }
 
 void MainWindow::applyMenuToggleBindings() {
-    // «Проверка SSL» — чекбокс отражает реальное состояние настройки.
-    // check_func вызывается каждый кадр из updateMenuStates().
-    if (AdvancedMenu* sec_menu = advanced_menu_system_.getMenuByKey("Security")) {
-        for (auto& item : sec_menu->items) {
-            if (item.command == "toggle_verify_ssl") {
-                item.check_func = [this]() { return settings_.server().verify_ssl; };
-            }
+    // Чекбоксы меню отражают реальное состояние настроек; check_func
+    // вызывается каждый кадр из updateMenuStates(). Пункты живут в подменю
+    // Tools > Performance/Security, поэтому обходим дерево рекурсивно.
+    std::function<void(AdvancedMenuItem&)> bind = [&](AdvancedMenuItem& item) {
+        if (item.command == "toggle_verify_ssl") {
+            item.check_func = [this]() { return settings_.server().verify_ssl; };
+        } else if (item.command == "toggle_performance") {
+            item.check_func = [this]() {
+                return settings_.performance().show_performance_overlay;
+            };
         }
-    }
+        for (auto& sub_item : item.submenu_items) {
+            bind(sub_item);
+        }
+    };
 
-    // «Оверлей производительности» — аналогично
-    if (AdvancedMenu* perf_menu = advanced_menu_system_.getMenuByKey("Performance")) {
-        for (auto& item : perf_menu->items) {
-            if (item.command == "toggle_performance") {
-                item.check_func = [this]() {
-                    return settings_.performance().show_performance_overlay;
-                };
-            }
+    if (AdvancedMenu* tools_menu = advanced_menu_system_.getMenuByKey("Tools")) {
+        for (auto& item : tools_menu->items) {
+            bind(item);
         }
     }
 }

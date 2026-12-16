@@ -168,7 +168,6 @@ set(CORE_SOURCES
     state_manager_conversation.cpp
     state_manager_persistence.cpp
     state_manager.cpp
-    workspace_settings_integration.cpp
     context_monitor.cpp
     context_compressor.cpp
     ast_parser.cpp

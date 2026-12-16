@@ -8,7 +8,6 @@
 #include "system_prompt_settings.h"
 #include "quick_settings_dialog.h"
 #include "advanced_settings_dialog.h"
-#include "workspace_manager.h"
 #include "cloud_services_dialog.h"
 
 // Forward declarations for new settings dialogs
@@ -46,7 +45,7 @@ using ServerManager = llama_gui::core::ServerManager;
  */
 class SettingsDialog {
 public:
-    SettingsDialog(Settings& settings, ServerManager* server_manager = nullptr, WorkspaceManager* workspace_manager = nullptr, llama_gui::core::ConfigManager* config_manager = nullptr);
+    SettingsDialog(Settings& settings, ServerManager* server_manager = nullptr, llama_gui::core::ConfigManager* config_manager = nullptr);
     ~SettingsDialog();
 
     // Main rendering
@@ -342,9 +341,6 @@ private:
     std::unique_ptr<ServerRuntimeDialog> server_runtime_dialog_;
     std::unique_ptr<BatchDialog> batch_dialog_;
     std::unique_ptr<LoggingDialog> logging_dialog_;
-
-    // Workspace manager for mode checking
-    WorkspaceManager* workspace_manager_ = nullptr;
 
     // UI state
     bool show_dialog_ = false;

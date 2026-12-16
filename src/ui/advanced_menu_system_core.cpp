@@ -74,10 +74,9 @@ const AdvancedMenuItem* AdvancedMenuSystem::findMenuItem(const std::string& menu
     return search(menu->items);
 }
 
-void AdvancedMenuSystem::initialize(CommandManager* command_manager, WindowManager* window_manager, WorkspaceManager* workspace_manager) {
+void AdvancedMenuSystem::initialize(CommandManager* command_manager, WindowManager* window_manager) {
     command_manager_ = command_manager;
     window_manager_ = window_manager;
-    workspace_manager_ = workspace_manager;
 
     // Пользовательская раскладка меню: путь как у остальных конфигов,
     // отсутствие файла (первый запуск) — не ошибка
@@ -86,25 +85,16 @@ void AdvancedMenuSystem::initialize(CommandManager* command_manager, WindowManag
 }
 
 void AdvancedMenuSystem::buildModernMenu() {
-    // Создаем базовые меню в правильном порядке
+    // Создаем меню в порядке отображения
     auto file_menu = createFileMenu();
     auto settings_menu = createSettingsMenu();
     auto view_menu = createViewMenu();
     auto window_menu = createWindowMenu();
-
-    // Создаем меню для Developer workspace
-    auto developer_menu = createDeveloperMenu();
     auto tools_menu = createToolsMenu();
 
-    // Создаем меню для Admin workspace
-    auto performance_menu = createPerformanceMenu();
-    auto security_menu = createSecurityMenu();
-    auto logging_menu = createLoggingMenu();
-
-    // Создаем меню Справка (последним)
+    // Меню Справка (последним)
     auto help_menu = createHelpMenu();
 
-    // Добавляем базовые меню
     if (file_menu) addMenu(std::move(file_menu));
     else std::cerr << "Warning: file_menu is null" << std::endl;
     if (settings_menu) addMenu(std::move(settings_menu));
@@ -113,53 +103,26 @@ void AdvancedMenuSystem::buildModernMenu() {
     else std::cerr << "Warning: view_menu is null" << std::endl;
     if (window_menu) addMenu(std::move(window_menu));
     else std::cerr << "Warning: window_menu is null" << std::endl;
-
-    // Добавляем меню для разработчика
-    if (developer_menu) addMenu(std::move(developer_menu));
-    else std::cerr << "Warning: developer_menu is null" << std::endl;
     if (tools_menu) addMenu(std::move(tools_menu));
     else std::cerr << "Warning: tools_menu is null" << std::endl;
 
-    // Добавляем меню для администратора
-    if (performance_menu) addMenu(std::move(performance_menu));
-    else std::cerr << "Warning: performance_menu is null" << std::endl;
-    if (security_menu) addMenu(std::move(security_menu));
-    else std::cerr << "Warning: security_menu is null" << std::endl;
-    if (logging_menu) addMenu(std::move(logging_menu));
-    else std::cerr << "Warning: logging_menu is null" << std::endl;
+    // Меню для разработчика собирается только в dev-сборке (Debug).
+    // В Release его нет — это инструменты отладки ImGui и состояния подсистем.
+#ifndef NDEBUG
+    auto developer_menu = createDeveloperMenu();
+    if (developer_menu) addMenu(std::move(developer_menu));
+    else std::cerr << "Warning: developer_menu is null" << std::endl;
+#endif
 
-    // Добавляем меню Справка (всегда последнее)
+    // Меню Справка (всегда последнее)
     if (help_menu) addMenu(std::move(help_menu));
     else std::cerr << "Warning: help_menu is null" << std::endl;
-
-    // Добавляем callback для обновления меню при смене workspace
-    // (только один раз, даже если меню перестраиваются при смене языка)
-    if (workspace_manager_ && !workspace_callback_registered_) {
-        workspace_callback_registered_ = true;
-        workspace_manager_->addWorkspaceChangedCallback([this](WorkspaceType type) {
-            updateMenuVisibilityForWorkspace(type);
-        });
-    }
-
-    // Применяем политику видимости сразу, а не только после первого
-    // переключения workspace (иначе при старте видны все меню подряд).
-    if (workspace_manager_) {
-        updateMenuVisibilityForWorkspace(workspace_manager_->getCurrentWorkspaceType());
-    }
 
     std::cout << "✓ Modern menu built (" << menus_ordered_.size() << " menus)" << std::endl;
 }
 
 void AdvancedMenuSystem::rebuildModernMenu() {
     std::cout << "Rebuilding menu for language change..." << std::endl;
-
-    // Сохраняем текущие состояния workspace
-    WorkspaceType current_workspace = WorkspaceType::User;
-    if (workspace_manager_) {
-        current_workspace = workspace_manager_->getCurrentWorkspaceType();
-    } else {
-        std::cerr << "Warning: workspace_manager_ is null, using default User workspace" << std::endl;
-    }
 
     // Очищаем все меню
     menus_ordered_.clear();
@@ -168,9 +131,6 @@ void AdvancedMenuSystem::rebuildModernMenu() {
 
     // Перестраиваем меню с новыми переводами
     buildModernMenu();
-
-    // Восстанавливаем видимость меню для текущего workspace
-    updateMenuVisibilityForWorkspace(current_workspace);
 
     std::cout << "✓ Menu rebuilt for language change" << std::endl;
 }
@@ -306,52 +266,6 @@ AdvancedMenuItem createWindowToggleItem(const std::string& name, const std::stri
 }
 
 } // namespace AdvancedMenuItemFactory
-
-// =========================================================================
-// Workspace Manager методы
-// =========================================================================
-
-void AdvancedMenuSystem::updateMenuVisibilityForWorkspace(WorkspaceType type) {
-    (void)type;
-    if (!workspace_manager_) return;
-
-    const auto& config = workspace_manager_->getCurrentWorkspace();
-    std::cout << "[MENU] updateMenuVisibilityForWorkspace: " << config.name << std::endl;
-
-    // Раскладка меню применяется в рамках активного workspace
-    menu_layout_manager_.setActiveWorkspace(config.name);
-
-    // Если workspace не инициализирован (нет ни одной конфигурации меню) —
-    // показываем все меню. Иначе при пересборке меню (смена языка) все пункты
-    // кроме Window/Workspace были бы скрыты, т.к. isMenuVisible() возвращает false.
-    if (config.menu_configs.empty()) {
-        for (auto& menu : menus_ordered_) {
-            menu->enabled = true;
-        }
-        return;
-    }
-
-    // Скрываем/показываем меню в зависимости от workspace
-    for (auto& menu : menus_ordered_) {
-        // Меню Window всегда видимо для переключения окон
-        if (menu->menu_key == "Window") {
-            menu->enabled = true;
-            continue;
-        }
-
-        // Меню плагинов (без стабильного menu_key) не описаны в конфиге
-        // workspace и не должны из-за этого исчезать после переключения.
-        if (menu->menu_key.empty()) {
-            menu->enabled = true;
-            continue;
-        }
-
-        bool visible = workspace_manager_->isMenuVisible(menu->menu_key);
-        menu->enabled = visible;
-    }
-}
-
-// Фабричные методы создания меню перенесены в advanced_menu_system_factories.cpp
 
 } // namespace ui
 } // namespace llama_gui

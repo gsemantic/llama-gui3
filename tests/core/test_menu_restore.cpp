@@ -15,7 +15,6 @@
 #include "ui/advanced_menu_system.h"
 #include "ui/command_manager.h"
 #include "ui/window_manager.h"
-#include "ui/workspace_manager.h"
 #include "ui/window_coordinator.h"
 #include "imgui.h"
 
@@ -74,9 +73,8 @@ int main() {
 
     ui::CommandManager command_manager;
     ui::WindowManager window_manager;
-    ui::WorkspaceManager workspace_manager;
     ui::AdvancedMenuSystem menu_system;
-    menu_system.initialize(&command_manager, &window_manager, &workspace_manager);
+    menu_system.initialize(&command_manager, &window_manager);
 
     // Меню приложения (только "Agents" — достаточно для проверки восстановления).
     build_agents_menu(menu_system);

@@ -38,7 +38,7 @@ std::unique_ptr<AdvancedMenu> makeMenu(
 void test_audit_clean_registry() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     cm.registerCommand("cmd_a", CommandFactory::createFunctionalCommand(
         "cmd_a", []() {}, "test", "", nullptr));
@@ -54,7 +54,7 @@ void test_audit_clean_registry() {
 void test_audit_dead_command_reference() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     // Пункт ссылается на незарегистрированную команду
     ms.addMenu(makeMenu("File", {{"Ghost", "no_such_cmd"}}));
@@ -74,7 +74,7 @@ void test_audit_dead_command_reference() {
 void test_audit_stub_reference_is_warning() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     cm.registerCommand("stub_cmd", CommandFactory::createFunctionalCommand(
         "stub_cmd", []() {}, "stub", "", nullptr));
@@ -90,7 +90,7 @@ void test_audit_stub_reference_is_warning() {
 void test_audit_duplicate_item_names() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     cm.registerCommand("x1", CommandFactory::createFunctionalCommand(
         "x1", []() {}, "", "", nullptr));
@@ -113,7 +113,7 @@ void test_audit_duplicate_item_names() {
 void test_audit_dead_menu_item() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     // Пункт без команды и без callback — мёртвый
     ms.addMenu(makeMenu("Misc", {{"Dead Item", ""}}));
@@ -130,7 +130,7 @@ void test_audit_dead_menu_item() {
 void test_audit_orphan_commands() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     cm.registerCommand("used_cmd", CommandFactory::createFunctionalCommand(
         "used_cmd", []() {}, "", "", nullptr));
@@ -153,7 +153,7 @@ void test_audit_orphan_commands() {
 void test_audit_shortcut_mismatch() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
 
     cm.registerCommand("menu_cmd", CommandFactory::createFunctionalCommand(
         "menu_cmd", []() {}, "", "", nullptr));
@@ -181,7 +181,7 @@ void test_audit_shortcut_mismatch() {
 void test_audit_report_text_format() {
     CommandManager cm;
     AdvancedMenuSystem ms;
-    ms.initialize(&cm, nullptr, nullptr);
+    ms.initialize(&cm, nullptr);
     ms.addMenu(makeMenu("File", {{"Ghost", "missing"}}));
 
     UiAuditReport report = UiAuditor(&cm, &ms, nullptr).run();

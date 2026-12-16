@@ -38,10 +38,9 @@ void SettingsDialog::HelpMarker(const std::string& desc) {
     }
 }
 
-SettingsDialog::SettingsDialog(Settings& settings, ServerManager* server_manager, WorkspaceManager* workspace_manager, llama_gui::core::ConfigManager* config_manager)
+SettingsDialog::SettingsDialog(Settings& settings, ServerManager* server_manager, llama_gui::core::ConfigManager* config_manager)
     : settings_(settings)
     , server_manager_(server_manager)
-    , workspace_manager_(workspace_manager)
     , config_manager_(config_manager) {
 
     // Initialize system prompt settings module
@@ -108,35 +107,24 @@ void SettingsDialog::render() {
     if (ImGui::BeginPopupModal("Settings", &show_dialog_, show_quick_ ? ImGuiWindowFlags_AlwaysAutoResize : ImGuiWindowFlags_None)) {
 
         // Переключатель между быстрыми и расширенными настройками
-        // Скрываем для User режима - оставляем только быстрые настройки
-        bool is_user_mode = workspace_manager_ && 
-                           workspace_manager_->getCurrentWorkspaceType() == WorkspaceType::User;
+        ImGui::Text("%s", TR("settings.mode"));
+        ImGui::SameLine();
 
-        if (!is_user_mode) {
-            // Показываем переключатель только для Developer и Admin
-            ImGui::Text("%s", TR("settings.mode"));
-            ImGui::SameLine();
-
-            if (ImGui::Button(show_quick_ ? TR("settings.quick") : TR("settings.advanced"))) {
-                show_quick_ = !show_quick_;
-            }
-
-            ImGui::SameLine();
-            ImGui::TextDisabled(show_quick_
-                ? TR("settings.frequently_used")
-                : TR("settings.detailed"));
+        if (ImGui::Button(show_quick_ ? TR("settings.quick") : TR("settings.advanced"))) {
+            show_quick_ = !show_quick_;
         }
-        // Для User режима не показываем заголовок - он будет в секции ниже
+
+        ImGui::SameLine();
+        ImGui::TextDisabled(show_quick_
+            ? TR("settings.frequently_used")
+            : TR("settings.detailed"));
 
         ImGui::Separator();
 
         if (show_quick_) {
             // Рендерим быстрые настройки - показываем только одну секцию за раз
-            // В режиме пользователя не показываем заголовок секции
-            if (!is_user_mode) {
-                ImGui::Text(TR("settings.quick"));
-                ImGui::Separator();
-            }
+            ImGui::Text(TR("settings.quick"));
+            ImGui::Separator();
             
             switch (current_tab_) {
                 case SettingsTab::Server:

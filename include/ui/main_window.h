@@ -55,7 +55,6 @@
 #include "ui/agent_chat_integration.h"
 #include "command_manager.h"
 #include "advanced_menu_system.h"
-#include "workspace_manager.h"
 #include "ui/conversation_file_manager.h"
 #include "ui/file_dialog_manager.h"
 #include "ui/model_manager.h"
@@ -364,7 +363,6 @@ private:
     std::unique_ptr<CommandManager> command_manager_;
     AdvancedMenuSystem advanced_menu_system_;
     WindowManager window_manager_;
-    WorkspaceManager workspace_manager_;
     DialogManager dialog_manager_;
     LayoutController layout_controller_;
     InputHandler input_handler_;

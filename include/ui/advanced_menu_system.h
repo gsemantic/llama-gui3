@@ -1,7 +1,6 @@
 #pragma once
 
 #include "command_manager.h"
-#include "workspace_manager.h"
 #include "window_manager.h"
 #include "grid_snapping_system.h"
 #include "menu_layout_manager.h"
@@ -57,8 +56,8 @@ public:
     AdvancedMenuSystem(const AdvancedMenuSystem&) = delete;
     AdvancedMenuSystem& operator=(const AdvancedMenuSystem&) = delete;
 
-    // Инициализация с менеджером команд и менеджером рабочих пространств
-    void initialize(CommandManager* command_manager, WindowManager* window_manager, WorkspaceManager* workspace_manager = nullptr);
+    // Инициализация с менеджером команд и менеджером окон
+    void initialize(CommandManager* command_manager, WindowManager* window_manager);
 
     // Построение стандартного современного меню
     void buildModernMenu();
@@ -113,12 +112,10 @@ public:
 private:
     CommandManager* command_manager_ = nullptr;
     WindowManager* window_manager_ = nullptr;
-    WorkspaceManager* workspace_manager_ = nullptr;
     std::vector<std::unique_ptr<AdvancedMenu>> menus_ordered_;  // Упорядоченный список меню
-    std::unordered_map<std::string, AdvancedMenu*> menus_map_;  // Быстрый поиск по имени
-    MenuLayoutManager menu_layout_manager_;  // Пользовательская раскладка (per-workspace)
+    std::unordered_map<std::string, AdvancedMenu*> menus_map_;  // Быстрый поиск по ключу меню
+    MenuLayoutManager menu_layout_manager_;  // Пользовательская раскладка
     std::string window_menu_signature_;      // Состояние списка окон, для которого собрано меню Window
-    bool workspace_callback_registered_ = false;
 
     // Вспомогательные методы
     AdvancedMenu* findMenuInternal(const std::string& menu_name);
@@ -132,9 +129,6 @@ private:
     // Заполнить пункты меню из текущего списка окон
     void populateWindowMenu(AdvancedMenu& menu);
     
-    // Обновление видимости меню для workspace
-    void updateMenuVisibilityForWorkspace(WorkspaceType type);
-    
     // Создание стандартных меню
     std::unique_ptr<AdvancedMenu> createFileMenu();
     std::unique_ptr<AdvancedMenu> createSettingsMenu();
@@ -144,11 +138,7 @@ private:
     std::unique_ptr<AdvancedMenu> createDeveloperMenu();
 
     // Новые меню для разных workspace
-    std::unique_ptr<AdvancedMenu> createToolsMenu();       // Для Developer
-    // createDebugMenu() удалено - дублировало Developer menu
-    std::unique_ptr<AdvancedMenu> createPerformanceMenu(); // Для Admin
-    std::unique_ptr<AdvancedMenu> createSecurityMenu();    // Для Admin
-    std::unique_ptr<AdvancedMenu> createLoggingMenu();     // Для Admin
+    std::unique_ptr<AdvancedMenu> createToolsMenu();
 };
 
 // Вспомогательные функции для создания элементов меню

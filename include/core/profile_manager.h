@@ -9,16 +9,6 @@ namespace core {
 
 class Settings;
 
-} // namespace core
-
-namespace ui {
-
-class WorkspaceManager;
-
-} // namespace ui
-
-namespace core {
-
 /**
  * @class ProfileManager
  * @brief Единый менеджер профилей настроек
@@ -30,13 +20,10 @@ namespace core {
  *   ProfileManager::loadProfile(name)
  *     → читает profiles/<name>.json
  *     → нормализует JSON (resolveDuplicates)
- *     → извлекает секцию "workspace" → передаёт в WorkspaceManager
  *     → вызывает Settings::deserialize_from_json()
  *     → обновляет current_profile_name_
  *
  *   ProfileManager::saveProfile(name)
- *     → получает данные workspace от WorkspaceManager
- *     → встраивает секцию "workspace" в JSON
  *     → вызывает Settings::serialize_to_json()
  *     → пишет в profiles/<name>.json
  */
@@ -53,7 +40,6 @@ public:
     // =========================================================================
 
     void bindSettings(Settings* settings);
-    void bindWorkspaceManager(ui::WorkspaceManager* workspace_manager);
     void setProfilesDirectory(const std::string& path);
     std::string getProfilesDirectory() const;
 
@@ -89,21 +75,10 @@ public:
 
 private:
     Settings* settings_ = nullptr;
-    ui::WorkspaceManager* workspace_manager_ = nullptr;
     std::string profiles_directory_ = "profiles";
     std::string current_profile_name_;
 
     std::string getProfilePath(const std::string& profile_name) const;
-
-    /**
-     * @brief Извлечь секцию workspace из JSON и применить к WorkspaceManager
-     */
-    void applyWorkspaceFromJson(const std::string& json_str);
-
-    /**
-     * @brief Получить JSON секции workspace от WorkspaceManager
-     */
-    std::string getWorkspaceJson() const;
 };
 
 } // namespace core

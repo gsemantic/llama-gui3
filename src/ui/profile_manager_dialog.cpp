@@ -1,5 +1,4 @@
 #include "../include/ui/profile_manager_dialog.h"
-#include "../include/ui/workspace_manager.h"
 #include "../external/imgui/imgui.h"
 #include <cstring>
 #include <ctime>
@@ -69,11 +68,6 @@ void ProfileManagerDialog::render() {
     // === Информация о текущем профиле ===
     std::string current_profile = config_manager_.getCurrentProfileName();
     ImGui::Text("Текущий профиль: %s", current_profile.empty() ? "(по умолчанию)" : current_profile.c_str());
-
-    // === Workspace: видимость меню ===
-    if (workspace_manager_) {
-        renderWorkspaceEditor();
-    }
 
     // === Статус сообщение ===
     renderStatusMessage();
@@ -542,70 +536,6 @@ void ProfileManagerDialog::renderImportDialog() {
         }
 
         ImGui::EndPopup();
-    }
-}
-
-void ProfileManagerDialog::renderWorkspaceEditor() {
-    // Заголовок сворачиваемой секции
-    if (ImGui::TreeNode("Видимость меню (workspace)")) {
-        const auto& ws = workspace_manager_->getCurrentWorkspace();
-
-        // Тип workspace
-        ImGui::Text("Текущий workspace: %s", ws.name.c_str());
-        ImGui::Separator();
-
-        // Редактирование видимости каждого меню
-        for (auto& menu_config : const_cast<std::vector<WorkspaceMenuConfig>&>(ws.menu_configs)) {
-            // Чекбокс видимости меню
-            bool visible = menu_config.visible;
-            if (ImGui::Checkbox(menu_config.menu_name.c_str(), &visible)) {
-                menu_config.visible = visible;
-            }
-
-            // Если меню видимо — показываем список элементов
-            if (menu_config.visible) {
-                ImGui::Indent(20.0f);
-
-                // Показываем скрытые элементы (hidden_items)
-                if (!menu_config.hidden_items.empty()) {
-                    ImGui::TextDisabled("Скрыты:");
-                    for (auto& item : menu_config.hidden_items) {
-                        ImGui::BulletText("%s", item.c_str());
-                    }
-                }
-
-                // Если нет явного списка — все элементы видимы
-                if (menu_config.visible_items.empty() && menu_config.hidden_items.empty()) {
-                    ImGui::TextDisabled("Все элементы видимы");
-                }
-
-                ImGui::Unindent(20.0f);
-            }
-
-            ImGui::Separator();
-        }
-
-        // Команды: включённые
-        if (!ws.enabled_commands.empty()) {
-            if (ImGui::TreeNode("Включённые команды")) {
-                for (const auto& cmd : ws.enabled_commands) {
-                    ImGui::BulletText("%s", cmd.c_str());
-                }
-                ImGui::TreePop();
-            }
-        }
-
-        // Команды: отключённые
-        if (!ws.disabled_commands.empty()) {
-            if (ImGui::TreeNode("Отключённые команды")) {
-                for (const auto& cmd : ws.disabled_commands) {
-                    ImGui::BulletText("%s", cmd.c_str());
-                }
-                ImGui::TreePop();
-            }
-        }
-
-        ImGui::TreePop();
     }
 }
 
