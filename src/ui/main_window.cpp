@@ -982,7 +982,7 @@ void MainWindow::initializeNewUISystem() {
     window_manager_.setImGuiName("files", TR("files.title"));
     window_manager_.setImGuiName("rag", "RAG");
     window_manager_.setImGuiName("headless_browser", "Headless-браузер");
-    window_manager_.setImGuiName("agents", "Агенты");
+    window_manager_.setImGuiName("agents", "Чат агентов");
     window_manager_.setImGuiName("profile_manager", "Управление профилями");
     window_manager_.setImGuiName("backup_manager", "Резервные копии");
     window_manager_.setImGuiName("cloud_services", "Cloud Services / Облачные сервисы");
@@ -1027,7 +1027,7 @@ void MainWindow::initializeNewUISystem() {
         if (agent_chat_integration_) {
             agent_chat_integration_->get_agent_panel()->render(&show_agents_);
         }
-    }, false, "Агенты", &show_agents_);
+    }, false, "Чат агентов", &show_agents_);
     window_coordinator_.registerWindow("settings", [this]() {
         if (settings_dialog_) settings_dialog_->render();
     }, true);
