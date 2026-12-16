@@ -822,7 +822,10 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     }
 
     ImGui::SetNextWindowSize(ImVec2(420, 360), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Tim Coder")) {
+    // Крестик окна: закрытие через X должно сообщать хосту, иначе
+    // WindowManager (и галочка в меню Window) остаются в состоянии "открыто".
+    bool window_open = true;
+    if (ImGui::Begin("Tim Coder", &window_open)) {
         if (ImGui::BeginTabBar("tim_coder_tabs")) {
             if (ImGui::BeginTabItem("Settings")) {
                 ImGui::InputText("Project root", buf_root, sizeof(buf_root));
@@ -1292,6 +1295,10 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         }
     }
     ImGui::End();
+
+    if (!window_open && g_api->window_set_visible) {
+        g_api->window_set_visible(g_host, g_window, 0);
+    }
 }
 
 LLAMA_PLUGIN_EXPORT void ll_plugin_shutdown(void) {

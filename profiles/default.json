@@ -66,22 +66,37 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 1000000,
+        "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://api.yenisei.ru/v1",
+        "endpoint_url": "https://apihub.agnes-ai.com/v1",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "yenisei-mana",
+        "model_id": "agnes-3.0-flash",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "yenisei",
+        "provider_name": "agnes",
         "reasoning_budget": 7030,
         "reasoning_enabled": true,
         "recent_models": [
             {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-3.0-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://freemodel.in/v1",
+                "id": "grok-4.7",
+                "provider_name": "freemodel"
+            },
+            {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "yenisei-mana",
+                "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "deepseek-flash",
                 "provider_name": "yenisei"
             },
             {
@@ -95,19 +110,9 @@
                 "provider_name": "yenisei"
             },
             {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-3.0-flash",
-                "provider_name": "agnes"
-            },
-            {
                 "endpoint_url": "https://api.subq.ai/v1",
                 "id": "subq-savant-latest",
                 "provider_name": "SubQ"
-            },
-            {
-                "endpoint_url": "https://freemodel.in/v1",
-                "id": "grok-4.7",
-                "provider_name": "freemodel"
             },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1/",
@@ -123,11 +128,6 @@
                 "endpoint_url": "https://api.kilo.ai/api/gateway",
                 "id": "reflection/beam-contributor",
                 "provider_name": "kilo gateway"
-            },
-            {
-                "endpoint_url": "https://api.subq.ai/v1/",
-                "id": "subq-savant-1.4",
-                "provider_name": "SubQ"
             }
         ],
         "saved_providers": [
