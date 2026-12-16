@@ -139,6 +139,13 @@ void AdvancedMenuSystem::populateWindowMenu(AdvancedMenu& menu) {
         // Пропускаем служебные окна (начинаются с "_")
         if (ws.name.empty() || ws.name[0] == '_') continue;
 
+        // Только окна с зарегистрированным переключателем: иначе в меню
+        // остаются серые пункты от удалённых плагинов или окон без команды.
+        if (command_manager_ &&
+            !command_manager_->isCommandAvailable("toggle_window_" + ws.name)) {
+            continue;
+        }
+
         std::string display = window_manager_->getImGuiName(ws.name);
         if (display.empty()) display = ws.name;
 
