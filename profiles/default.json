@@ -68,17 +68,22 @@
         "auto_price": false,
         "context_length": 0,
         "enabled": true,
-        "endpoint_url": "https://apihub.agnes-ai.com/v1",
+        "endpoint_url": "https://api.yenisei.ru/v1",
         "free_models_only": false,
         "last_search_query": "",
         "max_output_tokens": 1024,
-        "model_id": "agnes-3.0-flash",
+        "model_id": "deepseek-flash",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "agnes",
+        "provider_name": "yenisei",
         "reasoning_budget": 7030,
         "reasoning_enabled": true,
         "recent_models": [
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "deepseek-flash",
+                "provider_name": "yenisei"
+            },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1",
                 "id": "agnes-3.0-flash",
@@ -92,11 +97,6 @@
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "yenisei-mana",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-flash",
                 "provider_name": "yenisei"
             },
             {

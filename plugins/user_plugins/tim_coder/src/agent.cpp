@@ -283,7 +283,8 @@ std::string Agent::run(const std::string& user_message,
         /* Маршрутизация: роль уходит в request_json, хост сам решает,
          * какой провайдер и модель за ней стоят. Пустая роль ничего не
          * меняет. */
-        request_json = with_model_role(request_json, cfg_.model_role);
+        const std::string base_request_json = request_json;
+        request_json = with_model_role(base_request_json, cfg_.model_role);
 
         LlmTurn turn;
         std::string streamed;
@@ -295,6 +296,24 @@ std::string Agent::run(const std::string& user_message,
             ok = llm_.run(
                 system_prompt, messages.dump(), request_json, turn,
                 [&](const std::string& t) { streamed += t; }, cancel);
+
+            /* Роль могла устареть: реестр моделей и провайдеры меняются в
+             * течение сеанса. Не блокируем агента из-за этого — один повтор
+             * на модели по умолчанию, с явной записью в лог. */
+            if (!ok && !cfg_.model_role.empty() &&
+                turn.error == "llm_chat_stream rejected the request") {
+                if (cfg_.log) {
+                    cfg_.log("model role '" + cfg_.model_role +
+                             "' rejected by host, retrying with the default model");
+                }
+                streamed.clear();
+                ok = llm_.run(
+                    system_prompt, messages.dump(), base_request_json, turn,
+                    [&](const std::string& t) { streamed += t; }, cancel);
+                if (!ok && turn.error == "llm_chat_stream rejected the request") {
+                    turn.error += " (model role: " + cfg_.model_role + ")";
+                }
+            }
 
             /* Эскалация: шаг упал — один раз повторяем его сильной моделью.
              * Правило «когда повторять» живёт в escalation.h и проверяется
