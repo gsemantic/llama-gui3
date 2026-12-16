@@ -27,8 +27,9 @@ LocalizationManager::LocalizationManager() {
     // Initialize string cache
     string_cache_.resize(STRING_CACHE_SIZE);
 
-    // Built-in default translations (registers "ru" and "en")
-    initializeDefaultTranslations();
+    // Built-in language registry (translations themselves come from i18n/*.json).
+    registerLanguage("ru", "Русский", true);
+    registerLanguage("en", "English", true);
 
     // Load translations from JSON files, trying several possible i18n paths.
     // Any <code>.json file in i18n/ is discovered automatically (new languages need no code changes).
@@ -53,16 +54,6 @@ LocalizationManager::LocalizationManager() {
     if (!loaded) {
         std::cout << "⚠ Warning: Could not load i18n translation files" << std::endl;
     }
-}
-
-void LocalizationManager::initializeDefaultTranslations() {
-    // Initialize translations through the modular methods
-    initializeMenuTranslations();
-    initializeSettingsTranslations();
-    initializeCommonTranslations();
-
-    std::cout << "✓ Localization manager initialized with " << translations_["ru"].size()
-              << " default translations" << std::endl;
 }
 
 // =========================================================================

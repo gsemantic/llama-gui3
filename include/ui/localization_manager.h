@@ -136,10 +136,6 @@ private:
     static constexpr size_t STRING_CACHE_SIZE = 256;
 
     // Internal methods
-    void initializeDefaultTranslations();
-    void initializeMenuTranslations();
-    void initializeSettingsTranslations();
-    void initializeCommonTranslations();
     void registerLanguage(const std::string& code, const std::string& display_name, bool builtin);
     bool loadLanguageFromJson(const std::string& file_path, const std::string& language_code);
     bool loadLanguageFromJson(const std::string& file_path, Language language);
