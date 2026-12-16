@@ -177,9 +177,6 @@ public:
     void save_current_conversation();
     void save_current_conversation_as(const std::string& file_path);
 
-    // Model directory selection
-    void open_model_directory_dialog();
-
     // Model loading
     void load_model_from_path(const std::string& model_path);
 
@@ -520,7 +517,6 @@ private:
 
     // Model selection state
     std::string pending_model_path_;
-    bool show_model_selection_dialog_ = false;
 
     // Model loading dialog state
     bool show_model_load_dialog_ = false;
@@ -549,8 +545,6 @@ private:
     void unload_current_model();
 
     // Model selection methods
-    void open_model_selection_dialog();
-    void render_model_selection_dialog();
     void render_settings_dialog();
     void render_rag_settings_dialog();
     void render_cloud_services_dialog();

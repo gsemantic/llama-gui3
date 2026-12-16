@@ -96,10 +96,6 @@ public:
      * копии условия разъехались бы на первой же правке. */
     bool has_image_attachments() const { return !attachment_images_.empty(); }
 
-    // Model selection
-    void open_model_selection_dialog();
-    void set_model_selection_callback(std::function<void()> callback);
-    
     // Model load callback - вызывается когда модель не загружена при отправке запроса
     using ModelLoadRequestCallback = std::function<void(const std::string& pending_query)>;
     void set_model_load_request_callback(ModelLoadRequestCallback callback);
@@ -294,7 +290,6 @@ private:
     std::mutex streaming_mutex_;
 
     // Callbacks
-    std::function<void()> model_selection_callback_;
     ModelLoadRequestCallback model_load_request_callback_;
 
     // Перехватчик команд агентов (текст, начинающийся с '/'). Если возвращает

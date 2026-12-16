@@ -245,11 +245,6 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
         loc_manager.setCurrentLanguage(saved_language);
     }
 
-    // Set up model selection callback
-    chat_interface_->set_model_selection_callback([this]() {
-        open_model_selection_dialog();
-    });
-
     // Set up model load request callback
     chat_interface_->set_model_load_request_callback([this](const std::string& pending_query) {
         start_model_load_from_profile(pending_query);
@@ -543,16 +538,6 @@ bool MainWindow::initialize(int width, int height) {
             // выполняет ~MainWindow (вызывает shutdown()) после выхода из цикла.
             [this]() { is_running_ = false; },
             [this]() { open_settings(); },
-            [this]() {
-                file_dialog_manager_->pick_file(
-                    "Select Model File",
-                    [this](const std::string& model_path) {
-                        if (!model_path.empty()) {
-                            load_model_from_path(model_path);
-                        }
-                    },
-                    "", "model_files");
-            },
             [this](ServerControlCommand::Action action) { on_server_control_command(action); },
             [this](const std::string& help_type) { show_help(help_type); }
         );
@@ -1682,7 +1667,6 @@ void MainWindow::render_ui() {
     }
 
     // Model dialogs (standalone, managed by their own flags)
-    render_model_selection_dialog();
     render_model_load_dialog();
 
 #ifdef ENABLE_LLAMA_BENCH

@@ -208,7 +208,6 @@ void CommandManager::initializeDefaultCommands(
     std::function<void()> new_chat_callback,
     std::function<void()> exit_callback,
     std::function<void()> settings_callback,
-    std::function<void()> model_callback,
     std::function<void(ServerControlCommand::Action)> server_callback,
     std::function<void(const std::string&)> help_callback) {
 
@@ -217,7 +216,6 @@ void CommandManager::initializeDefaultCommands(
     // Регистрируем базовые команды
     registerCommand("exit_app", CommandFactory::createExitCommand(exit_callback));
     registerCommand("open_settings", CommandFactory::createOpenSettingsCommand(settings_callback));
-    registerCommand("select_model", CommandFactory::createSelectModelCommand(model_callback));
     registerCommand("server_start", CommandFactory::createServerControlCommand(
         ServerControlCommand::Action::Start, server_callback));
     registerCommand("server_stop", CommandFactory::createServerControlCommand(
@@ -584,10 +582,6 @@ std::unique_ptr<ExitCommand> createExitCommand(std::function<void()> callback) {
 
 std::unique_ptr<OpenSettingsCommand> createOpenSettingsCommand(std::function<void()> callback) {
     return std::make_unique<OpenSettingsCommand>(std::move(callback));
-}
-
-std::unique_ptr<SelectModelCommand> createSelectModelCommand(std::function<void()> callback) {
-    return std::make_unique<SelectModelCommand>(std::move(callback));
 }
 
 std::unique_ptr<ServerControlCommand> createServerControlCommand(

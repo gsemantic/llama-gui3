@@ -603,20 +603,6 @@ void ChatInterface::set_input_text(const std::string& text) {
     input_focused_ = true;
 }
 
-void ChatInterface::open_model_selection_dialog() {
-    std::cout << "ChatInterface: Opening model selection dialog" << std::endl;
-    if (model_selection_callback_) {
-        model_selection_callback_();
-    } else {
-        std::cout << "ChatInterface: No model selection callback set" << std::endl;
-    }
-}
-
-void ChatInterface::set_model_selection_callback(std::function<void()> callback) {
-    model_selection_callback_ = callback;
-    std::cout << "ChatInterface: Model selection callback set" << std::endl;
-}
-
 // ============================================================================
 // OpenRouter Integration
 // ============================================================================

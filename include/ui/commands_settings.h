@@ -42,32 +42,6 @@ public:
 };
 
 /**
- * @brief Команда выбора модели
- */
-class SelectModelCommand : public Command {
-private:
-    std::function<void()> callback_;
-
-public:
-    explicit SelectModelCommand(std::function<void()> callback)
-        : callback_(std::move(callback)) {}
-
-    void execute() override {
-        if (callback_) {
-            callback_();
-        }
-    }
-
-    std::string getName() const override {
-        return "Select Model";
-    }
-
-    std::string getDescription() const override {
-        return "Select a language model";
-    }
-};
-
-/**
  * @brief Команда управления сервером
  */
 class ServerControlCommand : public Command {

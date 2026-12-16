@@ -131,7 +131,6 @@ public:
     void initializeDefaultCommands(std::function<void()> new_chat_callback,
                                    std::function<void()> exit_callback,
                                    std::function<void()> settings_callback,
-                                   std::function<void()> model_callback,
                                    std::function<void(ServerControlCommand::Action)> server_callback,
                                    std::function<void(const std::string&)> help_callback);
     
@@ -161,9 +160,6 @@ namespace CommandFactory {
     
     // Создать команду открытия настроек
     std::unique_ptr<OpenSettingsCommand> createOpenSettingsCommand(std::function<void()> callback);
-    
-    // Создать команду выбора модели
-    std::unique_ptr<SelectModelCommand> createSelectModelCommand(std::function<void()> callback);
     
     // Создать команду управления сервером
     std::unique_ptr<ServerControlCommand> createServerControlCommand(

@@ -114,36 +114,6 @@ void MainWindow::show_help_dialog() {
     show_help_ = true;
 }
 
-void MainWindow::open_model_directory_dialog() {
-    std::cout << "MainWindow: Opening model directory dialog" << std::endl;
-    // TODO: Implement model directory dialog
-    show_info("Model Directory", "Model directory dialog not implemented yet");
-}
-
-void MainWindow::open_model_selection_dialog() {
-    std::cout << "MainWindow: Opening model selection dialog" << std::endl;
-    show_model_selection_dialog_ = true;
-}
-
-void MainWindow::render_model_selection_dialog() {
-    if (!show_model_selection_dialog_) {
-        return;
-    }
-
-    if (ImGui::Begin("Select Model", &show_model_selection_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Model selection dialog");
-        
-        if (ImGui::Button("OK")) {
-            show_model_selection_dialog_ = false;
-        }
-        
-        if (ImGui::Button("Cancel")) {
-            show_model_selection_dialog_ = false;
-        }
-    }
-    ImGui::End();
-}
-
 void MainWindow::load_model_from_path(const std::string& model_path) {
     std::cout << "MainWindow: Loading model from path: " << model_path << std::endl;
 
