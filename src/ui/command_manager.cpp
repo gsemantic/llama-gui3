@@ -148,7 +148,6 @@ void CommandManager::initializeDefaultCommands(
         ServerControlCommand::Action::Restart, server_callback));
     registerCommand("server_status", CommandFactory::createServerControlCommand(
         ServerControlCommand::Action::Status, server_callback));
-    registerCommand("show_help", CommandFactory::createShowHelpCommand(help_callback));
     registerCommand("show_about", CommandFactory::createShowHelpCommand(help_callback, "about"));
     registerCommand("show_shortcuts", CommandFactory::createShowHelpCommand(help_callback, "shortcuts"));
 
@@ -381,26 +380,6 @@ void CommandManager::initializeDefaultCommands(
     // registerCommand("load_workspace", ...);  // Moved to main_window_commands.cpp
     // registerCommand("reset_workspace", ...); // Moved to main_window_commands.cpp
 
-    // Theme commands
-    registerCommand("set_theme_dark", CommandFactory::createFunctionalCommand(
-        "set_theme_dark", 
-        []() { std::cout << "Set theme: Dark" << std::endl; },
-        "Set dark theme",
-        "",
-        nullptr));
-    registerCommand("set_theme_light", CommandFactory::createFunctionalCommand(
-        "set_theme_light", 
-        []() { std::cout << "Set theme: Light" << std::endl; },
-        "Set light theme",
-        "",
-        nullptr));
-    registerCommand("set_theme_classic", CommandFactory::createFunctionalCommand(
-        "set_theme_classic", 
-        []() { std::cout << "Set theme: Classic" << std::endl; },
-        "Set classic theme",
-        "",
-        nullptr));
-    
     std::cout << "✓ Default commands initialized (" << commands_.size()
               << " commands)" << std::endl;
 }

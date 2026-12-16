@@ -2811,34 +2811,51 @@ void PluginManager::render_plugins() {
 
             // Восстанавливаем пункты меню плагина: после перестройки меню
             // приложением (rebuildModernMenu, например при смене языка) пункты
-            // плагина пропадают. Чтобы не дублировать их (в т.ч. когда несколько
-            // плагинов добавляют пункты в одно меню), каждый кадр сначала
-            // удаляем ранее добавленные пункты плагина, затем дозаписываем блок
-            // в конец меню заново — структура меню детерминирована и не растёт.
+            // плагина пропадают. В устойчивом состоянии ничего не меняем:
+            // иначе каждый кадр шли бы удаление и повторная вставка.
+            auto matches = [](const ui::AdvancedMenuItem& existing,
+                              const ui::AdvancedMenuItem& item) {
+                if (existing.type != item.type) return false;
+                if (item.type == ui::AdvancedMenuItemType::Separator) {
+                    return existing.name == item.name;
+                }
+                return existing.name == item.name && existing.command == item.command;
+            };
+
             for (const auto& [menu_key, items] : p->menu_items) {
                 if (items.empty()) continue;
                 ui::AdvancedMenu* menu = ms->getMenuByKey(menu_key);
                 if (!menu) menu = ms->getMenu(menu_key);
                 if (!menu) continue;
 
-                // Удаляем ранее добавленные пункты плагина. Обычные пункты
-                // ищем по типу/имени/команде, разделители — по имени-маркеру.
+                bool all_present = true;
+                for (const auto& item : items) {
+                    bool found = false;
+                    for (const auto& existing : menu->items) {
+                        if (matches(existing, item)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        all_present = false;
+                        break;
+                    }
+                }
+                if (all_present) continue;
+
+                // Пункты пропали или изменились: убираем прежние копии
+                // плагина и дозаписываем блок в конец меню.
                 for (const auto& item : items) {
                     auto& list = menu->items;
                     for (auto it = list.begin(); it != list.end(); ++it) {
-                        const bool match =
-                            (it->type == item.type) &&
-                            (item.type == ui::AdvancedMenuItemType::Separator
-                                 ? (it->name == item.name)
-                                 : (it->name == item.name && it->command == item.command));
-                        if (match) {
+                        if (matches(*it, item)) {
                             list.erase(it);
                             break;
                         }
                     }
                 }
 
-                // Дозаписываем блок пунктов плагина в конец меню.
                 for (const auto& item : items) {
                     menu->items.push_back(item);
                 }

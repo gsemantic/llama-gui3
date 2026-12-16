@@ -90,9 +90,6 @@ public:
     
     // Отрисовка главного меню
     void renderMainMenu();
-
-    // Отрисовка переключателя языка
-    void renderLanguageSelector();
     
     // Вспомогательный метод для рендеринга элементов меню
     void renderMenuItems(const std::vector<AdvancedMenuItem>& items);

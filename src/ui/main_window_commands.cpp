@@ -93,12 +93,6 @@ void MainWindow::connectAdditionalWindowCommands() {
             "Show Audit Log", "", nullptr
         ));
 
-        registerCommand("show_console", CommandFactory::createFunctionalCommand(
-            "show_console",
-            [this]() { dialog_manager_.showConsoleDialog(); },
-            "Show Console", "", nullptr
-        ));
-
         registerCommand("toggle_fullscreen", CommandFactory::createFunctionalCommand(
             "toggle_fullscreen",
             [this]() { toggle_fullscreen(); },
