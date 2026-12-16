@@ -191,6 +191,49 @@ void test_audit_report_text_format() {
     TEST_ASSERT(text.find("missing") != std::string::npos);
 }
 
+void test_audit_window_toggle_is_reachable() {
+    CommandManager cm;
+    AdvancedMenuSystem ms;
+    ms.initialize(&cm, nullptr);
+
+    cm.registerCommand("toggle_window_x", CommandFactory::createFunctionalCommand(
+        "toggle_window_x", []() {}, "", "", nullptr));
+
+    auto menu = makeMenu("Window", {});
+    AdvancedMenuItem item;
+    item.name = "X";
+    item.command = "toggle_window_x";
+    item.window_name = "x";
+    item.is_window_toggle = true;
+    menu->items.push_back(item);
+    ms.addMenu(std::move(menu));
+
+    // Переключатель окна доступен из меню Window и не должен считаться сиротой.
+    UiAuditReport report = UiAuditor(&cm, &ms, nullptr).run();
+    TEST_ASSERT_EQUAL(report.orphan_commands, 0);
+}
+
+void test_audit_duplicate_command_usage() {
+    CommandManager cm;
+    AdvancedMenuSystem ms;
+    ms.initialize(&cm, nullptr);
+
+    cm.registerCommand("dup_cmd", CommandFactory::createFunctionalCommand(
+        "dup_cmd", []() {}, "", "", nullptr));
+    ms.addMenu(makeMenu("File", {{"One", "dup_cmd"}}));
+    ms.addMenu(makeMenu("Tools", {{"Two", "dup_cmd"}}));
+
+    UiAuditReport report = UiAuditor(&cm, &ms, nullptr).run();
+    bool found = false;
+    for (const auto& f : report.findings) {
+        if (f.category == "menu" && f.message.find("dup_cmd") != std::string::npos &&
+            f.message.find("2 пунктов меню") != std::string::npos) {
+            found = true;
+        }
+    }
+    TEST_ASSERT_TRUE(found);
+}
+
 // Регистрация в раннере
 static const bool _reg_clean = []() {
     test::TestRunner::instance().addTest("UiAuditor.clean_registry", test_audit_clean_registry);
@@ -200,6 +243,8 @@ static const bool _reg_clean = []() {
     test::TestRunner::instance().addTest("UiAuditor.dead_item", test_audit_dead_menu_item);
     test::TestRunner::instance().addTest("UiAuditor.orphans", test_audit_orphan_commands);
     test::TestRunner::instance().addTest("UiAuditor.shortcut_mismatch", test_audit_shortcut_mismatch);
+    test::TestRunner::instance().addTest("UiAuditor.window_toggle_reachable", test_audit_window_toggle_is_reachable);
+    test::TestRunner::instance().addTest("UiAuditor.duplicate_command_usage", test_audit_duplicate_command_usage);
     test::TestRunner::instance().addTest("UiAuditor.report_text", test_audit_report_text_format);
     return true;
 }();

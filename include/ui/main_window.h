@@ -236,7 +236,6 @@ public:
     void registerCommand(const std::string& name, std::unique_ptr<Command> command);
     void connectWorkspaceCommands();
     void connectAdditionalWindowCommands();
-    void connectSettingsMenuCommands();
     void connectDeveloperCommands();
     void connectSecondaryCommands();
     void create_backup();

@@ -146,6 +146,9 @@ void UiAuditor::walkItems(
 
         // Пункт с действием-переключателем окна
         if (item.is_window_toggle) {
+            if (!item.command.empty()) {
+                command_usage.emplace_back(item.command, path);
+            }
             if (item.window_name.empty()) {
                 report.findings.push_back({UiAuditFinding::Severity::Error, "window",
                     path, "Переключатель окна без имени окна"});
@@ -221,6 +224,27 @@ UiAuditReport UiAuditor::run() const {
             }
             walkItems(menu->menu_key.empty() ? menu->name : menu->menu_key,
                       menu->items, report, command_usage);
+        }
+    }
+
+    // --- Дубли команд между меню ---
+    // Один и тот же экран/действие из нескольких пунктов — источник расхождений:
+    // пользователь видит «две настройки», а открывается одно и то же.
+    {
+        std::map<std::string, std::vector<std::string>> usage_by_command;
+        for (const auto& [cmd, loc] : command_usage) {
+            if (!cmd.empty()) usage_by_command[cmd].push_back(loc);
+        }
+        for (const auto& [cmd, locations] : usage_by_command) {
+            if (locations.size() < 2) continue;
+            std::string joined;
+            for (size_t i = 0; i < locations.size(); ++i) {
+                if (i) joined += "; ";
+                joined += locations[i];
+            }
+            report.findings.push_back({UiAuditFinding::Severity::Warning, "menu",
+                joined, "Команда \"" + cmd + "\" доступна из " +
+                        std::to_string(locations.size()) + " пунктов меню"});
         }
     }
 

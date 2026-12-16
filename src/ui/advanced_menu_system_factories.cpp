@@ -41,144 +41,25 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createSettingsMenu() {
     menu->menu_key = "Settings";
     menu->name = TRF("menu.settings", "Settings");
 
-    // Быстрые настройки (Quick Settings)
-    AdvancedMenuItem quick_settings_submenu;
-    quick_settings_submenu.name = TRF("menu.settings.quick", "Quick Settings");
-    quick_settings_submenu.type = AdvancedMenuItemType::Submenu;
-    quick_settings_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.quick.server", "Server"),
-        "open_settings_server", "", "Open server settings"));
-    quick_settings_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.quick.chat", "Chat"),
-        "open_settings_chat", "", "Open chat settings"));
-    quick_settings_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.quick.models", "Models"),
-        "open_settings_models", "", "Open model settings"));
-    quick_settings_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.quick.ui", "UI"),
-        "open_settings_ui", "", "Open UI settings"));
-    quick_settings_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.quick.cloud", "Cloud"),
-        "open_settings_cloud", "", "Open cloud services settings (OpenRouter, etc.)"));
-    menu->items.push_back(quick_settings_submenu);
-
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    // Настройки GPU и оборудования
-    AdvancedMenuItem gpu_hardware_submenu;
-    gpu_hardware_submenu.name = TRF("menu.settings.gpu_hardware", "GPU & Hardware");
-    gpu_hardware_submenu.type = AdvancedMenuItemType::Submenu;
-    gpu_hardware_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.gpu", "GPU"),
-        "open_settings_gpu", "", "Open GPU settings"));
-    gpu_hardware_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.cache", "Cache"),
-        "open_settings_cache", "", "Open cache settings"));
-    menu->items.push_back(gpu_hardware_submenu);
-
-    // Настройки сэмплирования и генерации
-    AdvancedMenuItem sampling_generation_submenu;
-    sampling_generation_submenu.name = TRF("menu.settings.sampling_generation", "Sampling & Generation");
-    sampling_generation_submenu.type = AdvancedMenuItemType::Submenu;
-    sampling_generation_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.sampling_basic", "Sampling Basic"),
-        "open_settings_sampling_basic", "", "Open basic sampling settings"));
-    sampling_generation_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.sampling_advanced", "Sampling Advanced"),
-        "open_settings_sampling_advanced", "", "Open advanced sampling settings"));
-    sampling_generation_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.context", "Context"),
-        "open_settings_context", "", "Open context settings"));
-    sampling_generation_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.rope", "RoPE"),
-        "open_settings_rope", "", "Open RoPE settings"));
-    menu->items.push_back(sampling_generation_submenu);
-
-    // Настройки модели и сервера
-    AdvancedMenuItem model_server_submenu;
-    model_server_submenu.name = TRF("menu.settings.model_server", "Model & Server");
-    model_server_submenu.type = AdvancedMenuItemType::Submenu;
-    model_server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.model_loading", "Model Loading"),
-        "open_settings_model_loading", "", "Open model loading settings"));
-    model_server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.batch", "Batch"),
-        "open_settings_batch", "", "Open batch settings"));
-    model_server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.server_runtime", "Server Runtime"),
-        "open_settings_server_runtime", "", "Open server runtime settings"));
-    model_server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.grammar", "Grammar"),
-        "open_settings_grammar", "", "Open grammar settings"));
-    model_server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.control_vectors", "Control Vectors"),
-        "open_settings_control_vectors", "", "Open control vectors settings"));
-    menu->items.push_back(model_server_submenu);
-
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    // Управление сервером (перенесено из меню "Модель")
-    AdvancedMenuItem server_control_submenu;
-    server_control_submenu.name = TRF("menu.settings.server_control", "Server Control");
-    server_control_submenu.type = AdvancedMenuItemType::Submenu;
-    server_control_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.model.server.start", "Start Server"),
-        "server_start", "", "Start the model server"));
-    server_control_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.model.server.stop", "Stop Server"),
-        "server_stop", "", "Stop the model server"));
-    server_control_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.model.server.restart", "Restart Server"),
-        "server_restart", "", "Restart the model server"));
-    server_control_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.model.server.status", "Server Status"),
-        "server_status", "", "Show server status"));
-    menu->items.push_back(server_control_submenu);
-
-    // Системные настройки
-    AdvancedMenuItem system_submenu;
-    system_submenu.name = TRF("menu.settings.system", "System");
-    system_submenu.type = AdvancedMenuItemType::Submenu;
-    system_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.logging", "Logging"),
-        "open_settings_logging", "", "Open logging settings"));
-    system_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.performance", "Performance"),
-        "open_settings_performance", "", "Open performance settings"));
-    system_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.advanced", "Advanced"),
-        "open_settings_advanced", "", "Open advanced settings"));
-    system_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.output", "Output"),
-        "open_settings_output", "", "Open output settings"));
-    system_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.tensor_override", "Tensor Override"),
-        "open_settings_tensor_override", "", "Open tensor override settings"));
-    menu->items.push_back(system_submenu);
-
-    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
-
-    // Управление профилями
-    AdvancedMenuItem profiles_submenu;
-    profiles_submenu.name = TRF("menu.settings.profiles", "Profiles");
-    profiles_submenu.type = AdvancedMenuItemType::Submenu;
-    profiles_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.profiles.manage", "Manage Profiles"),
-        "show_profile_manager", "", "Open profile manager"));
-    profiles_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.profiles.save_current", "Save Current Profile"),
-        "save_current_profile", "", "Save current profile"));
-    menu->items.push_back(profiles_submenu);
-
-    // Резервные копии
+    // Один вход в диалог настроек: конкретные вкладки открываются внутри него.
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.backups", "Backups"),
-        "show_backup_manager", "", "Open backup manager"));
+        TRF("menu.edit.preferences", "Preferences..."),
+        "open_settings", "Ctrl+,", "Open application settings"));
 
-    // Settings Viewer
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.settings.ini_viewer", "INI File Viewer"),
-        "toggle_window_settings_viewer", "", "View and edit all settings in INI format"));
+        TRF("menu.settings.quick", "Quick Settings"),
+        "toggle_quick_settings", "", "Open quick settings"));
+
+    menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
+
+    // Раскладка интерфейса: настройки сетки и состава меню.
+    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.view.grid_snapping_settings", "Grid Snapping Settings..."),
+        "show_grid_snapping_dialog", "", "Configure window grid snapping"));
+
+    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.view.customize_menu", "Customize Menu..."),
+        "show_menu_layout_editor", "", "Customize menu visibility, order and groups"));
 
     return menu;
 }
@@ -220,16 +101,6 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createViewMenu() {
     menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
         TRF("menu.view.fullscreen", "Fullscreen"),
         "toggle_fullscreen", "F11", "Toggle fullscreen mode"));
-    
-    // Grid Snapping (примагничивание по сетке)
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.view.grid_snapping_settings", "Grid Snapping Settings..."),
-        "show_grid_snapping_dialog", "", "Configure window grid snapping"));
-
-    // Редактор пользовательской раскладки меню (видимость, порядок, группы)
-    menu->items.push_back(AdvancedMenuItemFactory::createCommandItem(
-        TRF("menu.view.customize_menu", "Customize Menu..."),
-        "show_menu_layout_editor", "", "Customize menu visibility, order and groups"));
 
     return menu;
 }
@@ -445,6 +316,24 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createToolsMenu() {
         "toggle_console", "", "Toggle developer console"));
 
     menu->items.push_back(AdvancedMenuItemFactory::createSeparator());
+
+    // Управление сервером модели (перенесено из меню Settings).
+    AdvancedMenuItem server_submenu;
+    server_submenu.name = TRF("menu.model.server", "Server");
+    server_submenu.type = AdvancedMenuItemType::Submenu;
+    server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.model.server.start", "Start Server"),
+        "server_start", "", "Start the model server"));
+    server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.model.server.stop", "Stop Server"),
+        "server_stop", "", "Stop the model server"));
+    server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.model.server.restart", "Restart Server"),
+        "server_restart", "", "Restart the model server"));
+    server_submenu.submenu_items.push_back(AdvancedMenuItemFactory::createCommandItem(
+        TRF("menu.model.server.status", "Server Status"),
+        "server_status", "", "Show server status"));
+    menu->items.push_back(server_submenu);
 
     // Действия, ранее разложенные по отдельным меню Performance/Security/Logging.
     // Настройки этих подсистем остаются в меню Settings.

@@ -10,6 +10,10 @@ namespace llama_gui {
 namespace ui {
 
 int MainWindow::runUiAudit() {
+    // Без кадров рендера меню не обновляется: приводим динамические части
+    // (список окон, доступность команд) к актуальному состоянию перед аудитом.
+    advanced_menu_system_.updateMenuStates();
+
     UiAuditor auditor(command_manager_.get(), &advanced_menu_system_, &window_manager_);
     UiAuditReport report = auditor.run();
 

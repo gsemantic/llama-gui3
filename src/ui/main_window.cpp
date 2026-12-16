@@ -618,17 +618,6 @@ bool MainWindow::initialize(int width, int height) {
         std::cerr << "UNKNOWN ERROR in connectAdditionalWindowCommands()" << std::endl;
     }
 
-    // Connect settings menu commands
-    std::cout << "[DEBUG] Before connectSettingsMenuCommands()" << std::endl;
-    try {
-        connectSettingsMenuCommands();
-        std::cout << "[DEBUG] After connectSettingsMenuCommands()" << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "ERROR in connectSettingsMenuCommands(): " << e.what() << std::endl;
-    } catch (...) {
-        std::cerr << "UNKNOWN ERROR in connectSettingsMenuCommands()" << std::endl;
-    }
-
     // Регистрируем вторичные команды (Security/Performance/Logging/Debug/Tools)
     try {
         connectSecondaryCommands();
