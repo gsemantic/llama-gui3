@@ -84,6 +84,11 @@ void Settings::serializeOpenRouterSettings(json& j) const {
         });
     }
     j["cloud_provider"]["saved_providers"] = saved;
+
+    j["cloud_provider"]["hidden_presets"] =
+        openrouter_settings_.hidden_presets;
+    j["cloud_provider"]["locked_providers"] =
+        openrouter_settings_.locked_providers;
 }
 
 void Settings::deserializeOpenRouterSettings(const json& j) {
@@ -126,6 +131,27 @@ void Settings::deserializeOpenRouterSettings(const json& j) {
                 s.socks5_proxy_host = item.value("socks5_proxy_host", "127.0.0.1:9050");
                 if (!s.name.empty()) {
                     openrouter_settings_.saved_providers.push_back(std::move(s));
+                }
+            }
+        }
+
+        openrouter_settings_.hidden_presets.clear();
+        if (o.contains("hidden_presets") && o["hidden_presets"].is_array()) {
+            for (const auto& item : o["hidden_presets"]) {
+                if (item.is_string() &&
+                    !item.get<std::string>().empty()) {
+                    openrouter_settings_.hidden_presets.push_back(
+                        item.get<std::string>());
+                }
+            }
+        }
+        openrouter_settings_.locked_providers.clear();
+        if (o.contains("locked_providers") && o["locked_providers"].is_array()) {
+            for (const auto& item : o["locked_providers"]) {
+                if (item.is_string() &&
+                    !item.get<std::string>().empty()) {
+                    openrouter_settings_.locked_providers.push_back(
+                        item.get<std::string>());
                 }
             }
         }

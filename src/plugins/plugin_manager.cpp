@@ -716,6 +716,31 @@ int host_chat_add_message(LlamaPluginHost* host, const char* role, const char* c
     return 1;
 }
 
+namespace {
+
+/* Роль по умолчанию для запросов без явной модели.
+ *
+ * default_role хранится в профиле, но раньше никем не читался: плагин, не
+ * указавший модель, уходил в legacy-подключение, даже когда реестр ролей
+ * настроен. Возвращаем кандидата, только если он реально есть в реестре,
+ * чтобы пустой запрос не превратился в ошибку маршрута. */
+std::string default_routing_role(core::Settings* settings) {
+    if (!settings) return {};
+    const auto& routing = settings->model_routing();
+    if (!routing.enabled) return {};
+    const std::string candidate =
+        routing.default_role.empty() ? "session" : routing.default_role;
+    for (const auto& role : routing.roles) {
+        if (role.name == candidate) return candidate;
+    }
+    for (const auto& model : routing.models) {
+        if (model.name == candidate) return candidate;
+    }
+    return {};
+}
+
+} // namespace
+
 int host_llm_is_connected(LlamaPluginHost* host) {
     auto* pd = to_pd(host);
     if (!pd || !pd->manager) return 0;
@@ -728,6 +753,14 @@ int host_llm_is_connected(LlamaPluginHost* host) {
     // (те же условия, что и в host_llm_complete_local_or_cloud).
     auto* settings = pd->manager->subsystems.settings;
     if (settings) {
+        // Реестр ролей: запрос без явной модели обслуживает роль по
+        // умолчанию, и её ключ может лежать в отдельном слоте.
+        const std::string role = default_routing_role(settings);
+        if (!role.empty() &&
+            core::resolve_model_route(*settings, role).found) {
+            return 1;
+        }
+
         const auto& cp = settings->cloud_provider();
         if (cp.enabled && !cp.model_id.empty()) {
             const std::string key_name =
@@ -990,6 +1023,57 @@ std::string cloud_api_key(core::Settings* settings) {
     return core::EnvManager::read_key(key_name, settings->get_profiles_directory());
 }
 
+/* Единая точка выбора облака для не-стриминговых путей.
+ *
+ * Роль по умолчанию реестра важнее legacy-подключения — ровно как в
+ * llm_chat_stream. Иначе один и тот же ход агента уходил бы в разные места:
+ * потоковый через роль, блокирующий через пустой cloud_provider.model_id. */
+struct EffectiveCloud {
+    std::string endpoint;
+    std::string api_key;
+    std::string model_id;
+    int timeout_ms = 60000;
+    int max_output_tokens = 0;
+    float temperature = -1.0f;
+    float top_p = -1.0f;
+    bool from_route = false;
+};
+
+EffectiveCloud effective_cloud(core::Settings* settings) {
+    EffectiveCloud out;
+    if (!settings) return out;
+
+    const auto& cp = settings->cloud_provider();
+    out.endpoint = cp.endpoint_url;
+    out.model_id = cp.model_id;
+    out.timeout_ms = cp.timeout_ms;
+    out.max_output_tokens = cp.max_output_tokens;
+    out.temperature = cp.temperature;
+    out.top_p = cp.top_p;
+    out.api_key = core::EnvManager::read_key(
+        core::EnvManager::cloud_provider_api_key_name(cp.provider_name,
+                                                      cp.endpoint_url),
+        settings->get_profiles_directory());
+
+    const std::string role = default_routing_role(settings);
+    if (!role.empty()) {
+        const core::ModelRouteTarget route =
+            core::resolve_model_route(*settings, role);
+        if (route.found) {
+            out.endpoint = route.endpoint_url;
+            out.api_key = route.api_key;
+            out.model_id = route.model_id;
+            out.timeout_ms = route.timeout_ms;
+            out.max_output_tokens = route.max_output;
+            /* Sampling чужой модели не подставляем: у неё свой дефолт. */
+            out.temperature = -1.0f;
+            out.top_p = -1.0f;
+            out.from_route = true;
+        }
+    }
+    return out;
+}
+
 /* Один инструмент из request_json → ToolSpec.
  *
  * Форма — ровно та, что build_chat_body уводит в тело запроса
@@ -1177,23 +1261,27 @@ int host_llm_complete_local_or_cloud(LlamaPluginHost* host, PluginHostData* pd,
 
     auto* settings = pd->manager->subsystems.settings;
     if (!settings) return 0;
-    const auto& cp = settings->cloud_provider();
-    const std::string api_key = cloud_api_key(settings);
-    if (api_key.empty()) {
+    const EffectiveCloud cloud = effective_cloud(settings);
+    if (cloud.api_key.empty() && !cloud.from_route) {
         host_log(host, LLAMA_LOG_WARNING,
                  "cloud fallback: API key not set for cloud provider");
         return 0;
     }
+    if (cloud.model_id.empty()) {
+        host_log(host, LLAMA_LOG_WARNING,
+                 "cloud fallback: cloud model is not selected");
+        return 0;
+    }
 
-    core::OpenRouterClient client(api_key);
-    client.set_timeout(cp.timeout_ms);
-    if (!cp.endpoint_url.empty()) client.set_base_url(cp.endpoint_url);
+    core::OpenRouterClient client(cloud.api_key);
+    client.set_timeout(cloud.timeout_ms);
+    if (!cloud.endpoint.empty()) client.set_base_url(cloud.endpoint);
 
     core::OpenRouterRequestParams params;
-    params.model = cp.model_id;
-    params.max_tokens = cp.max_output_tokens > 0 ? cp.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
-    params.temperature = cp.temperature;
-    params.top_p = cp.top_p;
+    params.model = cloud.model_id;
+    params.max_tokens = cloud.max_output_tokens > 0 ? cloud.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
+    params.temperature = cloud.temperature;
+    params.top_p = cloud.top_p;
     params.stream = false;
 
     if (!system_prompt.empty()) {
@@ -1340,18 +1428,18 @@ char* host_llm_chat_messages(LlamaPluginHost* host, const char* system_prompt,
         }
     }
     if (!ok && settings) {
-        const auto& cp = settings->cloud_provider();
-        const std::string api_key = cloud_api_key(settings);
-        if (!api_key.empty()) {
-                core::OpenRouterClient client(api_key);
-                client.set_timeout(cp.timeout_ms);
-                if (!cp.endpoint_url.empty()) client.set_base_url(cp.endpoint_url);
+        const EffectiveCloud cloud = effective_cloud(settings);
+        if ((!cloud.api_key.empty() || cloud.from_route) &&
+            !cloud.model_id.empty()) {
+                core::OpenRouterClient client(cloud.api_key);
+                client.set_timeout(cloud.timeout_ms);
+                if (!cloud.endpoint.empty()) client.set_base_url(cloud.endpoint);
 
                 core::OpenRouterRequestParams params;
-                params.model = cp.model_id;
-                params.max_tokens = cp.max_output_tokens > 0 ? cp.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
-                params.temperature = cp.temperature;
-                params.top_p = cp.top_p;
+                params.model = cloud.model_id;
+                params.max_tokens = cloud.max_output_tokens > 0 ? cloud.max_output_tokens : std::max(settings->chat().max_tokens, 8192);
+                params.temperature = cloud.temperature;
+                params.top_p = cloud.top_p;
                 params.stream = false;
 
                 if (system_prompt && system_prompt[0]) {
@@ -1480,6 +1568,12 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
             req["model"].is_string()) {
             requested_model = req["model"].get<std::string>();
         }
+    }
+    /* Пустая модель при включённом реестре = роль по умолчанию
+     * (default_role, обычно session). Иначе настроенный реестр не работал
+     * бы для плагинов, которые модель не указывают вовсе. */
+    if (requested_model.empty()) {
+        requested_model = default_routing_role(settings);
     }
     const core::ModelRouteTarget route =
         settings ? core::resolve_model_route(*settings, requested_model)
@@ -2087,9 +2181,20 @@ core::ImageServiceConfig build_image_config(PluginImpl* manager) {
 
     const std::string fallback_key = core::EnvManager::read_key(
         settings.image().api_key_env, settings.get_profiles_directory());
-    return core::image_config_from_settings(settings.image(), route,
-                                            manager->subsystems.data_dir,
-                                            fallback_key);
+    core::ImageServiceConfig config =
+        core::image_config_from_settings(settings.image(), route,
+                                         manager->subsystems.data_dir,
+                                         fallback_key);
+    /* Диагностика: без этой строки 404/таймаут не отличить от неверной
+     * модели, endpoint или пустого ключа. */
+    std::cerr << "[PluginManager] image: source="
+              << (route.found ? "role image" : "[image]")
+              << " provider=" << config.provider_name
+              << " endpoint=" << config.endpoint_url
+              << " model=" << config.model_id
+              << " key=" << (config.api_key.empty() ? "none" : "set")
+              << std::endl;
+    return config;
 }
 
 static void* image_start_common(LlamaPluginHost* host,

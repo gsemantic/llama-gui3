@@ -13,6 +13,7 @@
 #include "input_handler.h"
 #include "core/logger.h"
 #include "core/model_catalog.h"
+#include "core/model_router.h"
 // Core agents
 #include "agents/file_agent.h"
 #include "agents/web_search_agent.h"
@@ -492,9 +493,23 @@ bool MainWindow::initialize(int width, int height) {
     // });
 
     // Auto-load model from profile (skip if cloud provider is enabled)
+    bool cloud_ready = settings_.cloud_provider().enabled &&
+                       !settings_.cloud_provider().model_id.empty();
+    if (!cloud_ready) {
+        /* Реестр ролей — тоже облако: если роль по умолчанию разрешается,
+         * грузить локальную модель при старте незачем. */
+        const auto& routing = settings_.model_routing();
+        if (routing.enabled) {
+            const std::string role = routing.default_role.empty()
+                                         ? "session"
+                                         : routing.default_role;
+            cloud_ready =
+                llama_gui::core::resolve_model_route(settings_, role).found;
+        }
+    }
     if (audit_ui_mode_) {
         LOG_INFO("UI Audit mode: автозагрузка модели пропущена");
-    } else if (settings_.cloud_provider().enabled && !settings_.cloud_provider().model_id.empty()) {
+    } else if (cloud_ready) {
         LOG_INFO("Cloud provider enabled, skipping local model load");
     } else {
         std::string model_path = settings_.get_model_path();
@@ -996,6 +1011,7 @@ void MainWindow::initializeNewUISystem() {
     window_manager_.getGridSnappingSystem().setEnabled(true);
     window_manager_.getGridSnappingSystem().setGridSize(20);
     grid_snapping_dialog_->setGridSnappingSystem(&window_manager_.getGridSnappingSystem());
+    grid_snapping_dialog_->setWindowManager(&window_manager_);
 
     // Кнопка "Snap all windows": примагничиваем все видимые окна к сетке
     grid_snapping_dialog_->setSnapAllCallback([this]() {
@@ -1315,7 +1331,12 @@ void MainWindow::save_current_conversation_as(const std::string& file_path) {
 }
 
 void MainWindow::open_settings() {
-    settings_dialog_->render();
+    if (!settings_dialog_) return;
+    // render() сам по себе ничего не рисует, пока show_dialog_ не выставлен
+    // (именно из-за этого пункт меню «Параметры» раньше «ничего не делал»).
+    settings_dialog_->show();
+    window_manager_.setWindowVisible("settings", true);
+    window_coordinator_.bringToFront("settings");
 }
 
 void MainWindow::show_help(const std::string& help_type) {

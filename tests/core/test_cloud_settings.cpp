@@ -39,6 +39,27 @@ void test_cloud_sampling_roundtrip() {
     TEST_ASSERT_EQUAL(restored.cloud_provider().saved_providers[0].top_p, -1.0f);
 }
 
+/* Скрытые встроенные пресеты и защищённые от удаления провайдеры
+ * переживают сохранение профиля: иначе «удалённый» Pollinations
+ * возвращался бы после каждого перезапуска. */
+void test_hidden_and_locked_providers_roundtrip() {
+    Settings s;
+    auto& cp = s.cloud_provider();
+    cp.hidden_presets = {"Pollinations", "OVH AI Endpoints"};
+    cp.locked_providers = {"kilo gateway"};
+
+    const std::string json = s.serialize_to_json();
+
+    Settings restored;
+    TEST_ASSERT_TRUE(restored.deserialize_from_json(json));
+    TEST_ASSERT_EQUAL(restored.cloud_provider().hidden_presets.size(), size_t(2));
+    TEST_ASSERT_EQUAL(restored.cloud_provider().hidden_presets[0],
+                      std::string("Pollinations"));
+    TEST_ASSERT_EQUAL(restored.cloud_provider().locked_providers.size(), size_t(1));
+    TEST_ASSERT_EQUAL(restored.cloud_provider().locked_providers[0],
+                      std::string("kilo gateway"));
+}
+
 /* Старый профиль без полей: оба значения остаются «дефолт провайдера»,
  * то есть локальная температура не подставляется. */
 void test_legacy_profile_defaults_to_provider() {
@@ -97,6 +118,7 @@ void test_default_profile_is_valid() {
 
 int main() {
     REGISTER_TEST(test_cloud_sampling_roundtrip);
+    REGISTER_TEST(test_hidden_and_locked_providers_roundtrip);
     REGISTER_TEST(test_legacy_profile_defaults_to_provider);
     REGISTER_TEST(test_default_profile_is_valid);
     return test::TestRunner::instance().run();

@@ -1212,6 +1212,12 @@
     "grid_snapping.reset": "Сбросить настройки",
     "grid_snapping.reset.tooltip": "Вернуть настройки к значениям по умолчанию",
     "grid_snapping.performance_note": "✓ Минимальное влияние на производительность (< 0.1% CPU)",
+    "grid_snapping.pin_section": "Фиксация окон",
+    "grid_snapping.pin_section.tooltip": "Зафиксированные окна не перемещаются и не меняют размер. Фиксация сохраняется при перезапуске приложения.",
+    "grid_snapping.pin_all": "Зафиксировать все",
+    "grid_snapping.unpin_all": "Снять фиксацию",
+    "dock.pin": "Зафиксировать окно",
+    "dock.unpin": "Снять фиксацию",
 
     "about.version": "Версия: %s",
     "about.build_date": "Дата сборки: %s %s",

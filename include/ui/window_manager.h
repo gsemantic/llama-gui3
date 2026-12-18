@@ -33,6 +33,9 @@ struct WindowState {
     ImVec2 pre_dock_position = ImVec2(0, 0);  // Saved position before docking
     ImVec2 pre_dock_size = ImVec2(0, 0);      // Saved size before docking
     bool snapped_to_grid = true;
+    /* Зафиксировано пользователем: окно не перемещается и не меняет размер
+     * (после примагничивания по сетке). Сохраняется в workspace. */
+    bool pinned = false;
     /* Необязательная группа для меню «Окно». Если непустая, пункт окна
      * попадает в подменю с этим именем вместо плоского списка. */
     std::string menu_group;
@@ -101,6 +104,13 @@ public:
     void snapAllWindowsToGrid();
     GridSnappingSystem& getGridSnappingSystem() { return grid_snapping_; }
     const GridSnappingSystem& getGridSnappingSystem() const { return grid_snapping_; }
+
+    // Pin (фиксация окна): зафиксированное окно не перемещается и не
+    // изменяет размер. Состояние попадает в workspace и переживает рестарт.
+    void setWindowPinned(const std::string& name, bool pinned);
+    bool isWindowPinned(const std::string& name) const;
+    void toggleWindowPinned(const std::string& name);
+    void pinAllWindows(bool pinned);
 
     // Callbacks
     using WindowChangedCallback = std::function<void(const std::string&)>;

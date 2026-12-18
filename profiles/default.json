@@ -34,7 +34,7 @@
     },
     "chat": {
         "chat_template": "",
-        "default_system_prompt": "You are a helpful assistant.",
+        "default_system_prompt": "",
         "embedding": false,
         "frequency_penalty": 0.0,
         "grammar": "",
@@ -66,11 +66,21 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 0,
+        "context_length": 1048576,
         "enabled": true,
         "endpoint_url": "https://api.yenisei.ru/v1",
         "free_models_only": false,
+        "hidden_presets": [
+            "Pollinations",
+            "OVH AI Endpoints"
+        ],
         "last_search_query": "",
+        "locked_providers": [
+            "kilo gateway",
+            "yenisei",
+            "agnes",
+            "SubQ"
+        ],
         "max_output_tokens": 1024,
         "model_id": "deepseek-flash",
         "price_input_per_1m": 0.0,
@@ -154,39 +164,6 @@
                 "use_tor": false
             },
             {
-                "endpoint_url": "https://api.orcarouter.ai/v1/chat/completions",
-                "max_output_tokens": 1024,
-                "model_id": "reflection/beam-free",
-                "name": "orca",
-                "socks5_proxy_host": "127.0.0.1:9050",
-                "temperature": -1.0,
-                "timeout_ms": 120000,
-                "top_p": -1.0,
-                "use_tor": false
-            },
-            {
-                "endpoint_url": "https://goldbean-api.xyz/v1",
-                "max_output_tokens": 1024,
-                "model_id": "",
-                "name": "goldbean",
-                "socks5_proxy_host": "127.0.0.1:9050",
-                "temperature": -1.0,
-                "timeout_ms": 120000,
-                "top_p": -1.0,
-                "use_tor": false
-            },
-            {
-                "endpoint_url": "https://freemodel.in/v1/",
-                "max_output_tokens": 1024,
-                "model_id": "qwen-flash",
-                "name": "freemodel",
-                "socks5_proxy_host": "127.0.0.1:9050",
-                "temperature": -1.0,
-                "timeout_ms": 120000,
-                "top_p": -1.0,
-                "use_tor": false
-            },
-            {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "max_output_tokens": 1024,
                 "model_id": "yenisei",
@@ -218,17 +195,6 @@
                 "timeout_ms": 120000,
                 "top_p": -1.0,
                 "use_tor": false
-            },
-            {
-                "endpoint_url": "https://api.deepinfra.com/v1/openai",
-                "max_output_tokens": 1024,
-                "model_id": "yenisei-mana",
-                "name": "deepinfra",
-                "socks5_proxy_host": "127.0.0.1:9050",
-                "temperature": -1.0,
-                "timeout_ms": 300000,
-                "top_p": -1.0,
-                "use_tor": false
             }
         ],
         "socks5_proxy_host": "127.0.0.1:9050",
@@ -247,8 +213,8 @@
         "tim_coder.compact_threshold": "0.750000",
         "tim_coder.escalation_role": "",
         "tim_coder.max_steps": "30",
-        "tim_coder.model_role": "session",
-        "tim_coder.project_root": "/home/alex/projects/anna/",
+        "tim_coder.model_role": "",
+        "tim_coder.project_root": "/var/www/amedia",
         "tim_coder.skills_dir": "plugins/tim_coder/skills",
         "tim_coder.textual_tool_calls": "1"
     },
@@ -411,28 +377,28 @@
                 "context": 0,
                 "kind": "image",
                 "max_output": 0,
-                "model_id": "agnes-image-2.0-flash",
-                "name": "agnes-image-2.0-flash-2",
+                "model_id": "agnes-image-2.5-flash",
+                "name": "agnes-image-2.5-flash",
                 "price_in_per_1m": -1.0,
                 "price_out_per_1m": -1.0,
-                "price_per_image": 0.0,
+                "price_per_image": -1.0,
                 "provider": "agnes",
                 "reasoning": false,
                 "tools": false,
                 "vision": false
             },
             {
-                "context": 65536,
-                "kind": "image",
+                "context": 0,
+                "kind": "text",
                 "max_output": 0,
-                "model_id": "yenisei-image",
-                "name": "yenisei-image",
+                "model_id": "deepseek-flash",
+                "name": "deepseek-flash",
                 "price_in_per_1m": -1.0,
                 "price_out_per_1m": -1.0,
                 "price_per_image": -1.0,
                 "provider": "yenisei",
                 "reasoning": false,
-                "tools": false,
+                "tools": true,
                 "vision": false
             }
         ],
@@ -458,7 +424,7 @@
         ],
         "roles": [
             {
-                "model": "agnes-3.0-flash",
+                "model": "deepseek-flash",
                 "name": "session"
             },
             {
@@ -470,7 +436,7 @@
                 "name": "strong"
             },
             {
-                "model": "agnes-image-2.0-flash",
+                "model": "agnes-image-2.5-flash",
                 "name": "image"
             }
         ]

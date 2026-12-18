@@ -89,9 +89,21 @@ private:
     // Saved state for change detection
     std::string saved_model_id_;
 
-    // Save-As (сохранение Custom-соединения под новым именем)
-    char save_as_name_buf_[256] = "";
-    std::string save_as_status_;
+    // Диалоги управления провайдерами вкладки «Подключение»:
+    // добавить провайдера и удалить провайдера (с подтверждением).
+    bool show_add_provider_popup_ = false;
+    bool show_manage_providers_popup_ = false;
+    char add_provider_name_buf_[256] = "";
+    char add_provider_endpoint_buf_[512] = "";
+    char add_provider_key_buf_[512] = "";
+    int add_provider_timeout_ms_ = 60000;
+    int add_provider_preset_ = -1;
+    bool add_provider_show_key_ = false;
+    std::string add_provider_error_;
+    std::string pending_delete_saved_;
+    void render_provider_dialogs();
+    /* Записывает модель из вкладки «Подключение» в роль session реестра. */
+    void sync_session_role_with_connection();
 
     // Model list
     std::vector<std::string> model_list_;
@@ -109,7 +121,6 @@ private:
 
     // Saved connections (Custom-провайдеры, сохранённые под именем)
     bool load_saved_provider(const llama_gui::core::CloudSavedProvider& sp);
-    void save_provider_as();
 
     // Model list
     void fetch_models();
@@ -123,6 +134,32 @@ private:
     void render_registry_roles();
     void render_registry_model_details();
     void render_image_service_settings();
+    void render_image_route_status();
+    void render_registry_dialogs();
+
+    // Диалоги реестра: провайдер (добавить/изменить), удаление провайдера,
+    // добавление модели (текстовой или image).
+    bool show_provider_popup_ = false;
+    bool show_delete_registry_provider_popup_ = false;
+    bool show_add_model_popup_ = false;
+    int provider_dialog_index_ = -1;   // -1 = новый, >= 0 = редактируемый
+    char provider_dialog_name_[256] = "";
+    char provider_dialog_endpoint_[512] = "";
+    char provider_dialog_key_[512] = "";
+    int provider_dialog_timeout_ms_ = 60000;
+    int provider_dialog_preset_ = -1;
+    bool provider_dialog_show_key_ = false;
+    std::string provider_dialog_old_key_env_;
+    std::string provider_dialog_error_;
+    int delete_registry_provider_index_ = -1;
+
+    char add_model_name_buf_[256] = "";
+    char add_model_id_buf_[256] = "";
+    int add_model_kind_ = 0;           // 0 = текст, 1 = изображение
+    int add_model_provider_ = -1;      // индекс в routing_edit_.providers
+    bool add_model_assign_image_role_ = true;
+    bool add_model_enable_image_ = true;
+    std::string add_model_error_;
 
     int registry_mode_ = 0;      // 0 = текстовые, 1 = изображения
     int registry_selected_ = -1; // индекс в model_routing.models

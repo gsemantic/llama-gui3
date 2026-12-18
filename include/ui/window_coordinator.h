@@ -83,6 +83,11 @@ private:
         ImVec2 size{0, 0};
     };
     std::unordered_map<std::string, PrevWindowState> prev_states_;
+
+    // Было ли окно зафиксировано на предыдущем кадре. Нужно, чтобы первый
+    // кадр после фиксации запомнить текущую геометрию, а последующие —
+    // удерживать её через SetNextWindowPos/SizeConstraints до Begin().
+    std::unordered_map<std::string, bool> was_pinned_;
 };
 
 } // namespace ui

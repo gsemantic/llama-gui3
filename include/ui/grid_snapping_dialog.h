@@ -12,6 +12,8 @@
 namespace llama_gui {
 namespace ui {
 
+class WindowManager;
+
 /**
  * @brief Диалог настроек системы примагничивания по сетке
  */
@@ -25,6 +27,13 @@ public:
      */
     void setGridSnappingSystem(GridSnappingSystem* grid_system) {
         grid_system_ = grid_system;
+    }
+
+    /**
+     * @brief Установить менеджер окон (для фиксации/расфиксации окон)
+     */
+    void setWindowManager(WindowManager* window_manager) {
+        window_manager_ = window_manager;
     }
 
     /**
@@ -57,6 +66,7 @@ public:
 
 private:
     GridSnappingSystem* grid_system_ = nullptr;
+    WindowManager* window_manager_ = nullptr;
     bool show_ = false;
 
     // Callback для примагничивания всех окон

@@ -189,6 +189,8 @@ WorkspaceConfig WindowManager::saveWorkspaceConfig() const {
         state.visible = pair.second.visible;
         state.position = pair.second.position;
         state.size = pair.second.size;
+        state.snapped_to_grid = pair.second.snapped_to_grid;
+        state.pinned = pair.second.pinned;
         config.windows.push_back(state);
     }
     return config;
@@ -207,6 +209,10 @@ WorkspaceConfig WindowManager::saveWorkspaceConfig(const std::string& name) cons
 void WindowManager::snapWindowToGrid(const std::string& name) {
     auto it = windows_.find(name);
     if (it != windows_.end()) {
+        if (it->second.pinned) {
+            std::cout << "Window is pinned, snap skipped: " << name << std::endl;
+            return;
+        }
         it->second.position = grid_snapping_.snapPosition(it->second.position);
         it->second.snapped_to_grid = true;
         notifyWindowChanged(name);
@@ -217,6 +223,10 @@ void WindowManager::snapWindowToGrid(const std::string& name) {
 void WindowManager::snapWindowSizeToGrid(const std::string& name) {
     auto it = windows_.find(name);
     if (it != windows_.end()) {
+        if (it->second.pinned) {
+            std::cout << "Window is pinned, size snap skipped: " << name << std::endl;
+            return;
+        }
         it->second.size = grid_snapping_.snapSize(it->second.size);
         it->second.snapped_to_grid = true;
         notifyWindowChanged(name);
@@ -226,7 +236,7 @@ void WindowManager::snapWindowSizeToGrid(const std::string& name) {
 
 void WindowManager::snapAllWindowsToGrid() {
     for (auto& pair : windows_) {
-        if (pair.second.visible) {
+        if (pair.second.visible && !pair.second.pinned) {
             pair.second.position = grid_snapping_.snapPosition(pair.second.position);
             pair.second.size = grid_snapping_.snapSize(pair.second.size);
             pair.second.snapped_to_grid = true;
@@ -234,6 +244,43 @@ void WindowManager::snapAllWindowsToGrid() {
         }
     }
     std::cout << "✓ Snapped all visible windows to grid" << std::endl;
+}
+
+// =========================================================================
+// Pin (фиксация окна)
+// =========================================================================
+
+void WindowManager::setWindowPinned(const std::string& name, bool pinned) {
+    auto it = windows_.find(name);
+    if (it != windows_.end() && it->second.pinned != pinned) {
+        it->second.pinned = pinned;
+        notifyWindowChanged(name);
+        std::cout << (pinned ? "✓ Pinned window: " : "✓ Unpinned window: ") << name << std::endl;
+    }
+}
+
+bool WindowManager::isWindowPinned(const std::string& name) const {
+    auto it = windows_.find(name);
+    return (it != windows_.end()) ? it->second.pinned : false;
+}
+
+void WindowManager::toggleWindowPinned(const std::string& name) {
+    auto it = windows_.find(name);
+    if (it != windows_.end()) {
+        setWindowPinned(name, !it->second.pinned);
+    }
+}
+
+void WindowManager::pinAllWindows(bool pinned) {
+    for (auto& pair : windows_) {
+        // Служебные окна (начинаются с "_") не участвуют в фиксации
+        if (!pair.first.empty() && pair.first[0] == '_') continue;
+        if (pair.second.pinned != pinned) {
+            pair.second.pinned = pinned;
+            notifyWindowChanged(pair.first);
+        }
+    }
+    std::cout << (pinned ? "✓ Pinned all windows" : "✓ Unpinned all windows") << std::endl;
 }
 
 // =========================================================================

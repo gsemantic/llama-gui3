@@ -264,6 +264,14 @@ target_link_libraries(test_menu_layout PRIVATE nlohmann_json::nlohmann_json)
 target_include_directories(test_menu_layout PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME MenuLayout COMMAND test_menu_layout)
 
+# Фиксация окон: pin в WindowState, сохранение/загрузка workspace,
+# повторная регистрация окна и пропуск примагничивания зафиксированных окон.
+add_executable(test_window_pinning core/test_window_pinning.cpp)
+target_link_libraries(test_window_pinning PRIVATE managers ui core imgui_lib)
+target_compile_definitions(test_window_pinning PRIVATE USE_IMGUI)
+target_include_directories(test_window_pinning PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME WindowPinning COMMAND test_window_pinning)
+
 # UI Auditor tests: регрессионная защита консистентности меню/команд
 # (битые ссылки, заглушки, дубли, сироты). Без рендера — только реестры.
 add_executable(test_ui_auditor core/test_ui_auditor.cpp)
@@ -438,6 +446,6 @@ add_test(NAME SiteParser COMMAND test_site_parser)
 
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j4
-    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser
+    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_window_pinning test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

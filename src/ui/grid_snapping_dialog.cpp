@@ -1,7 +1,11 @@
 #include "../include/ui/grid_snapping_dialog.h"
 #include "../include/ui/localization_manager.h"
+#include "../include/ui/window_manager.h"
 #include "imgui.h"
+#include <algorithm>
 #include <iostream>
+#include <string>
+#include <vector>
 
 namespace llama_gui {
 namespace ui {
@@ -134,6 +138,56 @@ void GridSnappingDialog::render(bool* open) {
         ImGui::EndTooltip();
     }
     ImGui::Spacing();
+
+    // =====================================================================
+    // Фиксация окон: зафиксированное окно не двигается и не ресайзится,
+    // пока пользователь сам не снимет фиксацию.
+    // =====================================================================
+    if (window_manager_) {
+        ImGui::Separator();
+        ImGui::Spacing();
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), TR("grid_snapping.pin_section"));
+        if (ImGui::IsItemHovered()) {
+            ImGui::BeginTooltip();
+            ImGui::Text(TR("grid_snapping.pin_section.tooltip"));
+            ImGui::EndTooltip();
+        }
+
+        if (ImGui::Button(TR("grid_snapping.pin_all"))) {
+            window_manager_->pinAllWindows(true);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(TR("grid_snapping.unpin_all"))) {
+            window_manager_->pinAllWindows(false);
+        }
+
+        std::vector<WindowState> states = window_manager_->getAllWindowStates();
+        std::sort(states.begin(), states.end(),
+                  [this](const WindowState& a, const WindowState& b) {
+                      std::string na = window_manager_->getImGuiName(a.name);
+                      std::string nb = window_manager_->getImGuiName(b.name);
+                      if (na.empty()) na = a.name;
+                      if (nb.empty()) nb = b.name;
+                      return na < nb;
+                  });
+
+        ImGui::BeginChild("##pinned_windows", ImVec2(0, 160), true);
+        for (const auto& ws : states) {
+            // Служебные окна (начинаются с "_") пользователю не показываем
+            if (ws.name.empty() || ws.name[0] == '_') continue;
+            std::string display = window_manager_->getImGuiName(ws.name);
+            if (display.empty()) display = ws.name;
+
+            bool pinned = ws.pinned;
+            ImGui::PushID(ws.name.c_str());
+            if (ImGui::Checkbox(display.c_str(), &pinned)) {
+                window_manager_->setWindowPinned(ws.name, pinned);
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        ImGui::Spacing();
+    }
 
     // Кнопки действий
     ImGui::Separator();

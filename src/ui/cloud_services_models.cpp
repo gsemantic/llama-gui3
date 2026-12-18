@@ -14,6 +14,7 @@
 #include "../include/ui/input_text_context_menu.h"
 #include "../include/core/env_manager.h"
 #include "../include/core/model_catalog.h"
+#include "../include/core/net_utils.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -25,6 +26,13 @@ namespace llama_gui {
 namespace ui {
 
 namespace {
+
+std::string trim_copy(const std::string& text) {
+    const size_t begin = text.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return "";
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    return text.substr(begin, end - begin + 1);
+}
 
 bool provider_exists(const core::ModelRoutingSettings& routing,
                      const std::string& name) {
@@ -85,6 +93,16 @@ void CloudServicesDialog::render_model_registry() {
         registry_selected_ = -1;
     }
 
+    if (ImGui::Checkbox("Маршрутизация включена##registry_enabled",
+                        &routing_edit_.enabled)) {
+        changed = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Роли и реестр моделей (включая роль image) работают только\n"
+            "при включённой маршрутизации.");
+    }
+
     ImGui::SetNextItemWidth(260.0f);
     if (ImGui::BeginCombo("Провайдер реестра##registry_provider",
                           registry_provider_.empty()
@@ -132,35 +150,40 @@ void CloudServicesDialog::render_model_registry() {
 
     ImGui::Separator();
 
+    if (registry_mode_ == 1) {
+        render_image_route_status();
+        ImGui::Separator();
+    }
+
     if (ImGui::CollapsingHeader("Провайдеры и ключи##registry_providers")) {
         render_registry_providers();
     }
 
     ImGui::BeginChild("##registry_list", ImVec2(260.0f, 360.0f),
                       ImGuiChildFlags_Borders);
-    if (ImGui::Button("+ Модель##registry_add") && !registry_provider_.empty()) {
-        if (!provider_exists(routing_edit_, registry_provider_)) {
-            core::RoutingProvider provider;
-            provider.name = registry_provider_;
-            provider.endpoint_url = endpoint_url_buf_;
-            provider.api_key_env = core::EnvManager::cloud_provider_api_key_name(
-                registry_provider_, endpoint_url_buf_);
-            provider.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
-            routing_edit_.providers.push_back(std::move(provider));
+    if (ImGui::Button("+ Добавить модель##registry_add")) {
+        add_model_kind_ = registry_mode_;
+        add_model_provider_ = -1;
+        for (int i = 0; i < static_cast<int>(routing_edit_.providers.size()); ++i) {
+            if (routing_edit_.providers[i].name == registry_provider_) {
+                add_model_provider_ = i;
+                break;
+            }
         }
-        core::RoutingModel model;
-        const std::string base = registry_mode_ == 1 ? "image-" : "model-";
-        int n = static_cast<int>(routing_edit_.models.size()) + 1;
-        std::string name = base + std::to_string(n);
-        while (model_name_exists(routing_edit_, name)) {
-            name = base + std::to_string(++n);
+        if (add_model_provider_ < 0 && !routing_edit_.providers.empty()) {
+            add_model_provider_ = 0;
         }
-        model.name = name;
-        model.provider = registry_provider_;
-        model.kind = registry_mode_ == 1 ? "image" : "text";
-        routing_edit_.models.push_back(std::move(model));
-        registry_selected_ = static_cast<int>(routing_edit_.models.size()) - 1;
-        changed = true;
+        add_model_id_buf_[0] = '\0';
+        add_model_name_buf_[0] = '\0';
+        add_model_assign_image_role_ = true;
+        add_model_enable_image_ = true;
+        add_model_error_.clear();
+        show_add_model_popup_ = true;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "Диалог добавления модели: вид (текст/изображение), провайдер,\n"
+            "id модели и логическое имя.");
     }
     ImGui::Separator();
 
@@ -252,58 +275,105 @@ void CloudServicesDialog::render_model_registry() {
         render_registry_roles();
     }
 
+    render_registry_dialogs();
+
     if (changed) settings_modified_ = true;
 }
 
 void CloudServicesDialog::render_registry_providers() {
-    char buf[512];
-    const auto text_field = [&](const char* label, std::string& value) -> bool {
-        std::strncpy(buf, value.c_str(), sizeof(buf) - 1);
-        buf[sizeof(buf) - 1] = '\0';
-        if (ImGui::InputText(label, buf, sizeof(buf))) {
-            value = buf;
-            return true;
-        }
-        InputTextContextMenu();
-        return false;
-    };
+    if (ImGui::Button("+ Добавить провайдера##registry_add_provider")) {
+        provider_dialog_index_ = -1;
+        provider_dialog_name_[0] = '\0';
+        provider_dialog_endpoint_[0] = '\0';
+        provider_dialog_key_[0] = '\0';
+        provider_dialog_timeout_ms_ = 60000;
+        provider_dialog_preset_ = -1;
+        provider_dialog_show_key_ = false;
+        provider_dialog_old_key_env_.clear();
+        provider_dialog_error_.clear();
+        show_provider_popup_ = true;
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("(endpoint и ключ; модели добавляются отдельно)");
 
-    bool changed = false;
-    if (ImGui::Button("+ Провайдер##registry_add_provider")) {
-        core::RoutingProvider provider;
-        provider.name =
-            "Provider " + std::to_string(routing_edit_.providers.size() + 1);
-        routing_edit_.providers.push_back(std::move(provider));
-        changed = true;
+    /* Мост из вкладки «Подключение»: провайдер, с которым уже работают,
+     * не нужно вводить заново. */
+    const std::string connection_name = provider_name_buf_;
+    if (!connection_name.empty() && endpoint_url_buf_[0] != '\0' &&
+        !provider_exists(routing_edit_, connection_name)) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Взять из «Подключения»")) {
+            core::RoutingProvider provider;
+            provider.name = connection_name;
+            provider.endpoint_url = endpoint_url_buf_;
+            provider.api_key_env = core::EnvManager::cloud_provider_api_key_name(
+                connection_name, endpoint_url_buf_);
+            provider.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
+            routing_edit_.providers.push_back(std::move(provider));
+            registry_provider_ = connection_name;
+            settings_modified_ = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                "Добавить провайдера «%s» с endpoint из вкладки «Подключение».",
+                connection_name.c_str());
+        }
+    }
+    ImGui::Separator();
+
+    if (routing_edit_.providers.empty()) {
+        ImGui::TextDisabled("Нет провайдеров");
+        return;
     }
 
-    std::vector<std::string> names;
-    for (std::size_t i = 0; i < routing_edit_.providers.size(); ++i) {
+    for (int i = 0; i < static_cast<int>(routing_edit_.providers.size()); ++i) {
         auto& provider = routing_edit_.providers[i];
-        names.push_back(provider.name);
-        ImGui::PushID("registry_providers");
-        ImGui::PushID(static_cast<int>(i));
-        ImGui::Separator();
+        ImGui::PushID(i);
 
         int references = 0;
         for (const auto& model : routing_edit_.models) {
             if (model.provider == provider.name) ++references;
         }
 
-        /* Кнопка сверху и рядом с именем: внизу длинной карточки её не
-         * видно, а удаление провайдера с моделями оставляло бы висячие
-         * ссылки. */
-        ImGui::Text("Провайдер %d", static_cast<int>(i) + 1);
+        if (ImGui::Selectable(provider.name.c_str(),
+                              registry_provider_ == provider.name,
+                              ImGuiSelectableFlags_None, ImVec2(160.0f, 0.0f))) {
+            registry_provider_ = provider.name;
+            registry_selected_ = -1;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", provider.endpoint_url.empty()
+                                      ? "(нет endpoint)"
+                                      : provider.endpoint_url.c_str());
+
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Изменить##rp_edit")) {
+            provider_dialog_index_ = i;
+            std::strncpy(provider_dialog_name_, provider.name.c_str(),
+                         sizeof(provider_dialog_name_) - 1);
+            provider_dialog_name_[sizeof(provider_dialog_name_) - 1] = '\0';
+            std::strncpy(provider_dialog_endpoint_, provider.endpoint_url.c_str(),
+                         sizeof(provider_dialog_endpoint_) - 1);
+            provider_dialog_endpoint_[sizeof(provider_dialog_endpoint_) - 1] = '\0';
+            const std::string key = core::EnvManager::read_key(
+                provider.api_key_env, settings_.get_profiles_directory());
+            std::strncpy(provider_dialog_key_, key.c_str(),
+                         sizeof(provider_dialog_key_) - 1);
+            provider_dialog_key_[sizeof(provider_dialog_key_) - 1] = '\0';
+            provider_dialog_timeout_ms_ =
+                provider.timeout_ms > 0 ? provider.timeout_ms : 60000;
+            provider_dialog_preset_ = -1;
+            provider_dialog_show_key_ = false;
+            provider_dialog_old_key_env_ = provider.api_key_env;
+            provider_dialog_error_.clear();
+            show_provider_popup_ = true;
+        }
+
         ImGui::SameLine();
         ImGui::BeginDisabled(references > 0);
         if (ImGui::SmallButton("Удалить##rp_delete")) {
-            if (registry_provider_ == provider.name) registry_provider_ = "";
-            routing_edit_.providers.erase(
-                routing_edit_.providers.begin() + static_cast<std::ptrdiff_t>(i));
-            ImGui::EndDisabled();
-            ImGui::PopID();
-            ImGui::PopID();
-            break;
+            delete_registry_provider_index_ = i;
+            show_delete_registry_provider_popup_ = true;
         }
         ImGui::EndDisabled();
         if (references > 0 &&
@@ -314,19 +384,8 @@ void CloudServicesDialog::render_registry_providers() {
                 references);
         }
 
-        changed |= text_field("Имя##rp_name", provider.name);
-        changed |= text_field("Endpoint##rp_url", provider.endpoint_url);
-        changed |= text_field("Ключ: env-переменная##rp_key",
-                              provider.api_key_env);
-        if (ImGui::InputInt("Таймаут, мс##rp_timeout", &provider.timeout_ms)) {
-            if (provider.timeout_ms < 1000) provider.timeout_ms = 1000;
-            changed = true;
-        }
-        ImGui::PopID();
         ImGui::PopID();
     }
-    warn_duplicates(names, "провайдера");
-    if (changed) settings_modified_ = true;
 }
 
 void CloudServicesDialog::render_registry_model_details() {
@@ -383,6 +442,44 @@ void CloudServicesDialog::render_registry_model_details() {
         }
         ImGui::TextDisabled(
             "-1 = из models.dev / секции [image], 0 = явно бесплатно");
+
+        ImGui::Separator();
+        bool is_image_role = false;
+        for (const auto& role : routing_edit_.roles) {
+            if (role.name == "image" && role.model == model.name) {
+                is_image_role = true;
+                break;
+            }
+        }
+        if (is_image_role) {
+            ImGui::TextColored(
+                ImVec4(0.2f, 1.0f, 0.2f, 1.0f),
+                "Эта модель назначена ролью image: она генерирует изображения.");
+        } else if (ImGui::Button(
+                       "Использовать для генерации изображений##rm_make_image")) {
+            bool assigned = false;
+            for (auto& role : routing_edit_.roles) {
+                if (role.name == "image") {
+                    role.model = model.name;
+                    assigned = true;
+                    break;
+                }
+            }
+            if (!assigned) {
+                core::RoutingRole role;
+                role.name = "image";
+                role.model = model.name;
+                routing_edit_.roles.push_back(std::move(role));
+            }
+            routing_edit_.enabled = true;
+            image_edit_.enabled = true;
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                "Создаёт (или переназначает) роль image на эту модель,\n"
+                "включает маршрутизацию и генерацию изображений.");
+        }
     } else {
         if (ImGui::InputInt("Контекст##rm_context", &model.context)) changed = true;
         if (ImGui::InputInt("Максимум вывода##rm_max_output",
@@ -524,7 +621,12 @@ void CloudServicesDialog::render_registry_roles() {
         if (ImGui::BeginCombo("Модель##rr_model",
                               role.model.empty() ? "(не выбрана)"
                                                  : role.model.c_str())) {
+            const bool role_is_image = role.name == "image";
             for (const auto& model : routing_edit_.models) {
+                /* Роль image управляет генерацией картинок: текстовую
+                 * модель туда ставить бессмысленно, а выбрать её в общем
+                 * списке было слишком легко. */
+                if (role_is_image && model.kind != "image") continue;
                 const bool selected = model.name == role.model;
                 const std::string label = model.name + " [" + model.kind + "]";
                 if (ImGui::Selectable(label.c_str(), selected)) {
@@ -539,6 +641,16 @@ void CloudServicesDialog::render_registry_roles() {
             !model_name_exists(routing_edit_, role.model)) {
             ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f),
                                "Модель не найдена: %s", role.model.c_str());
+        } else if (role.name == "image" && !role.model.empty()) {
+            for (const auto& model : routing_edit_.models) {
+                if (model.name == role.model && model.kind != "image") {
+                    ImGui::TextColored(
+                        ImVec4(1.0f, 0.5f, 0.0f, 1.0f),
+                        "Для роли image нужна модель вида image, а «%s» — %s.",
+                        model.name.c_str(), model.kind.c_str());
+                    break;
+                }
+            }
         }
 
         if (ImGui::SmallButton("Удалить##rr_delete")) {
@@ -553,6 +665,443 @@ void CloudServicesDialog::render_registry_roles() {
     }
     warn_duplicates(names, "роли");
     if (changed) settings_modified_ = true;
+}
+
+void CloudServicesDialog::render_image_route_status() {
+    const core::RoutingModel* image_model = nullptr;
+    std::string role_model_name;
+    for (const auto& role : routing_edit_.roles) {
+        if (role.name != "image") continue;
+        role_model_name = role.model;
+        for (const auto& model : routing_edit_.models) {
+            if (model.name == role.model) {
+                image_model = &model;
+                break;
+            }
+        }
+        break;
+    }
+
+    if (image_model && image_model->kind == "image") {
+        ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.2f, 1.0f),
+                           "Роль image: %s → %s", image_model->name.c_str(),
+                           image_model->model_id.c_str());
+        for (const auto& provider : routing_edit_.providers) {
+            if (provider.name != image_model->provider) continue;
+            const std::string endpoint =
+                core::normalize_api_base_url(provider.endpoint_url);
+            ImGui::TextDisabled("Endpoint: %s/images/generations",
+                                endpoint.c_str());
+            ImGui::SameLine();
+            const std::string key = core::EnvManager::read_key(
+                provider.api_key_env, settings_.get_profiles_directory());
+            if (key.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f),
+                                   "(ключ %s не задан)",
+                                   provider.api_key_env.c_str());
+            } else {
+                ImGui::TextDisabled("(ключ %s задан)",
+                                    provider.api_key_env.c_str());
+            }
+            break;
+        }
+    } else if (!role_model_name.empty()) {
+        ImGui::TextColored(
+            ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+            "Роль image указывает на «%s», но это не image-модель.",
+            role_model_name.c_str());
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+                           "Роль image не задана: используется секция [image].");
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Генерация включена##registry_img_enabled",
+                        &image_edit_.enabled)) {
+        settings_modified_ = true;
+    }
+    if (!routing_edit_.enabled) {
+        ImGui::TextColored(
+            ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+            "Маршрутизация выключена: роль image не применяется.");
+    } else {
+        ImGui::TextDisabled(
+            "Выберите image-модель слева и нажмите «Использовать для "
+            "генерации изображений».");
+    }
+}
+
+void CloudServicesDialog::render_registry_dialogs() {
+    // ---------------------------------------------------------------- провайдер
+    if (show_provider_popup_) {
+        ImGui::OpenPopup("Провайдер##registry_provider_popup");
+        show_provider_popup_ = false;
+    }
+    if (ImGui::BeginPopupModal("Провайдер##registry_provider_popup", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        const bool editing =
+            provider_dialog_index_ >= 0 &&
+            provider_dialog_index_ <
+                static_cast<int>(routing_edit_.providers.size());
+        ImGui::TextUnformatted(editing ? "Изменить провайдера" : "Новый провайдер");
+        ImGui::TextDisabled(
+            "Endpoint и API-ключ. Ключ сохраняется в profiles/.env.");
+        ImGui::Separator();
+
+        const auto& presets = get_presets();
+        ImGui::Text("Пресет:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        const char* preset_preview = "Выберите готовый endpoint...";
+        if (provider_dialog_preset_ >= 0 &&
+            provider_dialog_preset_ < static_cast<int>(presets.size())) {
+            preset_preview = presets[provider_dialog_preset_].name;
+        }
+        if (ImGui::BeginCombo("##reg_provider_preset", preset_preview)) {
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+                if (std::string(presets[i].name) == "Custom") continue;
+                if (ImGui::Selectable(presets[i].name,
+                                      provider_dialog_preset_ == i)) {
+                    provider_dialog_preset_ = i;
+                    std::strncpy(provider_dialog_name_, presets[i].name,
+                                 sizeof(provider_dialog_name_) - 1);
+                    provider_dialog_name_[sizeof(provider_dialog_name_) - 1] = '\0';
+                    std::strncpy(provider_dialog_endpoint_, presets[i].endpoint,
+                                 sizeof(provider_dialog_endpoint_) - 1);
+                    provider_dialog_endpoint_[sizeof(provider_dialog_endpoint_) - 1] =
+                        '\0';
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        ImGui::Text("Имя:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##reg_provider_name", provider_dialog_name_,
+                         sizeof(provider_dialog_name_));
+        InputTextContextMenu();
+
+        ImGui::Text("Endpoint:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##reg_provider_endpoint", provider_dialog_endpoint_,
+                         sizeof(provider_dialog_endpoint_));
+        InputTextContextMenu();
+
+        ImGui::Text("API Key:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(270.0f);
+        ImGui::InputText(
+            "##reg_provider_key", provider_dialog_key_,
+            sizeof(provider_dialog_key_),
+            provider_dialog_show_key_ ? ImGuiInputTextFlags_None
+                                      : ImGuiInputTextFlags_Password);
+        InputTextContextMenu();
+        ImGui::SameLine();
+        if (ImGui::SmallButton(provider_dialog_show_key_ ? "Скрыть"
+                                                        : "Показать")) {
+            provider_dialog_show_key_ = !provider_dialog_show_key_;
+        }
+
+        ImGui::Text("Таймаут, мс:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::InputInt("##reg_provider_timeout",
+                            &provider_dialog_timeout_ms_, 1000, 5000)) {
+            if (provider_dialog_timeout_ms_ < 1000) {
+                provider_dialog_timeout_ms_ = 1000;
+            }
+        }
+
+        if (!provider_dialog_error_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s",
+                               provider_dialog_error_.c_str());
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Сохранить", ImVec2(120.0f, 0.0f))) {
+            const std::string name = trim_copy(provider_dialog_name_);
+            const std::string endpoint =
+                core::normalize_api_base_url(provider_dialog_endpoint_);
+            bool duplicate = false;
+            for (int i = 0;
+                 i < static_cast<int>(routing_edit_.providers.size()); ++i) {
+                if (i == provider_dialog_index_) continue;
+                if (routing_edit_.providers[i].name == name) duplicate = true;
+            }
+            if (name.empty()) {
+                provider_dialog_error_ = "Введите имя провайдера.";
+            } else if (endpoint.empty()) {
+                provider_dialog_error_ = "Введите endpoint.";
+            } else if (duplicate) {
+                provider_dialog_error_ = "Провайдер с таким именем уже есть.";
+            } else {
+                const std::string new_env =
+                    core::EnvManager::cloud_provider_api_key_name(name, endpoint);
+                const std::string old_env = provider_dialog_old_key_env_;
+                std::string key_to_store = provider_dialog_key_;
+                if (key_to_store.empty() && !old_env.empty()) {
+                    key_to_store = core::EnvManager::read_key(
+                        old_env, settings_.get_profiles_directory());
+                }
+                if (!key_to_store.empty()) {
+                    core::EnvManager::write_key(
+                        new_env, key_to_store,
+                        settings_.get_profiles_directory());
+                }
+                if (!old_env.empty() && old_env != new_env) {
+                    core::EnvManager::remove_key(
+                        old_env, settings_.get_profiles_directory());
+                }
+
+                core::RoutingProvider provider;
+                provider.name = name;
+                provider.endpoint_url = endpoint;
+                provider.api_key_env = new_env;
+                provider.timeout_ms = provider_dialog_timeout_ms_ > 0
+                                          ? provider_dialog_timeout_ms_
+                                          : 60000;
+                if (editing) {
+                    routing_edit_.providers[provider_dialog_index_] = provider;
+                } else {
+                    routing_edit_.providers.push_back(provider);
+                }
+                registry_provider_ = name;
+                settings_modified_ = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // -------------------------------------------------------- удаление провайдера
+    if (show_delete_registry_provider_popup_) {
+        ImGui::OpenPopup("Удалить провайдера##registry_delete_provider");
+        show_delete_registry_provider_popup_ = false;
+    }
+    if (ImGui::BeginPopupModal("Удалить провайдера##registry_delete_provider",
+                               nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const bool valid =
+            delete_registry_provider_index_ >= 0 &&
+            delete_registry_provider_index_ <
+                static_cast<int>(routing_edit_.providers.size());
+        if (valid) {
+            const core::RoutingProvider provider =
+                routing_edit_.providers[delete_registry_provider_index_];
+            int references = 0;
+            for (const auto& model : routing_edit_.models) {
+                if (model.provider == provider.name) ++references;
+            }
+            ImGui::Text("Удалить провайдера «%s»?", provider.name.c_str());
+            ImGui::TextDisabled("%s", provider.endpoint_url.c_str());
+            if (references > 0) {
+                ImGui::TextColored(
+                    ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+                    "Его используют %d модел(ей): сначала удалите или "
+                    "переназначьте их.",
+                    references);
+            }
+            ImGui::Separator();
+            ImGui::BeginDisabled(references > 0);
+            if (ImGui::Button("Удалить", ImVec2(120.0f, 0.0f))) {
+                if (registry_provider_ == provider.name) {
+                    registry_provider_.clear();
+                    registry_selected_ = -1;
+                }
+                routing_edit_.providers.erase(
+                    routing_edit_.providers.begin() +
+                    delete_registry_provider_index_);
+                delete_registry_provider_index_ = -1;
+                settings_modified_ = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        } else {
+            ImGui::TextDisabled("Провайдер уже удалён.");
+        }
+        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // -------------------------------------------------------------- новая модель
+    if (show_add_model_popup_) {
+        ImGui::OpenPopup("Добавить модель##registry_model_popup");
+        show_add_model_popup_ = false;
+    }
+    if (ImGui::BeginPopupModal("Добавить модель##registry_model_popup", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Новая модель");
+        ImGui::TextDisabled(
+            "Модель принадлежит провайдеру; роли ссылаются на неё по имени.");
+        ImGui::Separator();
+
+        ImGui::RadioButton("Текстовая##add_model_kind_text", &add_model_kind_, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Изображение##add_model_kind_image",
+                           &add_model_kind_, 1);
+
+        ImGui::Text("Провайдер:");
+        ImGui::SameLine(160);
+        ImGui::SetNextItemWidth(320.0f);
+        const char* provider_preview = "(не выбран)";
+        if (add_model_provider_ >= 0 &&
+            add_model_provider_ <
+                static_cast<int>(routing_edit_.providers.size())) {
+            provider_preview =
+                routing_edit_.providers[add_model_provider_].name.c_str();
+        }
+        if (ImGui::BeginCombo("##add_model_provider", provider_preview)) {
+            for (int i = 0;
+                 i < static_cast<int>(routing_edit_.providers.size()); ++i) {
+                const bool selected = add_model_provider_ == i;
+                if (ImGui::Selectable(routing_edit_.providers[i].name.c_str(),
+                                      selected)) {
+                    add_model_provider_ = i;
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        if (routing_edit_.providers.empty()) {
+            ImGui::TextColored(
+                ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+                "Сначала добавьте провайдера в разделе «Провайдеры и ключи».");
+        }
+
+        ImGui::Text("Id модели:");
+        ImGui::SameLine(160);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##add_model_id", add_model_id_buf_,
+                         sizeof(add_model_id_buf_));
+        InputTextContextMenu();
+        if (!model_list_.empty()) {
+            ImGui::Text("Из списка:");
+            ImGui::SameLine(160);
+            ImGui::SetNextItemWidth(320.0f);
+            if (ImGui::BeginCombo("##add_model_id_pick",
+                                  "Выберите из загруженных...")) {
+                for (const auto& id : model_list_) {
+                    if (ImGui::Selectable(id.c_str(), false)) {
+                        std::strncpy(add_model_id_buf_, id.c_str(),
+                                     sizeof(add_model_id_buf_) - 1);
+                        add_model_id_buf_[sizeof(add_model_id_buf_) - 1] = '\0';
+                        if (add_model_name_buf_[0] == '\0') {
+                            std::strncpy(add_model_name_buf_, id.c_str(),
+                                         sizeof(add_model_name_buf_) - 1);
+                            add_model_name_buf_[sizeof(add_model_name_buf_) - 1] =
+                                '\0';
+                        }
+                    }
+                }
+                ImGui::EndCombo();
+            }
+        }
+
+        ImGui::Text("Имя (логическое):");
+        ImGui::SameLine(160);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##add_model_name", add_model_name_buf_,
+                         sizeof(add_model_name_buf_));
+        InputTextContextMenu();
+        ImGui::TextDisabled("Пусто = id модели. На имя ссылаются роли.");
+
+        if (add_model_kind_ == 1) {
+            ImGui::Separator();
+            ImGui::Checkbox("Назначить ролью image##add_model_image_role",
+                            &add_model_assign_image_role_);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Роль image выбирает модель для генерации изображений.");
+            }
+            ImGui::Checkbox("Включить генерацию изображений##add_model_image_enable",
+                            &add_model_enable_image_);
+            if (!routing_edit_.enabled && add_model_assign_image_role_) {
+                ImGui::TextColored(
+                    ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+                    "Маршрутизация выключена: при назначении роли она "
+                    "включится автоматически.");
+            }
+        }
+
+        if (!add_model_error_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s",
+                               add_model_error_.c_str());
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Добавить", ImVec2(120.0f, 0.0f))) {
+            const std::string id = trim_copy(add_model_id_buf_);
+            if (add_model_provider_ < 0 ||
+                add_model_provider_ >=
+                    static_cast<int>(routing_edit_.providers.size())) {
+                add_model_error_ = "Выберите провайдера.";
+            } else if (id.empty()) {
+                add_model_error_ = "Введите id модели.";
+            } else {
+                core::RoutingModel model;
+                model.provider =
+                    routing_edit_.providers[add_model_provider_].name;
+                model.model_id = id;
+                model.kind = add_model_kind_ == 1 ? "image" : "text";
+                model.tools = add_model_kind_ == 0;
+
+                std::string name = trim_copy(add_model_name_buf_);
+                if (name.empty()) name = id;
+                int n = 2;
+                while (model_name_exists(routing_edit_, name)) {
+                    name = id + "-" + std::to_string(n++);
+                }
+                model.name = name;
+                const auto ctx = model_context_map_.find(id);
+                if (ctx != model_context_map_.end()) {
+                    model.context = ctx->second;
+                }
+
+                routing_edit_.models.push_back(std::move(model));
+                registry_selected_ =
+                    static_cast<int>(routing_edit_.models.size()) - 1;
+                registry_provider_ =
+                    routing_edit_.models[registry_selected_].provider;
+                registry_mode_ = add_model_kind_;
+
+                if (add_model_kind_ == 1 && add_model_assign_image_role_) {
+                    const std::string& new_name =
+                        routing_edit_.models[registry_selected_].name;
+                    bool assigned = false;
+                    for (auto& role : routing_edit_.roles) {
+                        if (role.name == "image") {
+                            role.model = new_name;
+                            assigned = true;
+                            break;
+                        }
+                    }
+                    if (!assigned) {
+                        core::RoutingRole role;
+                        role.name = "image";
+                        role.model = new_name;
+                        routing_edit_.roles.push_back(std::move(role));
+                    }
+                    routing_edit_.enabled = true;
+                    if (add_model_enable_image_) image_edit_.enabled = true;
+                }
+                settings_modified_ = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 } // namespace ui

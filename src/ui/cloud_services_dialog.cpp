@@ -2,6 +2,7 @@
 #include "../include/core/env_manager.h"
 #include "../include/core/openrouter_types.h"
 #include "../include/core/model_catalog.h"
+#include "../include/core/model_router.h"
 #include "../include/ui/localization_manager.h"
 #include "../include/ui/input_text_context_menu.h"
 #include "../include/core/logger.h"
@@ -25,6 +26,15 @@ static size_t write_string_callback(void* contents, size_t size, size_t nmemb, v
     static_cast<std::string*>(userp)->append(static_cast<char*>(contents), total);
     return total;
 }
+
+namespace {
+std::string trim_copy(const std::string& text) {
+    const size_t begin = text.find_first_not_of(" \t\r\n");
+    if (begin == std::string::npos) return "";
+    const size_t end = text.find_last_not_of(" \t\r\n");
+    return text.substr(begin, end - begin + 1);
+}
+}  // namespace
 
 // ============================================================================
 // Provider presets
@@ -143,6 +153,11 @@ void CloudServicesDialog::load_from_settings() {
 
 void CloudServicesDialog::save_to_settings() {
     auto& cp = settings_.cloud_provider();
+    /* Модель в «Подключении» сменилась именно сейчас? Тогда она же
+     * становится ролью session. Если модель не трогали, роль session,
+     * отредактированную на вкладке «Модели», не перезаписываем. */
+    const bool connection_model_changed =
+        saved_model_id_ != std::string(model_id_buf_);
     cp.provider_name = provider_name_buf_;
     /* Один раз чистим хвост chat/completions: он не часть базы API и ломал
      * список моделей и image-путь. */
@@ -196,8 +211,82 @@ void CloudServicesDialog::save_to_settings() {
 
     /* Вкладка «Модели»: рабочие копии становятся настоящими настройками
      * только здесь (Apply/Save). */
+    if (connection_model_changed) {
+        sync_session_role_with_connection();
+    }
     settings_.model_routing() = routing_edit_;
     settings_.image() = image_edit_;
+}
+
+void CloudServicesDialog::sync_session_role_with_connection() {
+    const std::string model_id = model_id_buf_;
+    if (model_id.empty() || looks_like_non_chat_model(model_id)) return;
+
+    std::string provider_name = provider_name_buf_;
+    if (provider_name.empty()) provider_name = "Custom";
+    const std::string endpoint = normalize_api_base_url(endpoint_url_buf_);
+
+    /* Провайдер: тот же, что в «Подключении» (по имени). */
+    core::RoutingProvider* provider = nullptr;
+    for (auto& p : routing_edit_.providers) {
+        if (p.name == provider_name) {
+            provider = &p;
+            break;
+        }
+    }
+    if (!provider) {
+        core::RoutingProvider p;
+        p.name = provider_name;
+        p.endpoint_url = endpoint;
+        p.api_key_env = EnvManager::cloud_provider_api_key_name(
+            provider_name, endpoint);
+        p.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
+        routing_edit_.providers.push_back(std::move(p));
+        provider = &routing_edit_.providers.back();
+    } else if (!endpoint.empty()) {
+        provider->endpoint_url = endpoint;
+    }
+
+    /* Модель: та же пара провайдер + id, вид text. */
+    core::RoutingModel* model = nullptr;
+    for (auto& m : routing_edit_.models) {
+        if (m.provider == provider->name && m.model_id == model_id &&
+            m.kind == "text") {
+            model = &m;
+            break;
+        }
+    }
+    if (!model) {
+        core::RoutingModel m;
+        m.provider = provider->name;
+        m.model_id = model_id;
+        m.kind = "text";
+        m.tools = true;
+        const auto taken = [this](const std::string& name) {
+            for (const auto& existing : routing_edit_.models) {
+                if (existing.name == name) return true;
+            }
+            return false;
+        };
+        std::string name = model_id;
+        int n = 2;
+        while (taken(name)) name = model_id + "-" + std::to_string(n++);
+        m.name = name;
+        routing_edit_.models.push_back(std::move(m));
+        model = &routing_edit_.models.back();
+    }
+
+    /* Роль session указывает на неё. */
+    for (auto& role : routing_edit_.roles) {
+        if (role.name == "session") {
+            role.model = model->name;
+            return;
+        }
+    }
+    core::RoutingRole role;
+    role.name = "session";
+    role.model = model->name;
+    routing_edit_.roles.push_back(std::move(role));
 }
 
 void CloudServicesDialog::check_model_changed() {
@@ -249,58 +338,6 @@ bool CloudServicesDialog::load_saved_provider(const llama_gui::core::CloudSavedP
     settings_modified_ = true;
     saved_model_id_ = sp.model_id;
     return true;
-}
-
-void CloudServicesDialog::save_provider_as() {
-    std::string name = save_as_name_buf_;
-    // Trim
-    size_t b = name.find_first_not_of(" \t\r\n");
-    if (b != std::string::npos) name = name.substr(b);
-    size_t e = name.find_last_not_of(" \t\r\n");
-    if (e != std::string::npos) name = name.substr(0, e + 1);
-
-    if (name.empty()) {
-        save_as_status_ = "Enter a name first";
-        return;
-    }
-    if (std::string(endpoint_url_buf_).empty()) {
-        save_as_status_ = "Endpoint URL is required";
-        return;
-    }
-
-    auto& cp = settings_.cloud_provider();
-    // Обновляем при совпадении имени, иначе добавляем новое
-    auto it = std::find_if(cp.saved_providers.begin(), cp.saved_providers.end(),
-        [&name](const llama_gui::core::CloudSavedProvider& s) { return s.name == name; });
-
-    llama_gui::core::CloudSavedProvider sp;
-    sp.name = name;
-    sp.endpoint_url = normalize_api_base_url(endpoint_url_buf_);
-    sp.model_id = model_id_buf_;
-    sp.timeout_ms = timeout_ms_ > 0 ? timeout_ms_ : 60000;
-    sp.max_output_tokens = max_output_tokens_;
-    sp.temperature = temperature_;
-    sp.top_p = top_p_;
-    sp.use_tor = use_tor_;
-    sp.socks5_proxy_host = socks5_proxy_host_buf_;
-
-    if (it != cp.saved_providers.end()) {
-        *it = sp;
-    } else {
-        cp.saved_providers.push_back(sp);
-    }
-
-    // Сохраняем API-ключ в слот этого соединения
-    std::string key_name = llama_gui::core::EnvManager::cloud_provider_api_key_name(name, sp.endpoint_url);
-    if (api_key_buf_[0] != '\0') {
-        llama_gui::core::EnvManager::write_key(key_name, api_key_buf_, settings_.get_profiles_directory());
-    }
-
-    // Переключаемся на только что сохранённое соединение
-    if (!load_saved_provider(sp)) return;
-
-    save_as_name_buf_[0] = '\0';
-    save_as_status_ = "Saved connection: " + name;
 }
 
 // ============================================================================
@@ -817,9 +854,16 @@ void CloudServicesDialog::render() {
             const auto& presets = get_presets();
             const auto& saved = cp.saved_providers;
 
-            // Combo items: presets, затем сохранённые Custom-соединения
+            // Combo items: видимые пресеты, затем сохранённые соединения.
+            // Скрытые пресеты не показываем; активный провайдер показываем
+            // всегда, даже если он оказался скрыт в профиле.
             std::vector<std::string> names;
-            for (const auto& p : presets) names.push_back(p.name);
+            for (const auto& p : presets) {
+                const bool hidden =
+                    std::find(cp.hidden_presets.begin(), cp.hidden_presets.end(),
+                              std::string(p.name)) != cp.hidden_presets.end();
+                if (!hidden) names.push_back(p.name);
+            }
             int saved_base = (int)names.size();
             for (const auto& s : saved) names.push_back(s.name);
 
@@ -828,7 +872,14 @@ void CloudServicesDialog::render() {
             for (int i = 0; i < (int)names.size(); i++) {
                 if (cur == names[i]) { current_idx = i; break; }
             }
-            if (current_idx < 0) current_idx = (int)presets.size() - 1;
+            if (current_idx < 0) {
+                if (!cur.empty()) {
+                    names.push_back(cur);
+                    current_idx = (int)names.size() - 1;
+                } else if (!names.empty()) {
+                    current_idx = 0;
+                }
+            }
 
             std::string items;
             for (const auto& n : names) {
@@ -838,36 +889,48 @@ void CloudServicesDialog::render() {
             items += '\0';
 
             if (ImGui::Combo("##provider", &current_idx, items.c_str())) {
-                if (current_idx >= 0 && current_idx < (int)presets.size()) {
-                    std::strncpy(provider_name_buf_, presets[current_idx].name, sizeof(provider_name_buf_) - 1);
-                    provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
-                    if (presets[current_idx].endpoint[0] != '\0') {
-                        std::strncpy(endpoint_url_buf_, presets[current_idx].endpoint, sizeof(endpoint_url_buf_) - 1);
-                        endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+                if (current_idx >= 0 && current_idx < saved_base) {
+                    // Видимый встроенный пресет.
+                    int preset_idx = -1;
+                    for (int i = 0; i < (int)presets.size(); ++i) {
+                        if (names[current_idx] == presets[i].name) {
+                            preset_idx = i;
+                            break;
+                        }
                     }
-                    // Reload the API key slot for the newly selected provider
-                    // so keys are never mixed up between providers
-                    std::string key_name = llama_gui::core::EnvManager::cloud_provider_api_key_name(
-                        provider_name_buf_, endpoint_url_buf_);
-                    std::string key = read_provider_key(provider_name_buf_, endpoint_url_buf_);
-                    std::strncpy(api_key_buf_, key.c_str(), sizeof(api_key_buf_) - 1);
-                    api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
-                    // Suggest a default free model for OpenCode Zen if none set
-                    if (key_name == "OPENCODE_ZEN_API_KEY" && model_id_buf_[0] == '\0') {
-                        std::strncpy(model_id_buf_, "deepseek-v4-flash-free", sizeof(model_id_buf_) - 1);
-                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                    if (preset_idx >= 0) {
+                        const auto& preset = presets[preset_idx];
+                        std::strncpy(provider_name_buf_, preset.name, sizeof(provider_name_buf_) - 1);
+                        provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
+                        if (preset.endpoint[0] != '\0') {
+                            std::strncpy(endpoint_url_buf_, preset.endpoint, sizeof(endpoint_url_buf_) - 1);
+                            endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+                        }
+                        // Reload the API key slot for the newly selected provider
+                        // so keys are never mixed up between providers
+                        std::string key_name = llama_gui::core::EnvManager::cloud_provider_api_key_name(
+                            provider_name_buf_, endpoint_url_buf_);
+                        std::string key = read_provider_key(provider_name_buf_, endpoint_url_buf_);
+                        std::strncpy(api_key_buf_, key.c_str(), sizeof(api_key_buf_) - 1);
+                        api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
+                        // Suggest a default free model for OpenCode Zen if none set
+                        if (key_name == "OPENCODE_ZEN_API_KEY" && model_id_buf_[0] == '\0') {
+                            std::strncpy(model_id_buf_, "deepseek-v4-flash-free", sizeof(model_id_buf_) - 1);
+                            model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                        }
+                        if (key_name == "POLLINATIONS_API_KEY" && model_id_buf_[0] == '\0') {
+                            std::strncpy(model_id_buf_, "openai-fast", sizeof(model_id_buf_) - 1);
+                            model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                        }
+                        if (key_name == "CUSTOM_CLOUD_API_KEY_SUBQ" && model_id_buf_[0] == '\0') {
+                            std::strncpy(model_id_buf_, "subq-savant-1.4", sizeof(model_id_buf_) - 1);
+                            model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                        }
+                        models_loaded_ = false; // Invalidate model list on provider change
+                        settings_modified_ = true;
                     }
-                    if (key_name == "POLLINATIONS_API_KEY" && model_id_buf_[0] == '\0') {
-                        std::strncpy(model_id_buf_, "openai-fast", sizeof(model_id_buf_) - 1);
-                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
-                    }
-                    if (key_name == "CUSTOM_CLOUD_API_KEY_SUBQ" && model_id_buf_[0] == '\0') {
-                        std::strncpy(model_id_buf_, "subq-savant-1.4", sizeof(model_id_buf_) - 1);
-                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
-                    }
-                    models_loaded_ = false; // Invalidate model list on provider change
-                    settings_modified_ = true;
-                } else if (current_idx >= saved_base && current_idx < (int)names.size()) {
+                } else if (current_idx >= saved_base &&
+                           current_idx < saved_base + (int)saved.size()) {
                     // Выбрано сохранённое Custom-соединение
                     load_saved_provider(saved[current_idx - saved_base]);
                 }
@@ -936,6 +999,70 @@ void CloudServicesDialog::render() {
             }
         }
 
+        ImGui::SameLine();
+        ImGui::BeginDisabled(model_id_buf_[0] == '\0' ||
+                             looks_like_non_chat_model(model_id_buf_));
+        if (ImGui::SmallButton("→ session##sync_session")) {
+            sync_session_role_with_connection();
+            settings_modified_ = true;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "Записать эту модель в роль session реестра моделей.\n"
+                "Применяется по Apply/Save. При смене модели в этом поле\n"
+                "роль session обновляется автоматически.");
+        }
+
+        /* Поле пустое, а реестр моделей уже настроен: показываем, какая
+         * модель обслуживает роль по умолчанию, и даём подставить её одним
+         * кликом. Иначе «облако пусто» выглядит как потерянная настройка. */
+        if (model_id_buf_[0] == '\0') {
+            const auto& routing = settings_.model_routing();
+            if (routing.enabled && !routing.roles.empty()) {
+                const std::string role_name = routing.default_role.empty()
+                                                  ? "session"
+                                                  : routing.default_role;
+                const llama_gui::core::RoutingModel* route_model = nullptr;
+                for (const auto& role : routing.roles) {
+                    if (role.name != role_name) continue;
+                    for (const auto& m : routing.models) {
+                        if (m.name == role.model) {
+                            route_model = &m;
+                            break;
+                        }
+                    }
+                    break;
+                }
+                if (route_model) {
+                    ImGui::TextColored(
+                        ImVec4(0.2f, 1.0f, 0.2f, 1.0f),
+                        "Модель не выбрана. В реестре роль %s → %s",
+                        role_name.c_str(), route_model->model_id.c_str());
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Подставить##from_registry")) {
+                        std::strncpy(provider_name_buf_,
+                                     route_model->provider.c_str(),
+                                     sizeof(provider_name_buf_) - 1);
+                        provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
+                        for (const auto& p : routing.providers) {
+                            if (p.name != route_model->provider) continue;
+                            std::strncpy(endpoint_url_buf_,
+                                         p.endpoint_url.c_str(),
+                                         sizeof(endpoint_url_buf_) - 1);
+                            endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+                            break;
+                        }
+                        std::strncpy(model_id_buf_,
+                                     route_model->model_id.c_str(),
+                                     sizeof(model_id_buf_) - 1);
+                        model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
+                        settings_modified_ = true;
+                    }
+                }
+            }
+        }
+
         /* Image/video-модель можно ввести руками или получить из старого
          * профиля. Молча оставлять её в чате нельзя: агент упадёт на
          * первом же запросе (провайдер отвечает «Use /v1/images/generations»). */
@@ -944,8 +1071,8 @@ void CloudServicesDialog::render() {
              settings_.image().model_id == model_id_buf_)) {
             ImGui::TextColored(
                 ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
-                "Это image/video-модель: для чата не подходит. Она нужна "
-                "только для генерации изображений.");
+                "Это image/video-модель: для чата не подходит. Добавляйте её "
+                "на вкладке «Модели» → «Изображения».");
         }
 
         // Load models button
@@ -966,51 +1093,28 @@ void CloudServicesDialog::render() {
                               "\"Load Models\" first. Sequential to respect rate limits.");
         }
 
-        // Save-As: сохранить текущее Custom-соединение под новым именем
+        /* Провайдеры: ровно две операции — добавить и удалить. Обе через
+         * диалоги, без «сохранить под именем» и скрытых списков. */
         ImGui::Separator();
-        ImGui::Text("Save connection as:");
-        ImGui::SameLine(120);
-        ImGui::PushItemWidth(220);
-        ImGui::InputText("##save_as_name", save_as_name_buf_, sizeof(save_as_name_buf_));
-        ImGui::PopItemWidth();
-        InputTextContextMenu();
+        ImGui::Text("Провайдеры:");
+        if (ImGui::Button("+ Добавить провайдера")) {
+            add_provider_name_buf_[0] = '\0';
+            add_provider_endpoint_buf_[0] = '\0';
+            add_provider_key_buf_[0] = '\0';
+            add_provider_timeout_ms_ = timeout_ms_ > 0 ? timeout_ms_ : 60000;
+            add_provider_preset_ = -1;
+            add_provider_error_.clear();
+            show_add_provider_popup_ = true;
+        }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Save As##provider")) {
-            save_provider_as();
+        if (ImGui::Button("Удалить провайдера...")) {
+            pending_delete_saved_.clear();
+            show_manage_providers_popup_ = true;
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Save the current Custom endpoint/API key/model\n"
-                              "under a new named connection so you can switch\n"
-                              "back to it later from the Provider dropdown.");
-        }
-        if (!save_as_status_.empty()) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", save_as_status_.c_str());
-        }
-
-        // Saved connections list (with delete)
-        if (!cp.saved_providers.empty()) {
-            if (ImGui::CollapsingHeader("Saved connections##saved_connections")) {
-                for (size_t i = 0; i < cp.saved_providers.size(); i++) {
-                    const auto& sp = cp.saved_providers[i];
-                    bool is_active = (std::string(provider_name_buf_) == sp.name);
-                    std::string label = sp.name + "  (" + sp.endpoint_url + ")";
-                    if (ImGui::RadioButton(label.c_str(), is_active)) {
-                        load_saved_provider(sp);
-                    }
-                    ImGui::SameLine();
-                    std::string del_label = "X##del_saved_" + std::to_string(i);
-                    if (ImGui::SmallButton(del_label.c_str())) {
-                        cp.saved_providers.erase(cp.saved_providers.begin() + i);
-                        settings_modified_ = true;
-                        if (is_active) {
-                            model_id_buf_[0] = '\0';
-                        }
-                        break;
-                    }
-                }
-                ImGui::Separator();
-            }
+            ImGui::SetTooltip(
+                "Список всех провайдеров: скрыть встроенный пресет,\n"
+                "удалить сохранённого или защитить нужного от удаления.");
         }
 
         // Timeout
@@ -1400,8 +1504,338 @@ void CloudServicesDialog::render() {
             is_open_ = false;
             settings_modified_ = false;
         }
+
+        render_provider_dialogs();
     }
     ImGui::End();
+}
+
+// ============================================================================
+// Диалоги «Добавить провайдера» / «Удалить провайдера»
+// ============================================================================
+void CloudServicesDialog::render_provider_dialogs() {
+    if (show_add_provider_popup_) {
+        ImGui::OpenPopup("Добавить провайдера##cloud_add_provider");
+        show_add_provider_popup_ = false;
+    }
+    if (ImGui::BeginPopupModal("Добавить провайдера##cloud_add_provider", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        const auto& presets = get_presets();
+
+        ImGui::TextUnformatted("Новый провайдер");
+        ImGui::TextDisabled("Имя, endpoint и ключ. Ключ сохраняется в profiles/.env.");
+        ImGui::Separator();
+
+        ImGui::Text("Пресет:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        const char* preset_preview = "Выберите готовый endpoint...";
+        if (add_provider_preset_ >= 0 &&
+            add_provider_preset_ < static_cast<int>(presets.size())) {
+            preset_preview = presets[add_provider_preset_].name;
+        }
+        if (ImGui::BeginCombo("##conn_provider_preset", preset_preview)) {
+            const auto& hidden = settings_.cloud_provider().hidden_presets;
+            for (int i = 0; i < static_cast<int>(presets.size()); ++i) {
+                if (std::string(presets[i].name) == "Custom") continue;
+                if (std::find(hidden.begin(), hidden.end(),
+                              std::string(presets[i].name)) != hidden.end()) {
+                    continue;
+                }
+                if (ImGui::Selectable(presets[i].name, add_provider_preset_ == i)) {
+                    add_provider_preset_ = i;
+                    std::strncpy(add_provider_name_buf_, presets[i].name,
+                                 sizeof(add_provider_name_buf_) - 1);
+                    add_provider_name_buf_[sizeof(add_provider_name_buf_) - 1] = '\0';
+                    std::strncpy(add_provider_endpoint_buf_, presets[i].endpoint,
+                                 sizeof(add_provider_endpoint_buf_) - 1);
+                    add_provider_endpoint_buf_[sizeof(add_provider_endpoint_buf_) - 1] = '\0';
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        ImGui::Text("Имя:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##conn_provider_name", add_provider_name_buf_,
+                         sizeof(add_provider_name_buf_));
+        InputTextContextMenu();
+
+        ImGui::Text("Endpoint:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(320.0f);
+        ImGui::InputText("##conn_provider_endpoint", add_provider_endpoint_buf_,
+                         sizeof(add_provider_endpoint_buf_));
+        InputTextContextMenu();
+
+        ImGui::Text("API Key:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(270.0f);
+        ImGui::InputText("##conn_provider_key", add_provider_key_buf_,
+                         sizeof(add_provider_key_buf_),
+                         add_provider_show_key_ ? ImGuiInputTextFlags_None
+                                                : ImGuiInputTextFlags_Password);
+        InputTextContextMenu();
+        ImGui::SameLine();
+        if (ImGui::SmallButton(add_provider_show_key_ ? "Скрыть" : "Показать")) {
+            add_provider_show_key_ = !add_provider_show_key_;
+        }
+
+        ImGui::Text("Таймаут, мс:");
+        ImGui::SameLine(140);
+        ImGui::SetNextItemWidth(160.0f);
+        if (ImGui::InputInt("##conn_provider_timeout", &add_provider_timeout_ms_,
+                            1000, 5000)) {
+            if (add_provider_timeout_ms_ < 1000) add_provider_timeout_ms_ = 1000;
+        }
+
+        if (!add_provider_error_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "%s",
+                               add_provider_error_.c_str());
+        }
+
+        ImGui::Separator();
+        if (ImGui::Button("Добавить", ImVec2(120.0f, 0.0f))) {
+            const std::string name = trim_copy(add_provider_name_buf_);
+            const std::string endpoint =
+                normalize_api_base_url(add_provider_endpoint_buf_);
+            bool preset_name = false;
+            const ProviderPreset* matched_preset = nullptr;
+            for (const auto& p : presets) {
+                if (name == p.name) {
+                    preset_name = true;
+                    matched_preset = &p;
+                }
+            }
+            if (name.empty()) {
+                add_provider_error_ = "Введите имя провайдера.";
+            } else if (preset_name && matched_preset) {
+                /* Имя встроенного пресета: это не новый провайдер, а выбор
+                 * уже существующего. Переключаем подключение на него. */
+                std::strncpy(provider_name_buf_, matched_preset->name,
+                             sizeof(provider_name_buf_) - 1);
+                provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
+                std::strncpy(endpoint_url_buf_, matched_preset->endpoint,
+                             sizeof(endpoint_url_buf_) - 1);
+                endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
+                const std::string key =
+                    read_provider_key(provider_name_buf_, endpoint_url_buf_);
+                std::strncpy(api_key_buf_, key.c_str(),
+                             sizeof(api_key_buf_) - 1);
+                api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
+                models_loaded_ = false;
+                settings_modified_ = true;
+                ImGui::CloseCurrentPopup();
+            } else if (endpoint.empty()) {
+                add_provider_error_ = "Введите endpoint.";
+            } else {
+                auto& cp = settings_.cloud_provider();
+                auto it = std::find_if(
+                    cp.saved_providers.begin(), cp.saved_providers.end(),
+                    [&name](const llama_gui::core::CloudSavedProvider& s) {
+                        return s.name == name;
+                    });
+                llama_gui::core::CloudSavedProvider sp;
+                sp.name = name;
+                sp.endpoint_url = endpoint;
+                sp.timeout_ms = add_provider_timeout_ms_ > 0
+                                    ? add_provider_timeout_ms_
+                                    : 60000;
+                if (it != cp.saved_providers.end()) {
+                    it->name = name;
+                    it->endpoint_url = endpoint;
+                    it->timeout_ms = sp.timeout_ms;
+                } else {
+                    cp.saved_providers.push_back(sp);
+                    it = cp.saved_providers.end() - 1;
+                }
+
+                const std::string key_name =
+                    EnvManager::cloud_provider_api_key_name(name, endpoint);
+                if (add_provider_key_buf_[0] != '\0') {
+                    EnvManager::write_key(key_name, add_provider_key_buf_,
+                                          settings_.get_profiles_directory());
+                }
+
+                model_id_buf_[0] = '\0';
+                load_saved_provider(*it);
+                settings_modified_ = true;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    if (show_manage_providers_popup_) {
+        ImGui::OpenPopup("Провайдеры##cloud_manage_providers");
+        show_manage_providers_popup_ = false;
+    }
+    ImGui::SetNextWindowSize(ImVec2(700.0f, 0.0f), ImGuiCond_Appearing);
+    if (ImGui::BeginPopupModal("Провайдеры##cloud_manage_providers", nullptr,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
+        auto& cp = settings_.cloud_provider();
+
+        const auto is_hidden = [&cp](const std::string& name) {
+            return std::find(cp.hidden_presets.begin(),
+                             cp.hidden_presets.end(),
+                             name) != cp.hidden_presets.end();
+        };
+        const auto is_locked = [&cp](const std::string& name) {
+            return std::find(cp.locked_providers.begin(),
+                             cp.locked_providers.end(),
+                             name) != cp.locked_providers.end();
+        };
+        const auto set_locked = [&cp](const std::string& name, bool locked) {
+            auto& list = cp.locked_providers;
+            auto it = std::find(list.begin(), list.end(), name);
+            if (locked && it == list.end()) {
+                list.push_back(name);
+            } else if (!locked && it != list.end()) {
+                list.erase(it);
+            }
+        };
+        const auto switch_to_custom = [this]() {
+            std::strncpy(provider_name_buf_, "Custom",
+                         sizeof(provider_name_buf_) - 1);
+            provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
+            endpoint_url_buf_[0] = '\0';
+            const std::string key = read_provider_key("Custom", "");
+            std::strncpy(api_key_buf_, key.c_str(), sizeof(api_key_buf_) - 1);
+            api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
+            model_id_buf_[0] = '\0';
+            models_loaded_ = false;
+        };
+
+        ImGui::TextDisabled(
+            "«Скрыть» убирает встроенный пресет из списка (вернуть можно "
+            "здесь же). «Защищён» запрещает удаление и скрытие.");
+        ImGui::Separator();
+
+        ImGui::TextUnformatted("Встроенные пресеты");
+        ImGui::BeginChild("##manage_presets", ImVec2(0, 190),
+                          ImGuiChildFlags_Borders);
+        for (const auto& p : get_presets()) {
+            ImGui::PushID(p.name);
+            const bool hidden = is_hidden(p.name);
+            const bool locked = is_locked(p.name);
+            const bool active = std::string(provider_name_buf_) == p.name;
+
+            ImGui::TextUnformatted(p.name);
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s",
+                                p.endpoint[0] ? p.endpoint : "(endpoint не нужен)");
+            ImGui::SameLine(380.0f);
+            if (hidden) {
+                if (ImGui::SmallButton("Вернуть")) {
+                    auto& list = cp.hidden_presets;
+                    list.erase(std::remove(list.begin(), list.end(),
+                                           std::string(p.name)),
+                               list.end());
+                }
+            } else {
+                ImGui::BeginDisabled(locked || active);
+                if (ImGui::SmallButton("Скрыть")) {
+                    cp.hidden_presets.push_back(p.name);
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    if (active) {
+                        ImGui::SetTooltip(
+                            "Активный провайдер: сначала переключитесь на "
+                            "другого.");
+                    } else if (locked) {
+                        ImGui::SetTooltip("Провайдер защищён от удаления.");
+                    }
+                }
+            }
+            if (active) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.2f, 1.0f),
+                                   "используется");
+            }
+            ImGui::SameLine();
+            bool lock = locked;
+            if (ImGui::Checkbox("защищён", &lock)) set_locked(p.name, lock);
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+
+        ImGui::TextUnformatted("Сохранённые провайдеры");
+        ImGui::BeginChild("##manage_saved", ImVec2(0, 200),
+                          ImGuiChildFlags_Borders);
+        if (cp.saved_providers.empty()) {
+            ImGui::TextDisabled("Нет сохранённых провайдеров");
+        }
+        for (std::size_t i = 0; i < cp.saved_providers.size();) {
+            const llama_gui::core::CloudSavedProvider& sp =
+                cp.saved_providers[i];
+            ImGui::PushID(sp.name.c_str());
+            const bool locked = is_locked(sp.name);
+            const bool active = std::string(provider_name_buf_) == sp.name;
+
+            ImGui::TextUnformatted(sp.name.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", sp.endpoint_url.c_str());
+            ImGui::SameLine(420.0f);
+            if (pending_delete_saved_ == sp.name) {
+                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.0f, 1.0f), "Удалить?");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Да")) {
+                    if (active) switch_to_custom();
+                    cp.saved_providers.erase(
+                        cp.saved_providers.begin() +
+                        static_cast<std::ptrdiff_t>(i));
+                    pending_delete_saved_.clear();
+                    ImGui::PopID();
+                    continue;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Нет")) pending_delete_saved_.clear();
+            } else {
+                ImGui::BeginDisabled(locked);
+                if (ImGui::SmallButton("Удалить")) {
+                    pending_delete_saved_ = sp.name;
+                }
+                ImGui::EndDisabled();
+                if (locked &&
+                    ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("Провайдер защищён от удаления.");
+                }
+            }
+            if (active) {
+                ImGui::SameLine();
+                ImGui::TextColored(ImVec4(0.2f, 1.0f, 0.2f, 1.0f),
+                                   "используется");
+            }
+            ImGui::SameLine();
+            bool lock = locked;
+            if (ImGui::Checkbox("защищён", &lock)) set_locked(sp.name, lock);
+            ImGui::PopID();
+            ++i;
+        }
+        ImGui::EndChild();
+
+        ImGui::TextDisabled(
+            "API-ключи остаются в profiles/.env и переживают удаление.");
+
+        ImGui::Separator();
+        if (!cp.hidden_presets.empty()) {
+            if (ImGui::Button("Вернуть все скрытые")) {
+                cp.hidden_presets.clear();
+            }
+            ImGui::SameLine();
+        }
+        if (ImGui::Button("Закрыть", ImVec2(120.0f, 0.0f))) {
+            pending_delete_saved_.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 } // namespace ui

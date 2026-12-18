@@ -164,6 +164,11 @@ struct CloudProviderSettings {
 
     // Пользовательские Custom-соединения, сохранённые под именем
     std::vector<CloudSavedProvider> saved_providers;
+
+    // Встроенные пресеты, которые пользователь убрал из списка, и
+    // провайдеры, защищённые от удаления (например, рабочий шлюз).
+    std::vector<std::string> hidden_presets;
+    std::vector<std::string> locked_providers;
 };
 
 // Backward compatibility alias

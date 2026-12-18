@@ -1194,6 +1194,12 @@
     "grid_snapping.reset": "Reset settings",
     "grid_snapping.reset.tooltip": "Restore default settings",
     "grid_snapping.performance_note": "✓ Minimal performance impact (< 0.1% CPU)",
+    "grid_snapping.pin_section": "Window pinning",
+    "grid_snapping.pin_section.tooltip": "Pinned windows can't be moved or resized. Pinning is saved across application restarts.",
+    "grid_snapping.pin_all": "Pin all",
+    "grid_snapping.unpin_all": "Unpin all",
+    "dock.pin": "Pin window",
+    "dock.unpin": "Unpin window",
 
     "about.version": "Version: %s",
     "about.build_date": "Build Date: %s %s",

@@ -1,6 +1,7 @@
 #include "window_coordinator.h"
 #include "workspace_applier.h"
 #include "window_manager.h"
+#include "localization_manager.h"
 #include "../external/imgui/imgui.h"
 #include "../external/imgui/imgui_internal.h"
 
@@ -85,6 +86,19 @@ void WindowCoordinator::renderAll() {
                 }
             }
 
+            // Зафиксированное окно: ДО Begin() возвращаем сохранённые позицию
+            // и размер. NoMove действует только со следующего кадра, а NoResize
+            // проверяется внутри Begin() по флагам, которые передаёт само окно,
+            // поэтому надёжно удержать геометрию можно только через Next*.
+            if (window_manager_ && window_manager_->isWindowPinned(name) &&
+                !window_manager_->isWindowDocked(name) && was_pinned_[name]) {
+                WindowState pin_state = window_manager_->getWindowState(name);
+                ImGui::SetNextWindowPos(pin_state.position, ImGuiCond_Always);
+                if (pin_state.size.x > 0 && pin_state.size.y > 0) {
+                    ImGui::SetNextWindowSizeConstraints(pin_state.size, pin_state.size);
+                }
+            }
+
             // Одноразовый bring-to-front: вызываем SetNextWindowFocus ПЕРЕД Begin(),
             // чтобы окно перерисовалось поверх остальных (порядок отрисовки ImGui
             // определяется фокусом, а не порядком Begin()).
@@ -130,6 +144,22 @@ void WindowCoordinator::renderAll() {
                         any_applied = true;
                     }
                 }
+
+                // Зафиксированное окно: блокируем перетаскивание и ресайз.
+                // Первый кадр после фиксации запоминает текущую геометрию
+                // (она могла ещё не попасть в WindowManager), дальше её
+                // удерживают Next*-вызовы перед Begin().
+                if (window_manager_->isWindowPinned(name)) {
+                    if (!was_pinned_[name]) {
+                        window_manager_->setWindowPositionRaw(name, w->Pos);
+                        window_manager_->setWindowSizeRaw(name, w->Size);
+                    }
+                    w->Flags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+                    was_pinned_[name] = true;
+                    prev_states_[name] = { w->Pos, w->Size };
+                    break;
+                }
+                was_pinned_[name] = false;
 
                 // Примагничивание во время движения/ресайза.
                 // Для перемещения — прилипание позиции к сетке с порогом.
@@ -243,6 +273,15 @@ bool WindowCoordinator::renderDockMenuStatic(const std::string& window_name, Win
                 wm->dockWindow(window_name, DockPosition::Fullscreen);
                 acted = true;
             }
+        }
+
+        // Фиксация окна: пока зафиксировано, окно не двигается и не ресайзится.
+        ImGui::Separator();
+        const bool pinned = wm->isWindowPinned(window_name);
+        if (ImGui::MenuItem(pinned ? TRF("dock.unpin", "Снять фиксацию")
+                                   : TRF("dock.pin", "Зафиксировать окно"))) {
+            wm->setWindowPinned(window_name, !pinned);
+            acted = true;
         }
 
         ImGui::EndPopup();

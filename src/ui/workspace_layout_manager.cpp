@@ -45,8 +45,15 @@ bool WorkspaceLayoutManager::save(const std::string& name) {
                     ImVec2 total_size = w->Size;
                     if (total_size.x < 100) total_size.x = 100;
                     if (total_size.y < 50) total_size.y = 50;
-                    window_manager_->updateWindowPosition(wm_name, w->Pos);
-                    window_manager_->updateWindowSize(wm_name, total_size);
+                    // Зафиксированное окно не должно «доезжать» до сетки при
+                    // сохранении: его геометрия и так неизменна.
+                    if (window_manager_->isWindowPinned(wm_name)) {
+                        window_manager_->setWindowPositionRaw(wm_name, w->Pos);
+                        window_manager_->setWindowSizeRaw(wm_name, total_size);
+                    } else {
+                        window_manager_->updateWindowPosition(wm_name, w->Pos);
+                        window_manager_->updateWindowSize(wm_name, total_size);
+                    }
                     break;
                 }
             }
@@ -71,6 +78,7 @@ bool WorkspaceLayoutManager::save(const std::string& name) {
             window_json["y"] = window.position.y;
             window_json["width"] = window.size.x;
             window_json["height"] = window.size.y;
+            window_json["pinned"] = window.pinned;
             windows_json.push_back(window_json);
         }
         config_json["windows"] = windows_json;
@@ -154,6 +162,7 @@ bool WorkspaceLayoutManager::load(const std::string& name) {
                     window_json.value("width", 800),
                     window_json.value("height", 600)
                 );
+                window_state.pinned = window_json.value("pinned", false);
                 config.windows.push_back(window_state);
             }
         }
@@ -180,7 +189,8 @@ bool WorkspaceLayoutManager::load(const std::string& name) {
         for (const auto& w : config.windows) {
             std::cout << "  " << w.name << ": pos=(" << w.position.x << "," << w.position.y
                       << ") size=(" << w.size.x << "," << w.size.y
-                      << ") visible=" << w.visible << std::endl;
+                      << ") visible=" << w.visible
+                      << " pinned=" << w.pinned << std::endl;
         }
         return true;
     } catch (const std::exception& e) {
