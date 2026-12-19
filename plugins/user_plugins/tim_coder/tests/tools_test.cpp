@@ -873,6 +873,32 @@ int main() {
         check(dshort.text.find("groups=0") != std::string::npos,
               "min_lines filters short matches");
 
+        // compile_commands.json: -I разрешает include точнее, чем basename.
+        fs::create_directories(rroot + "/incA", ec);
+        fs::create_directories(rroot + "/incB", ec);
+        fs::create_directories(rroot + "/cdbapp", ec);
+        std::ofstream(rroot + "/incA/util.h") << "int from_a();\n";
+        std::ofstream(rroot + "/incB/util.h") << "int from_b();\n";
+        std::ofstream(rroot + "/cdbapp/use.cpp")
+            << "#include \"util.h\"\nint use() { return from_a(); }\n";
+        std::ofstream(rroot + "/compile_commands.json")
+            << R"([{"directory":")" << rroot
+            << R"(","file":"cdbapp/use.cpp","arguments":["c++","-IincA","-c","cdbapp/use.cpp"]}])";
+        const tim::ToolResult rev_a = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"incA/util.h","reverse":true})"),
+            rroot);
+        const tim::ToolResult rev_b = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"incB/util.h","reverse":true})"),
+            rroot);
+        check(rev_a.text.find("cdbapp/use.cpp") != std::string::npos,
+              "compile_commands include-dir links the right header");
+        check(rev_b.text.find("cdbapp/use.cpp") == std::string::npos,
+              "compile_commands stops the basename guess");
+        const tim::ToolResult cdbmap = tim::execute_tool(
+            "repo_map", parse_args(R"({"max_chars":2000})"), rroot);
+        check(cdbmap.text.find("cdb=1") != std::string::npos,
+              "repo_map reports the compile db");
+
         tim::g_host = nullptr;
         tim::g_api = nullptr;
         tim::data_dir = ".";

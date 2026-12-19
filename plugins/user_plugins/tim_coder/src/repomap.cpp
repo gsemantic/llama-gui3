@@ -1054,8 +1054,86 @@ void resolve_java(const std::string& ref,
     }
 }
 
+// --- compile_commands.json ---
+//
+// Единственный источник правды о том, какие -I видит компилятор: без него
+// #include резолвится эвристикой по basename, и одноимённые заголовки в
+// разных каталогах дают ложные рёбра. Файл в проекте, но обычно gitignored:
+// читается, если есть, и молча пропускается, если нет.
+struct CompileDb {
+    // относительный путь исходника -> include-каталоги (отн. корня)
+    std::map<std::string, std::vector<std::string>> include_dirs;
+};
+
+void add_include_dir(CompileDb& db, const std::string& file_rel,
+                     const std::string& dir_abs, const std::string& root_abs) {
+    std::error_code ec;
+    const std::string from_root =
+        fs::relative(fs::path(dir_abs).lexically_normal(),
+                     fs::path(root_abs), ec)
+            .generic_string();
+    // Каталоги вне проекта не помогают: файлы карты тоже внутри корня.
+    if (ec || from_root.rfind("..", 0) == 0) return;
+    auto& v = db.include_dirs[file_rel];
+    for (const auto& d : v)
+        if (d == from_root) return;
+    v.push_back(from_root);
+}
+
+CompileDb load_compile_db(const std::string& root_abs) {
+    CompileDb db;
+    std::string text;
+    if (!read_text_file(fs::path(root_abs) / "compile_commands.json", text))
+        return db;
+    Json j;
+    std::string err;
+    if (!Json::parse(text, j, &err) || !j.is_array()) return db;
+    constexpr size_t kMaxEntries = 5000;
+    for (size_t i = 0; i < j.size() && i < kMaxEntries; ++i) {
+        const Json& e = j.at(i);
+        const std::string dir = e.get("directory").as_string_or("");
+        std::string file = e.get("file").as_string_or("");
+        if (file.empty()) continue;
+        std::error_code ec;
+        fs::path fp(file);
+        if (fp.is_relative() && !dir.empty()) fp = fs::path(dir) / fp;
+        const std::string file_rel =
+            fs::relative(fp, fs::path(root_abs), ec).generic_string();
+        if (ec || file_rel.rfind("..", 0) == 0) continue;
+        std::vector<std::string> tokens;
+        const Json& args = e.get("arguments");
+        if (args.is_array()) {
+            for (size_t k = 0; k < args.size(); ++k)
+                tokens.push_back(args.at(k).as_string_or(""));
+        } else {
+            std::istringstream is(e.get("command").as_string_or(""));
+            std::string t;
+            while (is >> t) tokens.push_back(t);
+        }
+        for (size_t k = 0; k < tokens.size(); ++k) {
+            const std::string& t = tokens[k];
+            std::string d;
+            if (t == "-I" || t == "-isystem" || t == "-iquote") {
+                if (k + 1 < tokens.size()) d = tokens[++k];
+            } else if (starts_with(t, "-iquote")) {
+                d = t.substr(7);
+            } else if (starts_with(t, "-isystem")) {
+                d = t.substr(8);
+            } else if (starts_with(t, "-I")) {
+                d = t.substr(2);
+            }
+            if (d.empty()) continue;
+            fs::path dp(d);
+            if (dp.is_relative()) dp = fs::path(dir) / dp;
+            add_include_dir(db, file_rel, dp.string(), root_abs);
+        }
+    }
+    return db;
+}
+
 void build_edges(const std::vector<FileEntry>& files,
-                 std::vector<std::vector<int>>& edges) {
+                 std::vector<std::vector<int>>& edges,
+                 const CompileDb* cdb = nullptr) {
     std::unordered_map<std::string, int> by_rel;
     std::unordered_map<std::string, std::vector<int>> by_base;
     std::unordered_map<std::string, std::vector<int>> by_rust_tail;
@@ -1090,6 +1168,29 @@ void build_edges(const std::vector<FileEntry>& files,
                 if (nit != by_rel.end()) {
                     add_edge(nit->second, seen, edges[i]);
                     continue;
+                }
+            }
+            // Точная резолюция include: каталоги -I из compile_commands.json.
+            // Она сильнее эвристики по basename, поэтому идёт раньше неё.
+            if (cdb) {
+                auto cit = cdb->include_dirs.find(files[i].rel);
+                if (cit != cdb->include_dirs.end()) {
+                    int hit = -1;
+                    for (const auto& d : cit->second) {
+                        const std::string cand =
+                            fs::path(join_rel(d, r))
+                                .lexically_normal()
+                                .generic_string();
+                        auto dit = by_rel.find(cand);
+                        if (dit != by_rel.end()) {
+                            hit = dit->second;
+                            break;
+                        }
+                    }
+                    if (hit >= 0) {
+                        add_edge(hit, seen, edges[i]);
+                        continue;
+                    }
                 }
             }
             if (ext == ".py") {
@@ -1880,7 +1981,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         return {"no matching source files in " + root_abs, false};
 
     std::vector<std::vector<int>> edges;
-    build_edges(files, edges);
+    // compile_commands.json даёт точные -I, если он есть в проекте.
+    const CompileDb cdb = load_compile_db(root_abs);
+    build_edges(files, edges, &cdb);
     size_t edge_count = 0;
     std::vector<int> fan_in(files.size(), 0);
     for (const auto& e : edges) {
@@ -2288,6 +2391,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         stats.set("ast", Json((long long)st.ast_ok));
         stats.set("text", Json((long long)st.text_fallback));
         stats.set("links", Json((long long)edge_count));
+        stats.set("compile_db", Json((long long)cdb.include_dirs.size()));
         stats.set("truncated", Json(truncated));
         Json root_json = Json::object();
         root_json.set("version", Json(1LL));
@@ -2321,8 +2425,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     head << "[repo map] files=" << files.size();
     if (st.file_limit) head << "+";
     head << " cache=" << st.cache_hits << " ast=" << st.ast_ok
-         << " text=" << st.text_fallback << " links=" << edge_count
-         << " budget=" << max_chars << "\n";
+         << " text=" << st.text_fallback << " links=" << edge_count;
+    if (!cdb.include_dirs.empty()) head << " cdb=" << cdb.include_dirs.size();
+    head << " budget=" << max_chars << "\n";
     head << "kinds: f=function c=class m=method n=namespace e=enum "
             "t=typedef d=macro s=section b=block\n";
     if (!dir_list.empty()) {
