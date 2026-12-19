@@ -421,10 +421,13 @@ void test_new_host_api_fields_are_append_only() {
     /* Сведения об эмбеддере RAG (append-only, после image_edit_start). */
     TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, rag_embedding_info),
                       offsetof(LlamaHostApi, image_edit_start) + sizeof(void*));
+    /* Перехват терминала (append-only, после rag_embedding_info). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, terminal_log_read),
+                      offsetof(LlamaHostApi, rag_embedding_info) + sizeof(void*));
     /* Хвост структуры — последнее добавленное поле. Сюда же добавляется
      * assert для следующего поля; суть проверки — «ничего не вставлено
      * в середину». */
-    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, rag_embedding_info) + sizeof(void*),
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, terminal_log_read) + sizeof(void*),
                       sizeof(LlamaHostApi));
 }
 

@@ -177,8 +177,12 @@ cd build && make test_menu_restore -j$(nproc)
 
 ## OI-3. `LlmStreamBridge`: хвостовая проверка ABI отстала от `plugin_api.h`
 
-**Статус:** OPEN (найден 2026-12-19 при работе над `tim_coder` repo_map).
+**Статус:** RESOLVED 2026-12-20 (правка теста: assert для `terminal_log_read` и хвост перенесён на него).
 **Долг, а не блокер:** остальные 18 проверок теста зелёные.
+
+> **Итог.** Вариант 1: добавлен assert
+> `offsetof(terminal_log_read) == offsetof(rag_embedding_info) + sizeof(void*)`,
+> хвостовая проверка теперь на `terminal_log_read`. Полный `ctest`: 46/46.
 
 ### Симптом
 
