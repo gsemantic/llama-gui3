@@ -671,6 +671,39 @@ int main() {
                   "a tight json budget marks truncation");
         }
 
+        // Архитектурный режим: модули, связи, точки входа.
+        {
+            const tim::ToolResult arch = tim::execute_tool(
+                "repo_map", parse_args(R"({"mode":"arch"})"), rroot);
+            check(arch.text.find("arch: modules=") != std::string::npos,
+                  "arch mode has a header");
+            check(arch.text.find(" src files=") != std::string::npos,
+                  "arch groups files into modules");
+            check(arch.text.find("src -> include: 14") != std::string::npos,
+                  "arch shows module edges");
+            check(arch.text.find("entry: src/main.cpp") != std::string::npos,
+                  "arch finds the entry point");
+        }
+        {
+            const tim::ToolResult archj = tim::execute_tool(
+                "repo_map",
+                parse_args(R"({"mode":"arch","format":"json"})"), rroot);
+            tim::Json aj;
+            std::string aerr;
+            check(tim::Json::parse(archj.text, aj, &aerr),
+                  "arch json parses");
+            check(aj.get("mode").as_string_or("") == "arch",
+                  "arch json names the mode");
+            check(aj.get("modules").size() >= 5,
+                  "arch json lists modules");
+            check(aj.get("edges").size() == 1 &&
+                      aj.get("edges").at(0).get("from").as_string_or("") ==
+                          "src" &&
+                      aj.get("edges").at(0).get("to").as_string_or("") ==
+                          "include",
+                  "arch json carries module edges");
+        }
+
         // Кэш другой версии (старый разбор) не переиспользуется.
         std::string cache_file;
         for (const auto& e : fs::directory_iterator(rdata + "/tim_coder/repomap"))

@@ -454,6 +454,20 @@ std::string last_component(const std::string& p) {
     return slash == std::string::npos ? p : p.substr(slash + 1);
 }
 
+// Модуль файла для архитектурного обзора: первые depth каталогов пути.
+std::string module_of(const std::string& rel, int depth) {
+    const std::string dir = dir_of(rel);
+    if (dir.empty()) return ".";
+    std::string out;
+    int n = 0;
+    for (const auto& part : fs::path(dir)) {
+        if (n++ >= depth) break;
+        if (!out.empty()) out += '/';
+        out += part.string();
+    }
+    return out.empty() ? "." : out;
+}
+
 // Python: import a.b / from a.b import c (в т.ч. относительные from .mod).
 void python_imports(const std::string& line, std::vector<std::string>& out) {
     if (out.size() >= kMaxRefsPerFile) return;
@@ -1202,6 +1216,250 @@ size_t budgeted_count(const std::vector<std::string>& texts, size_t base_len,
     return n;
 }
 
+// SCC Тарьяна: группы модулей, связанных циклом.
+void tarjan_scc(int v, const std::vector<std::vector<int>>& g,
+                std::vector<int>& index, std::vector<int>& low,
+                std::vector<int>& stack, std::vector<char>& on_stack,
+                int& next_index, std::vector<std::vector<int>>& sccs) {
+    index[v] = low[v] = next_index++;
+    stack.push_back(v);
+    on_stack[v] = 1;
+    for (int w : g[v]) {
+        if (index[w] == -1) {
+            tarjan_scc(w, g, index, low, stack, on_stack, next_index, sccs);
+            low[v] = std::min(low[v], low[w]);
+        } else if (on_stack[w]) {
+            low[v] = std::min(low[v], index[w]);
+        }
+    }
+    if (low[v] != index[v]) return;
+    std::vector<int> comp;
+    for (;;) {
+        const int w = stack.back();
+        stack.pop_back();
+        on_stack[w] = 0;
+        comp.push_back(w);
+        if (w == v) break;
+    }
+    if (comp.size() > 1) sccs.push_back(std::move(comp));
+}
+
+// Архитектурный обзор: модули по каталогам, связи между ними, циклы,
+// точки входа и файлы сборки. Это ответ на вопрос «как проект устроен»,
+// который обычная карта файлов даёт только косвенно.
+ToolResult arch_result(const std::vector<FileEntry>& files,
+                       const std::vector<std::vector<int>>& edges,
+                       const ScanStats& st, long long max_chars, int depth,
+                       bool json) {
+    depth = std::max(1, std::min(3, depth));
+    std::map<std::string, int> mod_index;
+    std::vector<std::string> mod_names;
+    std::vector<int> file_mod(files.size(), 0);
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::string name = module_of(files[i].rel, depth);
+        auto it = mod_index.find(name);
+        if (it == mod_index.end()) {
+            const int id = (int)mod_names.size();
+            mod_index[name] = id;
+            mod_names.push_back(name);
+            file_mod[i] = id;
+        } else {
+            file_mod[i] = it->second;
+        }
+    }
+    const int nmod = (int)mod_names.size();
+    std::vector<int> mod_files(nmod, 0);
+    for (size_t i = 0; i < files.size(); ++i) ++mod_files[file_mod[i]];
+
+    std::map<std::pair<int, int>, int> links;
+    for (size_t i = 0; i < edges.size(); ++i)
+        for (int j : edges[i])
+            if (file_mod[i] != file_mod[j])
+                ++links[{file_mod[i], file_mod[j]}];
+    std::vector<int> fan_out(nmod, 0), fan_in(nmod, 0);
+    std::vector<std::vector<int>> mg(nmod);
+    for (const auto& kv : links) {
+        fan_out[kv.first.first] += kv.second;
+        fan_in[kv.first.second] += kv.second;
+        mg[kv.first.first].push_back(kv.first.second);
+    }
+
+    std::vector<int> index(nmod, -1), low(nmod, 0), stack;
+    std::vector<char> on_stack(nmod, 0);
+    std::vector<std::vector<int>> sccs;
+    int next_index = 0;
+    for (int v = 0; v < nmod; ++v)
+        if (index[v] == -1)
+            tarjan_scc(v, mg, index, low, stack, on_stack, next_index, sccs);
+    for (auto& c : sccs)
+        std::sort(c.begin(), c.end(),
+                  [&](int l, int r) { return mod_names[l] < mod_names[r]; });
+    std::sort(sccs.begin(), sccs.end(), [&](const auto& l, const auto& r) {
+        return mod_names[l[0]] < mod_names[r[0]];
+    });
+
+    std::vector<std::string> entry, build;
+    for (const auto& fe : files) {
+        const std::string base =
+            lower_ascii(fs::path(fe.rel).filename().string());
+        const std::string ext = ext_of(fe.rel);
+        bool is_entry = starts_with(base, "main.");
+        for (const auto& s : fe.symbols)
+            if (lower_ascii(s.name) == "main") is_entry = true;
+        if (is_entry) entry.push_back(fe.rel);
+        if (base == "cmakelists.txt" || base == "makefile" ||
+            ext == ".cmake" || base == "meson.build" ||
+            base == "cargo.toml" || base == "pyproject.toml" ||
+            base == "build.sh")
+            build.push_back(fe.rel);
+    }
+    std::sort(entry.begin(), entry.end());
+    std::sort(build.begin(), build.end());
+
+    std::vector<int> mods(nmod);
+    std::iota(mods.begin(), mods.end(), 0);
+    std::sort(mods.begin(), mods.end(), [&](int l, int r) {
+        if (mod_files[l] != mod_files[r]) return mod_files[l] > mod_files[r];
+        return mod_names[l] < mod_names[r];
+    });
+    std::vector<std::pair<std::pair<int, int>, int>> edge_list(
+        links.begin(), links.end());
+    std::sort(edge_list.begin(), edge_list.end(),
+              [&](const auto& l, const auto& r) {
+                  if (l.second != r.second) return l.second > r.second;
+                  if (l.first.first != r.first.first)
+                      return mod_names[l.first.first] <
+                             mod_names[r.first.first];
+                  return mod_names[l.first.second] < mod_names[r.first.second];
+              });
+
+    if (json) {
+        std::vector<Json> ments, eents;
+        std::vector<std::string> mtexts, etexts;
+        for (int m : mods) {
+            Json e = Json::object();
+            e.set("path", Json(mod_names[m]));
+            e.set("files", Json((long long)mod_files[m]));
+            e.set("fan_in", Json((long long)fan_in[m]));
+            e.set("fan_out", Json((long long)fan_out[m]));
+            mtexts.push_back(e.dump());
+            ments.push_back(std::move(e));
+        }
+        for (const auto& kv : edge_list) {
+            Json e = Json::object();
+            e.set("from", Json(mod_names[kv.first.first]));
+            e.set("to", Json(mod_names[kv.first.second]));
+            e.set("count", Json((long long)kv.second));
+            etexts.push_back(e.dump());
+            eents.push_back(std::move(e));
+        }
+        size_t used = 256;
+        size_t shown_m = 0;
+        for (const auto& t : mtexts) {
+            if (used + t.size() + 1 + 128 > (size_t)max_chars) break;
+            used += t.size() + 1;
+            ++shown_m;
+        }
+        size_t shown_e = 0;
+        for (const auto& t : etexts) {
+            if (used + t.size() + 1 + 128 > (size_t)max_chars) break;
+            used += t.size() + 1;
+            ++shown_e;
+        }
+        Json arr_m = Json::array();
+        for (size_t k = 0; k < shown_m; ++k)
+            arr_m.push_back(std::move(ments[k]));
+        Json arr_e = Json::array();
+        for (size_t k = 0; k < shown_e; ++k)
+            arr_e.push_back(std::move(eents[k]));
+        Json cyc = Json::array();
+        for (size_t k = 0; k < sccs.size() && k < 8; ++k) {
+            Json c = Json::array();
+            for (int m : sccs[k]) c.push_back(Json(mod_names[m]));
+            cyc.push_back(std::move(c));
+        }
+        Json ent = Json::array();
+        for (size_t k = 0; k < entry.size() && k < 8; ++k)
+            ent.push_back(Json(entry[k]));
+        Json bld = Json::array();
+        for (size_t k = 0; k < build.size() && k < 8; ++k)
+            bld.push_back(Json(build[k]));
+        Json stats = Json::object();
+        stats.set("modules", Json((long long)nmod));
+        stats.set("files", Json((long long)files.size()));
+        stats.set("links", Json((long long)links.size()));
+        stats.set("edges", Json((long long)edge_list.size()));
+        stats.set("cycles", Json((long long)sccs.size()));
+        stats.set("cache", Json((long long)st.cache_hits));
+        stats.set("ast", Json((long long)st.ast_ok));
+        stats.set("text", Json((long long)st.text_fallback));
+        stats.set("truncated",
+                  Json(shown_m < ments.size() || shown_e < eents.size()));
+        Json root_json = Json::object();
+        root_json.set("version", Json(1LL));
+        root_json.set("mode", Json(std::string("arch")));
+        root_json.set("depth", Json((long long)depth));
+        root_json.set("stats", std::move(stats));
+        root_json.set("modules", std::move(arr_m));
+        root_json.set("edges", std::move(arr_e));
+        root_json.set("cycles", std::move(cyc));
+        root_json.set("entry", std::move(ent));
+        root_json.set("build", std::move(bld));
+        return {root_json.dump(), false};
+    }
+
+    std::ostringstream head;
+    head << "[repo map] arch: modules=" << nmod << " files=" << files.size()
+         << " links=" << links.size() << " depth=" << depth
+         << " cache=" << st.cache_hits << " ast=" << st.ast_ok
+         << " text=" << st.text_fallback << "\n";
+    std::string out = head.str();
+    auto add_line = [&](const std::string& l) {
+        if (out.size() + l.size() + 120 > (size_t)max_chars) return false;
+        out += l;
+        return true;
+    };
+    add_line("modules (files, in/out):\n");
+    for (int m : mods) {
+        if (!add_line(" " + mod_names[m] + " files=" +
+                      std::to_string(mod_files[m]) + " in=" +
+                      std::to_string(fan_in[m]) + " out=" +
+                      std::to_string(fan_out[m]) + "\n"))
+            break;
+    }
+    add_line("edges:\n");
+    for (const auto& kv : edge_list) {
+        if (!add_line(" " + mod_names[kv.first.first] + " -> " +
+                      mod_names[kv.first.second] + ": " +
+                      std::to_string(kv.second) + "\n"))
+            break;
+    }
+    if (!sccs.empty()) {
+        add_line("cycles:\n");
+        for (size_t k = 0; k < sccs.size() && k < 8; ++k) {
+            std::string line = " ";
+            for (size_t x = 0; x < sccs[k].size(); ++x) {
+                if (x) line += " <-> ";
+                line += mod_names[sccs[k][x]];
+            }
+            if (!add_line(line + "\n")) break;
+        }
+    }
+    if (!entry.empty()) {
+        std::string line = "entry:";
+        for (size_t k = 0; k < entry.size() && k < 8; ++k)
+            line += " " + entry[k];
+        add_line(line + "\n");
+    }
+    if (!build.empty()) {
+        std::string line = "build:";
+        for (size_t k = 0; k < build.size() && k < 8; ++k)
+            line += " " + build[k];
+        add_line(line + "\n");
+    }
+    return {out, false};
+}
+
 } // namespace
 
 double repo_path_rank_weight(const std::string& rel) {
@@ -1236,6 +1494,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     if (depth < 1) depth = 1;
     if (depth > 5) depth = 5;
     const std::string format = lower_ascii(json_string(a, "format", "text"));
+    const std::string mode = lower_ascii(json_string(a, "mode", "map"));
 
     std::error_code ec;
     fs::path rootp = fs::weakly_canonical(fs::path(root), ec);
@@ -1374,6 +1633,10 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         }
         return {out, false};
     }
+
+    if (mode == "arch")
+        return arch_result(files, edges, st, max_chars, (int)depth,
+                           format == "json");
 
     std::vector<double> rank = rank_files(files, edges, query);
     // Прикладной код важнее скриптов/тестов при том же графе ссылок.
