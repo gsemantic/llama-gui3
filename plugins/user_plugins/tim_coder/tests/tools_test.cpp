@@ -479,8 +479,8 @@ int main() {
         check(!m1.is_error, "repo_map ok");
         check(m1.text.find("src/main.cpp") != std::string::npos,
               "repo_map lists main.cpp");
-        check(m1.text.find("main:f@2") != std::string::npos,
-              "repo_map shows the main symbol");
+        check(m1.text.find("main:f@2-4") != std::string::npos,
+              "repo_map shows the main symbol with its line range");
         check(m1.text.find("helper:f@2") != std::string::npos,
               "repo_map shows helper");
         check(m1.text.find("README.md") != std::string::npos,

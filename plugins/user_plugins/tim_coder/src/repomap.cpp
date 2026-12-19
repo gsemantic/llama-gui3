@@ -1145,6 +1145,13 @@ std::string render_symbols(const FileEntry& fe, size_t max_syms) {
         out += kind_mark(v[i]->kind);
         out += '@';
         out += std::to_string(v[i]->line);
+        // Диапазон для функций: по нему видно, какой файл читать целиком,
+        // а какой — только длинную функцию.
+        if ((v[i]->kind == "function" || v[i]->kind == "method") &&
+            v[i]->end_line > v[i]->line) {
+            out += '-';
+            out += std::to_string(v[i]->end_line);
+        }
     }
     return out;
 }
