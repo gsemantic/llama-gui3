@@ -84,6 +84,52 @@ void warn_duplicates(const std::vector<std::string>& names, const char* what) {
 void CloudServicesDialog::render_model_registry() {
     bool changed = false;
 
+    /* Полный результат проверки для tooltip: в широкий столбец он всё
+     * равно может не влезть, а подробности терять не хочется. */
+    const auto check_details = [this](const std::string& id) -> std::string {
+        std::lock_guard<std::mutex> lk(model_check_mutex_);
+        const auto it = model_check_map_.find(id);
+        if (it == model_check_map_.end()) return {};
+        const ModelCheckResult& r = it->second;
+        switch (r.state) {
+            case ModelCheckResult::Checking:
+                return "проверка...";
+            case ModelCheckResult::Ok:
+                return "OK, " + std::to_string(r.latency_ms) + " ms" +
+                       (r.anonymous_ok ? " (без ключа)" : "");
+            case ModelCheckResult::Fail: {
+                std::string text = "FAIL";
+                if (r.http_code != 0) {
+                    text += " HTTP " + std::to_string(r.http_code);
+                }
+                if (!r.error.empty()) text += ": " + r.error;
+                return text;
+            }
+            default:
+                return {};
+        }
+    };
+
+    /* Короткая метка результата проверки доступности рядом с моделью. */
+    const auto check_badge = [this](const std::string& id) -> std::string {
+        std::lock_guard<std::mutex> lk(model_check_mutex_);
+        const auto it = model_check_map_.find(id);
+        if (it == model_check_map_.end()) return {};
+        switch (it->second.state) {
+            case ModelCheckResult::Checking:
+                return "  [checking...]";
+            case ModelCheckResult::Ok:
+                return "  [OK " + std::to_string(it->second.latency_ms) + " ms]";
+            case ModelCheckResult::Fail: {
+                std::string err = it->second.error;
+                if (err.size() > 40) err = err.substr(0, 40);
+                return "  [FAIL: " + err + "]";
+            }
+            default:
+                return {};
+        }
+    };
+
     /* Вкладка следует за провайдером из «Подключения»: пользователь только
      * что выбрал SubQ и ждёт модели SubQ, а не Agnes из прошлой сессии. */
     const std::string connection_provider = provider_name_buf_;
@@ -136,6 +182,46 @@ void CloudServicesDialog::render_model_registry() {
     ImGui::SameLine();
     ImGui::TextDisabled("(настройки выбранной модели — справа)");
 
+    /* Список моделей провайдера загружается в «Подключении», но нужен
+     * именно здесь: без него вкладка «Изображения» выглядит пустой. */
+    const bool models_for_this_provider =
+        models_loaded_ && registry_provider_ == connection_provider;
+    if (!connection_provider.empty() &&
+        registry_provider_ == connection_provider) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(models_loading_);
+        if (ImGui::SmallButton(models_loaded_
+                                  ? "Обновить список##registry_load"
+                                  : "Загрузить список##registry_load")) {
+            fetch_models();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "Загрузить модели провайдера из «Подключения».\n"
+                "После этого они появятся слева для добавления в реестр.");
+        }
+    }
+    if (models_for_this_provider) {
+        int image_count = 0;
+        int chat_count = 0;
+        for (const auto& id : model_list_) {
+            if (model_is_image(id)) {
+                ++image_count;
+            } else if (is_chat_model_id(id)) {
+                ++chat_count;
+            }
+        }
+        ImGui::TextDisabled(
+            "Загружено от провайдера: %d (текст %d, изображения %d). "
+            "Строки «(из провайдера)» слева добавляются кликом.",
+            static_cast<int>(model_list_.size()), chat_count, image_count);
+    } else {
+        ImGui::TextDisabled(
+            "Список моделей провайдера не загружен: нажмите «Загрузить "
+            "список».");
+    }
+
     std::vector<int> visible;
     for (int i = 0; i < static_cast<int>(routing_edit_.models.size()); ++i) {
         const auto& model = routing_edit_.models[i];
@@ -159,8 +245,11 @@ void CloudServicesDialog::render_model_registry() {
         render_registry_providers();
     }
 
+    /* Ширина списка тянется за правую границу (ImGuiChildFlags_ResizeX):
+     * длинные id и результаты проверки не помещаются в фиксированные 260px.
+     * Размер сохраняется в imgui.ini, правый столбец занимает остаток. */
     ImGui::BeginChild("##registry_list", ImVec2(260.0f, 360.0f),
-                      ImGuiChildFlags_Borders);
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     if (ImGui::Button("+ Добавить модель##registry_add")) {
         add_model_kind_ = registry_mode_;
         add_model_provider_ = -1;
@@ -185,6 +274,20 @@ void CloudServicesDialog::render_model_registry() {
             "Диалог добавления модели: вид (текст/изображение), провайдер,\n"
             "id модели и логическое имя.");
     }
+    if (registry_mode_ == 1) {
+        ImGui::BeginDisabled(checking_);
+        if (ImGui::SmallButton(checking_
+                                  ? "Проверка..."
+                                  : "Проверить image-модели...##registry_check_image")) {
+            show_image_check_confirm_ = true;
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(
+                "Реальный запрос генерации по каждой image-модели.\n"
+                "Платно: провайдер создаст по одному изображению.");
+        }
+    }
     ImGui::Separator();
 
     if (visible.empty()) {
@@ -193,13 +296,20 @@ void CloudServicesDialog::render_model_registry() {
     for (int idx : visible) {
         const auto& model = routing_edit_.models[idx];
         ImGui::PushID(idx);
-        const std::string label = model.name + "##registry_entry";
+        const std::string label =
+            model.name + check_badge(model.model_id) + "##registry_entry";
         if (ImGui::Selectable(label.c_str(), registry_selected_ == idx)) {
             registry_selected_ = idx;
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s / %s", model.provider.c_str(),
-                              model.model_id.c_str());
+            const std::string details = check_details(model.model_id);
+            if (details.empty()) {
+                ImGui::SetTooltip("%s / %s", model.provider.c_str(),
+                                  model.model_id.c_str());
+            } else {
+                ImGui::SetTooltip("%s / %s\n%s", model.provider.c_str(),
+                                  model.model_id.c_str(), details.c_str());
+            }
         }
         ImGui::PopID();
     }
@@ -208,20 +318,23 @@ void CloudServicesDialog::render_model_registry() {
      * Показываются только когда реестр смотрит на ТО ЖЕ подключение, чей
      * список загружен: иначе чужая модель выдавалась бы за эту. */
     if (models_loaded_ && registry_provider_ == connection_provider) {
-        auto& catalog = core::ModelCatalog::instance();
-        catalog.ensure_loaded();
+        core::ModelCatalog::instance().ensure_loaded();
         for (const auto& id : model_list_) {
             if (registry_has_model_id(routing_edit_, registry_provider_, id)) {
                 continue;
             }
-            const auto info = catalog.lookup(endpoint_url_buf_, id);
-            const bool is_image = core::looks_like_image_model(id) ||
-                                  (info.found && info.image_output);
+            const bool is_image = model_is_image(id);
             if ((registry_mode_ == 1) != is_image) continue;
             if (registry_mode_ == 0 && !is_chat_model_id(id)) continue;
 
             ImGui::PushID(("fetched_" + id).c_str());
-            const std::string label = id + "  (из провайдера)##fetched";
+            std::string label = id;
+            const auto task = model_task_map_.find(id);
+            if (task != model_task_map_.end() && !task->second.empty()) {
+                label += "  [" + task->second + "]";
+            }
+            label += check_badge(id);
+            label += "  (из провайдера)##fetched";
             if (ImGui::Selectable(label.c_str(), false)) {
                 if (!provider_exists(routing_edit_, registry_provider_)) {
                     core::RoutingProvider provider;
@@ -250,6 +363,14 @@ void CloudServicesDialog::render_model_registry() {
                 registry_selected_ =
                     static_cast<int>(routing_edit_.models.size()) - 1;
                 changed = true;
+            }
+            if (ImGui::IsItemHovered()) {
+                const std::string details = check_details(id);
+                if (details.empty()) {
+                    ImGui::SetTooltip("%s", id.c_str());
+                } else {
+                    ImGui::SetTooltip("%s\n%s", id.c_str(), details.c_str());
+                }
             }
             ImGui::PopID();
         }
@@ -823,7 +944,7 @@ void CloudServicesDialog::render_registry_dialogs() {
         if (ImGui::Button("Сохранить", ImVec2(120.0f, 0.0f))) {
             const std::string name = trim_copy(provider_dialog_name_);
             const std::string endpoint =
-                core::normalize_api_base_url(provider_dialog_endpoint_);
+                core::normalize_provider_endpoint(provider_dialog_endpoint_);
             bool duplicate = false;
             for (int i = 0;
                  i < static_cast<int>(routing_edit_.providers.size()); ++i) {
@@ -982,14 +1103,42 @@ void CloudServicesDialog::render_registry_dialogs() {
         ImGui::InputText("##add_model_id", add_model_id_buf_,
                          sizeof(add_model_id_buf_));
         InputTextContextMenu();
-        if (!model_list_.empty()) {
-            ImGui::Text("Из списка:");
+        int matching_loaded = 0;
+        for (const auto& id : model_list_) {
+            /* Список уже загруженного провайдера, но только того вида,
+             * который сейчас добавляем: image-модель не должна
+             * предлагаться для текста и наоборот. */
+            if (add_model_kind_ == 1 ? model_is_image(id)
+                                     : is_chat_model_id(id)) {
+                ++matching_loaded;
+            }
+        }
+        if (model_list_.empty()) {
+            ImGui::TextDisabled(
+                "Список пуст: загрузите модели провайдера в «Подключении» "
+                "или кнопкой «Загрузить список» на вкладке «Модели».");
+        } else if (matching_loaded == 0) {
+            ImGui::TextDisabled(
+                "Среди загруженных моделей нет подходящих для вида «%s».",
+                add_model_kind_ == 1 ? "изображение" : "текст");
+        } else {
+            ImGui::Text("Из списка (%d):", matching_loaded);
             ImGui::SameLine(160);
             ImGui::SetNextItemWidth(320.0f);
             if (ImGui::BeginCombo("##add_model_id_pick",
                                   "Выберите из загруженных...")) {
                 for (const auto& id : model_list_) {
-                    if (ImGui::Selectable(id.c_str(), false)) {
+                    if (add_model_kind_ == 1) {
+                        if (!model_is_image(id)) continue;
+                    } else if (!is_chat_model_id(id)) {
+                        continue;
+                    }
+                    std::string label = id;
+                    const auto task = model_task_map_.find(id);
+                    if (task != model_task_map_.end() && !task->second.empty()) {
+                        label += "  [" + task->second + "]";
+                    }
+                    if (ImGui::Selectable(label.c_str(), false)) {
                         std::strncpy(add_model_id_buf_, id.c_str(),
                                      sizeof(add_model_id_buf_) - 1);
                         add_model_id_buf_[sizeof(add_model_id_buf_) - 1] = '\0';
@@ -1095,6 +1244,34 @@ void CloudServicesDialog::render_registry_dialogs() {
                 settings_modified_ = true;
                 ImGui::CloseCurrentPopup();
             }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
+    // ------------------------------------------ проверка image-моделей
+    if (show_image_check_confirm_) {
+        ImGui::OpenPopup("Проверка image-моделей##registry_check_image");
+        show_image_check_confirm_ = false;
+    }
+    if (ImGui::BeginPopupModal("Проверка image-моделей##registry_check_image",
+                               nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(
+            "Будет выполнен реальный запрос генерации по каждой image-модели "
+            "провайдера.");
+        ImGui::TextColored(
+            ImVec4(1.0f, 0.7f, 0.0f, 1.0f),
+            "Каждый запрос создаёт изображение и тарифицируется провайдером.");
+        ImGui::TextDisabled(
+            "Это единственный способ проверить модель целиком: endpoint, "
+            "ключ и приём параметров.\nРезультат появится в списке слева.");
+        ImGui::Separator();
+        if (ImGui::Button("Проверить", ImVec2(120.0f, 0.0f))) {
+            start_image_model_checks();
+            ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {

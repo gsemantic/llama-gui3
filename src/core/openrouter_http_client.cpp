@@ -77,6 +77,10 @@ void OpenRouterHttpClient::set_base_url(const std::string& url) {
     };
     strip_trailing();
 
+    /* Cloudflare: единственная OpenAI-совместимая база — /ai/v1, даже если
+     * в настройках сохранён нативный /ai/run/@cf/.... */
+    base_url_ = cloudflare_api_base(base_url_);
+
     if (base_url_.empty()) {
         base_url_ = "https://openrouter.ai/api/v1";
     }

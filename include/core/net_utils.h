@@ -67,6 +67,102 @@ inline std::string normalize_api_base_url(const std::string& url) {
 }
 
 /**
+ * @brief true для endpoint'ов Cloudflare Workers AI (api.cloudflare.com).
+ */
+inline bool is_cloudflare_ai_url(const std::string& url) {
+    std::string host = url_host(url);
+    for (auto& c : host) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return host == "api.cloudflare.com";
+}
+
+/**
+ * @brief ID аккаунта из пути Cloudflare `/accounts/<id>/...`.
+ */
+inline std::string cloudflare_account_id(const std::string& url) {
+    static const char* const kMarker = "/accounts/";
+    const std::size_t pos = url.find(kMarker);
+    if (pos == std::string::npos) return {};
+    const std::size_t begin = pos + std::strlen(kMarker);
+    const std::size_t end = url.find_first_of("/?#", begin);
+    return url.substr(begin, end == std::string::npos ? std::string::npos
+                                                     : end - begin);
+}
+
+/**
+ * @brief Origin Cloudflare (`https://api.cloudflare.com`) или пустая строка.
+ */
+inline std::string cloudflare_origin(const std::string& url) {
+    const std::size_t scheme = url.find("://");
+    if (scheme == std::string::npos) return {};
+    const std::size_t host_end = url.find('/', scheme + 3);
+    return host_end == std::string::npos ? url : url.substr(0, host_end);
+}
+
+/**
+ * @brief OpenAI-совместимая база Cloudflare Workers AI.
+ *
+ * Инференс у Cloudflare живёт только под `/ai/v1`:
+ * `.../ai/v1/chat/completions`. Пользователи вставляют и нативный
+ * `/ai/run/@cf/...`, и `/ai/v1`, и просто `/ai`; всё это сводится к одной базе.
+ * Не-Cloudflare URL возвращается без изменений.
+ */
+inline std::string cloudflare_api_base(const std::string& url) {
+    if (!is_cloudflare_ai_url(url)) return url;
+    const std::string account = cloudflare_account_id(url);
+    const std::string origin = cloudflare_origin(url);
+    if (account.empty() || origin.empty()) return url;
+    return origin + "/client/v4/accounts/" + account + "/ai/v1";
+}
+
+/**
+ * @brief Каталог моделей Cloudflare.
+ *
+ * `GET /ai/v1/models` у Cloudflare отсутствует (405): каталог отдаёт
+ * `/ai/models/search`. Нативный ответ содержит `result[].name` (id модели),
+ * `task.name` (Text Generation, Text-to-Image, ...) и `properties`
+ * (context_window) — по task загрузчик отличает image-модели от чатовых.
+ */
+inline std::string cloudflare_models_url(const std::string& url,
+                                         int per_page = 100,
+                                         int page = 1) {
+    if (!is_cloudflare_ai_url(url)) return url;
+    const std::string account = cloudflare_account_id(url);
+    const std::string origin = cloudflare_origin(url);
+    if (account.empty() || origin.empty()) return url;
+    return origin + "/client/v4/accounts/" + account +
+           "/ai/models/search?per_page=" + std::to_string(per_page) +
+           "&page=" + std::to_string(page);
+}
+
+/**
+ * @brief URL нативного inference Cloudflare для конкретной модели.
+ *
+ * Нужен там, где OpenAI-совместимого аналога нет (например, генерация
+ * изображений): `.../ai/run/<model>`.
+ */
+inline std::string cloudflare_run_url(const std::string& url,
+                                      const std::string& model) {
+    if (!is_cloudflare_ai_url(url) || model.empty()) return url;
+    const std::string account = cloudflare_account_id(url);
+    const std::string origin = cloudflare_origin(url);
+    if (account.empty() || origin.empty()) return url;
+    std::string name = model;
+    while (!name.empty() && name.front() == '/') name.erase(0, 1);
+    return origin + "/client/v4/accounts/" + account + "/ai/run/" + name;
+}
+
+/**
+ * @brief Каноническая база API провайдера для хранения в профиле.
+ *
+ * Снимает хвост chat/completions и приводит Cloudflare к /ai/v1.
+ */
+inline std::string normalize_provider_endpoint(const std::string& url) {
+    return cloudflare_api_base(normalize_api_base_url(url));
+}
+
+/**
  * @brief true если URL указывает на локальный (loopback) адрес.
  *
  * Используется для обхода SOCKS/Tor-прокси: Tor не может (и не должен)

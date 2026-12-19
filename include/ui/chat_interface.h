@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <shared_mutex>
@@ -59,6 +60,23 @@ public:
     // Отправка сообщения программно (как если бы ввёл пользователь).
     // Используется системой плагинов (host API chat_send_message).
     bool submit_message(const std::string& content);
+
+    /* --- Вопрос агента прямо в ленте чата ---
+     *
+     * host_dialog_input для не-парольных запросов приходит сюда вместо
+     * модального окна: вопрос рисуется в чате, нумерованные варианты
+     * становятся кнопками, свой ответ набирается в поле под вопросом.
+     * callback вызывается РОВНО один раз из UI-потока: с ответом или ""
+     * при отмене. Потокобезопасно (зовётся из потока агента). */
+    bool show_inline_prompt(const std::string& title,
+                            const std::string& message,
+                            const std::string& default_value,
+                            std::function<void(const std::string&)> callback);
+    // Есть ли неотвеченный вопрос (блокирует отправку новых сообщений).
+    bool has_inline_prompt() const;
+    // Ответить "" на все вопросы (кнопка «Остановить»): агент не должен
+    // висеть в ожидании диалога после отмены хода.
+    void cancel_inline_prompts();
 
     // File attachments
     void add_file_attachment(const std::string& file_path);
@@ -223,6 +241,7 @@ private:
     void render_typing_indicator();
     void render_rag_mini_indicator();
     void render_agent_mode_selector();
+    void render_inline_prompt();
 
     void send_message();
     void send_message_via_openrouter();
@@ -311,6 +330,24 @@ private:
     };
     std::vector<PendingResponse> pending_responses_;
     std::mutex pending_responses_mutex_;
+
+    /* Очередь вопросов агента. Заполняется из потока агента
+     * (show_inline_prompt), разбирается в UI-потоке: только он читает
+     * active_inline_prompt_ и редактирует буфер ввода. */
+    struct InlinePrompt {
+        unsigned long long id = 0;
+        std::string title;
+        std::string message;
+        std::vector<std::string> options;
+        char input_buf[1024] = {0};
+        std::function<void(const std::string&)> callback;
+    };
+    std::deque<InlinePrompt> inline_prompt_queue_;
+    mutable std::mutex inline_prompt_mutex_;
+    InlinePrompt active_inline_prompt_;
+    bool has_active_inline_prompt_ = false;
+    bool inline_prompt_scroll_ = false; // прокрутить к вопросу при появлении
+    unsigned long long next_inline_prompt_id_ = 0;
 
     // References to core components
     StateManager& state_manager_;

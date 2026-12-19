@@ -24,6 +24,8 @@ set(TIM_CODER_SOURCES
     src/plugin_main.cpp
     src/json.cpp
     src/llm.cpp
+    src/rag_policy.cpp
+    src/repomap.cpp
     src/tools.cpp
     src/skills.cpp
     src/toolcall_text.cpp
@@ -118,6 +120,8 @@ if(TIM_CODER_BUILD_TESTS)
     add_executable(tim_coder_tests
         tests/tools_test.cpp
         src/json.cpp
+        src/rag_policy.cpp
+        src/repomap.cpp
         src/tools.cpp
         src/toolcall_text.cpp
         src/compaction.cpp

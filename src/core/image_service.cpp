@@ -610,6 +610,16 @@ ImageResult ImageService::generate(const ImageRequest& request,
     if (!req.model.empty() && req.model != config_.model_id) {
         return fail("bad_model", "unknown model: " + req.model);
     }
+    /* Cloudflare: image-модели живут на нативном /ai/run/<model>, а не на
+     * OpenAI /images/generations. Референс туда не отправляем: у моделей
+     * text-to-image его нет, а тихо проигнорировать значило бы соврать. */
+    const bool cloudflare_native =
+        !result.model.empty() && is_cloudflare_ai_url(config_.endpoint_url) &&
+        !cloudflare_account_id(config_.endpoint_url).empty();
+    if (cloudflare_native && !req.reference.empty()) {
+        return fail("bad_request",
+                    "image editing is not supported by Cloudflare models");
+    }
     if (config_.api_key.empty()) {
         return fail("disabled", "API key is not configured");
     }
@@ -697,9 +707,20 @@ ImageResult ImageService::generate(const ImageRequest& request,
     }
 
     ImageHttpRequest http;
-    http.url = images_endpoint(config_.endpoint_url);
     http.post = true;
-    http.body = build_request_body(req, result.model);
+    if (cloudflare_native) {
+        http.url = cloudflare_run_url(config_.endpoint_url, result.model);
+        json body;
+        std::string prompt = req.prompt;
+        if (!req.negative_prompt.empty()) {
+            prompt += "\n\nAvoid: " + req.negative_prompt;
+        }
+        body["prompt"] = prompt;
+        http.body = body.dump();
+    } else {
+        http.url = images_endpoint(config_.endpoint_url);
+        http.body = build_request_body(req, result.model);
+    }
     http.content_type = "application/json";
     http.authorization = "Bearer " + config_.api_key;
     http.timeout_ms = config_.timeout_ms;
@@ -720,48 +741,89 @@ ImageResult ImageService::generate(const ImageRequest& request,
                               provider_error_message(response.body));
     }
 
-    const json j = json::parse(response.body, nullptr, false);
-    if (j.is_discarded() || !j.is_object() || !j.contains("data") ||
-        !j["data"].is_array() || j["data"].empty()) {
-        return fail("provider_error",
-                    "unexpected provider response: " +
-                        truncate(trim(response.body), kMaxErrorBodyChars));
-    }
-
-    int index = 0;
-    for (const auto& item : j["data"]) {
-        if (cancel && cancel->load()) return fail("cancelled", "cancelled");
+    if (cloudflare_native) {
         std::string bytes;
-        bool have = false;
-        /* b64_json проверяется на НЕПУСТОТУ: Agnes присылает ключ со
-         * значением "", а настоящий результат кладёт в url. Пустая строка
-         * декодируется «успешно» в ноль байт, и без этой проверки валидная
-         * ссылка игнорировалась, а наружу выходило «не изображение». */
-        if (item.is_object() && item.contains("b64_json") &&
-            item["b64_json"].is_string()) {
-            const std::string encoded = item["b64_json"].get<std::string>();
-            if (!encoded.empty()) {
-                if (!base64_decode(encoded, bytes)) {
-                    return fail("provider_error", "provider returned invalid base64 image");
+        if (!response.body.empty() &&
+            !detect_image_mime(response.body).empty()) {
+            /* Часть моделей отдаёт готовые байты PNG/JPEG. */
+            bytes = response.body;
+        } else {
+            /* Остальные — JSON-конверт: {"result":{"image":"<base64>"}}.
+             * image у Cloudflare лежит в result, но принимаем и верхний
+             * уровень: модели/обёртки расходятся. */
+            const json j = json::parse(response.body, nullptr, false);
+            std::string encoded;
+            if (!j.is_discarded() && j.is_object()) {
+                if (j.contains("result") && j["result"].is_object() &&
+                    j["result"].contains("image") &&
+                    j["result"]["image"].is_string()) {
+                    encoded = j["result"]["image"].get<std::string>();
+                } else if (j.contains("image") && j["image"].is_string()) {
+                    encoded = j["image"].get<std::string>();
+                } else if (j.contains("result") && j["result"].is_string()) {
+                    encoded = j["result"].get<std::string>();
                 }
-                have = true;
+            }
+            if (!encoded.empty() && !base64_decode(encoded, bytes)) {
+                return fail("provider_error",
+                            "provider returned invalid base64 image");
             }
         }
-        if (!have && item.is_object() && item.contains("url") &&
-            item["url"].is_string()) {
-            const std::string url = item["url"].get<std::string>();
-            if (!url.empty()) {
-                if (!fetch_image(url, bytes, cancel, result)) {
-                    return result;
-                }
-                have = true;
-            }
+        if (bytes.empty()) {
+            return fail("provider_error",
+                        "unexpected provider response: " +
+                            truncate(trim(response.body), kMaxErrorBodyChars));
         }
-        if (!have) continue;
-        if (!save_image(dir.string(), stem, index, req, result.model, bytes, result)) {
+        if (!save_image(dir.string(), stem, 0, req, result.model, bytes,
+                        result)) {
             return result;
         }
-        ++index;
+    } else {
+        const json j = json::parse(response.body, nullptr, false);
+        if (j.is_discarded() || !j.is_object() || !j.contains("data") ||
+            !j["data"].is_array() || j["data"].empty()) {
+            return fail("provider_error",
+                        "unexpected provider response: " +
+                            truncate(trim(response.body), kMaxErrorBodyChars));
+        }
+
+        int index = 0;
+        for (const auto& item : j["data"]) {
+            if (cancel && cancel->load()) return fail("cancelled", "cancelled");
+            std::string bytes;
+            bool have = false;
+            /* b64_json проверяется на НЕПУСТОТУ: Agnes присылает ключ со
+             * значением "", а настоящий результат кладёт в url. Пустая строка
+             * декодируется «успешно» в ноль байт, и без этой проверки валидная
+             * ссылка игнорировалась, а наружу выходило «не изображение». */
+            if (item.is_object() && item.contains("b64_json") &&
+                item["b64_json"].is_string()) {
+                const std::string encoded = item["b64_json"].get<std::string>();
+                if (!encoded.empty()) {
+                    if (!base64_decode(encoded, bytes)) {
+                        return fail("provider_error",
+                                    "provider returned invalid base64 image");
+                    }
+                    have = true;
+                }
+            }
+            if (!have && item.is_object() && item.contains("url") &&
+                item["url"].is_string()) {
+                const std::string url = item["url"].get<std::string>();
+                if (!url.empty()) {
+                    if (!fetch_image(url, bytes, cancel, result)) {
+                        return result;
+                    }
+                    have = true;
+                }
+            }
+            if (!have) continue;
+            if (!save_image(dir.string(), stem, index, req, result.model,
+                            bytes, result)) {
+                return result;
+            }
+            ++index;
+        }
     }
 
     if (result.files.empty()) {

@@ -66,7 +66,7 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 1048576,
+        "context_length": 0,
         "enabled": true,
         "endpoint_url": "https://api.yenisei.ru/v1",
         "free_models_only": false,
@@ -81,18 +81,23 @@
             "agnes",
             "SubQ"
         ],
-        "max_output_tokens": 1024,
+        "max_output_tokens": 0,
         "model_id": "deepseek-flash",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
         "provider_name": "yenisei",
-        "reasoning_budget": 7030,
+        "reasoning_budget": 0,
         "reasoning_enabled": true,
         "recent_models": [
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "deepseek-flash",
                 "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
+                "id": "@cf/qwen/qwen3.8-27b",
+                "provider_name": "cloudflare"
             },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1",
@@ -133,11 +138,6 @@
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 "id": "qwen4-35b-a3b",
                 "provider_name": "Qwen (DashScope)"
-            },
-            {
-                "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "reflection/beam-contributor",
-                "provider_name": "kilo gateway"
             }
         ],
         "saved_providers": [
@@ -195,6 +195,17 @@
                 "timeout_ms": 120000,
                 "top_p": -1.0,
                 "use_tor": false
+            },
+            {
+                "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
+                "max_output_tokens": 0,
+                "model_id": "",
+                "name": "cloudflare",
+                "socks5_proxy_host": "127.0.0.1:9050",
+                "temperature": -1.0,
+                "timeout_ms": 300000,
+                "top_p": -1.0,
+                "use_tor": false
             }
         ],
         "socks5_proxy_host": "127.0.0.1:9050",
@@ -214,7 +225,8 @@
         "tim_coder.escalation_role": "",
         "tim_coder.max_steps": "30",
         "tim_coder.model_role": "",
-        "tim_coder.project_root": "/var/www/amedia",
+        "tim_coder.project_root": "/home/alex/projects/anna/",
+        "tim_coder.rag_policy": "auto",
         "tim_coder.skills_dir": "plugins/tim_coder/skills",
         "tim_coder.textual_tool_calls": "1"
     },
@@ -400,6 +412,62 @@
                 "reasoning": false,
                 "tools": true,
                 "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "@cf/qwen/qwen3.8-27b",
+                "name": "@cf/qwen/qwen3.8-27b",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "cloudflare",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "image",
+                "max_output": 0,
+                "model_id": "@cf/black-forest-labs/flux-1-schnell",
+                "name": "@cf/black-forest-labs/flux-1-schnell",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "cloudflare",
+                "reasoning": false,
+                "tools": false,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "image",
+                "max_output": 0,
+                "model_id": "@cf/black-forest-labs/flux-2-dev",
+                "name": "@cf/black-forest-labs/flux-2-dev",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "cloudflare",
+                "reasoning": false,
+                "tools": false,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "image",
+                "max_output": 0,
+                "model_id": "@cf/deepgram/flux",
+                "name": "@cf/deepgram/flux",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "cloudflare",
+                "reasoning": false,
+                "tools": false,
+                "vision": false
             }
         ],
         "providers": [
@@ -420,6 +488,12 @@
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "name": "yenisei",
                 "timeout_ms": 300000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_CLOUDFLARE",
+                "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
+                "name": "cloudflare",
+                "timeout_ms": 300000
             }
         ],
         "roles": [
@@ -436,7 +510,7 @@
                 "name": "strong"
             },
             {
-                "model": "agnes-image-2.5-flash",
+                "model": "@cf/black-forest-labs/flux-1-schnell",
                 "name": "image"
             }
         ]

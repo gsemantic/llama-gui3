@@ -59,6 +59,18 @@ void ChatInterface::render(bool* visible) {
     // Кнопка закрытия (×) и сворачивания (─) рисуются автоматически ImGui
     if (!ImGui::Begin("Chat", visible, flags)) {
         ImGui::End();
+        /* Чат свёрнут или скрыт, но вопрос агента (ask_user) ждать не
+         * должен: показываем его отдельным окном, пока не ответят.
+         * Иначе поток плагина висел бы до таймаута диалога. */
+        if (has_inline_prompt()) {
+            ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+            const bool open = ImGui::Begin(
+                "Вопрос агента", nullptr,
+                ImGuiWindowFlags_AlwaysAutoResize |
+                    ImGuiWindowFlags_NoCollapse);
+            if (open) render_inline_prompt();
+            ImGui::End();
+        }
         return;
     }
 
@@ -251,6 +263,8 @@ void ChatInterface::render_message_list() {
 
     if (!active_conversation) {
         ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "%s", TR("chat.no_active_conversation"));
+        /* Даже без беседы вопрос агента должен быть виден и отвечаем. */
+        render_inline_prompt();
         ImGui::EndChild();
         return;
     }
@@ -607,6 +621,10 @@ void ChatInterface::render_message_list() {
          * Если он сам ушёл выше, не дёргаем прокрутку (auto_scroll_). */
         if (auto_scroll_) ImGui::SetScrollHereY(1.0f);
     }
+
+    /* Вопрос агента (ask_user) живёт в ленте, а не в модальном окне:
+     * варианты-кнопки и поле своего ответа видны в контексте беседы. */
+    render_inline_prompt();
 
     /* Запоминаем позицию для восстановления после сворачивания окна.
      * Делается ПОСЛЕДНИМ, чтобы в saved_scroll_y_ попало то, что

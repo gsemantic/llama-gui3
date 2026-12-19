@@ -109,6 +109,10 @@ private:
     std::vector<std::string> model_list_;
     std::vector<std::string> filtered_models_;
     std::map<std::string, int> model_context_map_;
+    /* Task из каталога провайдера (Cloudflare: Text Generation,
+     * Text-to-Image, ...). Нужен, чтобы отличить image-модели от чатовых,
+     * когда имя модели ничего не говорит. */
+    std::map<std::string, std::string> model_task_map_;
     char model_search_buf_[256] = "";
     bool models_loaded_ = false;
     bool models_loading_ = false;
@@ -172,6 +176,9 @@ private:
      * имени и явной настройке [image]. Один предикат на список подключения,
      * проверку доступности и реестр. */
     bool is_chat_model_id(const std::string& id) const;
+    /* Генерирует ли модель изображения: по имени, task провайдера или
+     * каталогу models.dev. Используется списком и вкладкой «Изображения». */
+    bool model_is_image(const std::string& id) const;
     std::function<void(std::function<void(const std::string&)>)>
         directory_browse_callback_;
 
@@ -189,6 +196,9 @@ private:
         bool anonymous_ok = false;
     };
     void start_model_checks();
+    /* Проверка image-моделей: реальный запрос генерации по каждой модели
+     * (платно), поэтому вызывается только из диалога подтверждения. */
+    void start_image_model_checks();
     static std::string build_chat_url(const std::string& endpoint_url);
     std::string read_provider_key(const std::string& provider_name,
                                   const std::string& endpoint_url);
@@ -207,6 +217,7 @@ private:
     std::thread check_thread_;
     std::atomic<bool> checking_{false};
     std::atomic<bool> check_cancelled_{false};
+    bool show_image_check_confirm_ = false;
 };
 
 } // namespace ui

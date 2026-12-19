@@ -44,6 +44,12 @@ target_link_libraries(test_image_service PRIVATE core nlohmann_json::nlohmann_js
 target_include_directories(test_image_service PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME ImageService COMMAND test_image_service)
 
+# Сетевые утилиты: Cloudflare отдаёт инференс только под /ai/v1, а каталог
+# моделей — отдельным /ai/models/search (GET /ai/v1/models отвечает 405).
+add_executable(test_net_utils core/test_net_utils.cpp)
+target_include_directories(test_net_utils PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME NetUtils COMMAND test_net_utils)
+
 # Image job (P2): start/wait/cancel поверх ImageService.
 # Поток и отмена проверяются без сети и без плагина.
 add_executable(test_image_job core/test_image_job.cpp)
@@ -256,6 +262,21 @@ add_executable(test_dialog_manager core/test_dialog_manager.cpp)
 target_link_libraries(test_dialog_manager PRIVATE managers)
 target_include_directories(test_dialog_manager PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME DialogManager COMMAND test_dialog_manager)
+
+# Вопрос агента в чате: разбор нумерованных вариантов и ответа по номеру.
+# Функции чистые (без ImGui), поэтому компилируется только один .cpp.
+add_executable(test_inline_prompt
+    core/test_inline_prompt.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/inline_prompt.cpp)
+target_include_directories(test_inline_prompt PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME InlinePrompt COMMAND test_inline_prompt)
+
+# Перехват терминального вывода: tee в терминал + хвост для агента.
+add_executable(test_terminal_log
+    core/test_terminal_log.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/terminal_log.cpp)
+target_include_directories(test_terminal_log PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME TerminalLog COMMAND test_terminal_log)
 
 # Menu Layout Manager tests (модель раскладки и JSON, без рендера)
 add_executable(test_menu_layout core/test_menu_layout.cpp)

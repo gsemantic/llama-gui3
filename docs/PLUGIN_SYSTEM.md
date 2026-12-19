@@ -131,6 +131,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 | Группа | Функции | Описание |
 |---|---|---|
 | Логирование | `log` | Вывод в stderr с префиксом `[Plugin:<имя>]` |
+| Терминал | `terminal_log_read` | Хвост stdout/stderr процесса хоста (append-only, проверять `offsetof`) |
 | Меню | `menu_add`, `menu_add_item`, `menu_add_separator` | Построение меню приложения |
 | Команды | `command_register`, `command_execute` | Команды + горячие клавиши |
 | Окна | `window_register`, `window_set_visible`, `window_is_visible` | Видимость управляется WindowManager приложения |
@@ -139,6 +140,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 | Состояние | `state_get`, `state_set` | In-memory хранилище плагинов |
 | Чат / LLM | `chat_send_message`, `chat_add_message`, `llm_is_connected`, `llm_complete`, `llm_chat_messages`, `llm_chat_stream` | Отправка сообщений, блокирующее и потоковое завершение |
 | Символы | `llm_ast_symbols` | Символы файла через tree-sitter хоста |
+| RAG: источник | `rag_embedding_info` | Локальные ли эмбеддинги (политика free/paid), JSON |
 | RAG | `rag_search`, `rag_process_document`, `rag_embedding`, `rag_index_count`, `rag_build_prompt` | Гибридный поиск, индексация, эмбеддинги (скоуп `app`, легаси) |
 | RAG v2 | `rag_search_ex`, `rag_index_document_ex`, `rag_scope_info`, `rag_scope_remove_document`, `rag_scope_clear`, `rag_scope_flush`, `rag_index_cancel` | Скоупы: изолированный индекс на плагин (append-only, проверять `offsetof`) |
 | Пути | `path_config_dir`, `path_data_dir`, `path_plugins_dir` | Директории приложения |
@@ -180,6 +182,20 @@ else { /* result["symbols"] — массив */ }
 ```
 
 Поле `ast` проверять **обязательно**. Грамматики для `c/cpp/python/rust` линкуются всегда, а для `php/js/css/html` — слабым символом, и если исходников нет, язык молча выпадает из разбора. Без проверки `ast` плагин решит, что файл разобран и символов нет, и потеряет обзор проекта для этих языков без единого сообщения.
+
+### Эмбеддинги: `rag_embedding_info`
+
+- `rag_embedding_info()` — откуда берутся эмбеддинги RAG: `{"ok":true,"local":true,"model":"...","server_url":""}` (malloc'd JSON, освободить через `free_string`).
+- `local=true`, если задана локальная модель эмбеддингов (`rag.embedding_model_path`) или сервер пуст/loopback (`localhost`, `127.0.0.1`, `::1`). Внешний сервер = `local:false`.
+- Настройки `rag.*` принадлежат хосту: `settings_get` отдаёт только custom-настройки, поэтому плагин не может прочитать их сам.
+- Неизвестность (`ok:false`, старое поле отсутствует) плагин обязан трактовать консервативно — как платного провайдера, а не как бесплатного: ошибочная индексация стоит денег.
+
+### Терминал: `terminal_log_read`
+
+- `terminal_log_read(max_chars)` — хвост stdout/stderr процесса хоста (malloc'd строка, освободить через `free_string`; `max_chars <= 0` — значение по умолчанию).
+- Хост перехватывает оба потока прозрачно: вывод по-прежнему виден в терминале (tee), а копия хранится в кольцевом буфере ограниченного размера. Старые строки вытесняются.
+- Зачем: плагин-агент работает внутри GUI-процесса и не видит терминал. Через этот вызов он читает логи запуска, ошибки сервера и сообщения плагинов так же, как человек в консоли.
+- Поле в конце `LlamaHostApi` (append-only): старый хост оставляет указатель нулевым, новый плагин проверяет `offsetof(LlamaHostApi, terminal_log_read) + sizeof` против `api->size`.
 
 ### Отмена потока: `llm_chat_cancel`
 

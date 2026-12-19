@@ -22,6 +22,7 @@
 #include "plugins/plugin_browser.h"
 #include "plugins/plugin_json_util.h"
 #include "core/version.h"
+#include "core/terminal_log.h"
 #include "core/openrouter_client.h"
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
@@ -36,6 +37,7 @@
 #include <nlohmann/json.hpp>
 #include <chrono>
 
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -438,6 +440,21 @@ void host_dialog_input(LlamaPluginHost* host, const char* title,
     if (!pd || !pd->manager) {
         if (callback) callback(user_data, "");
         return;
+    }
+    /* Не-парольный ввод (уточняющий вопрос агента) показываем прямо в
+     * ленте чата: модальное окно в углу с одной строкой неудобно, а
+     * вопрос — часть беседы. Пароль (sudo) остаётся модальным: поле
+     * маскируется и уходит из истории чата. */
+    if (password == 0) {
+        if (auto* ci = pd->manager->subsystems.chat_interface) {
+            ci->show_inline_prompt(
+                title ? title : "", message ? message : "",
+                default_value ? default_value : "",
+                [callback, user_data](const std::string& text) {
+                    if (callback) callback(user_data, text.c_str());
+                });
+            return;
+        }
     }
     auto* dm = pd->manager->subsystems.dialog_manager;
     if (!dm) {
@@ -1952,6 +1969,71 @@ char* host_llm_ast_symbols(LlamaPluginHost* host, const char* path,
 }
 
 /*
+ * host_rag_embedding_info — локальные ли эмбеддинги (append-only).
+ *
+ * Плагин не видит `rag.*` через settings_get (там только custom-настройки),
+ * поэтому решение о стоимости эмбеддингов принимает хост. Локальная модель
+ * или loopback-сервер = бесплатно; внешний сервер = потенциально платно.
+ * Неизвестность плагин обязан трактовать консервативно.
+ */
+char* host_rag_embedding_info(LlamaPluginHost* host)
+{
+    auto* pd = to_pd(host);
+    nlohmann::json out = nlohmann::json::object();
+    auto* settings =
+        pd && pd->manager ? pd->manager->subsystems.settings : nullptr;
+    if (!settings) {
+        out["ok"] = false;
+        out["error"] = "settings unavailable";
+        return strdup(plugin::dump_json_safe(out).c_str());
+    }
+    const auto& rag = settings->rag();
+    const std::string url = rag.embedding_server_url;
+    bool loopback = url.empty();  // пусто = локальная модель/сервер
+    if (!url.empty()) {
+        std::string h = url;
+        const auto scheme = h.find("://");
+        if (scheme != std::string::npos) h = h.substr(scheme + 3);
+        const auto at = h.find('@');
+        if (at != std::string::npos) h = h.substr(at + 1);
+        if (!h.empty() && h.front() == '[') {  // [::1]:8081
+            const auto rb = h.find(']');
+            h = h.substr(1, rb == std::string::npos ? std::string::npos
+                                                   : rb - 1);
+        } else {
+            const auto cut = h.find_first_of(":/?#");
+            if (cut != std::string::npos) h = h.substr(0, cut);
+        }
+        std::transform(h.begin(), h.end(), h.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        loopback = h == "localhost" || h == "127.0.0.1" || h == "::1" ||
+                   h == "0.0.0.0";
+    }
+    const bool has_local_model = !rag.embedding_model_path.empty();
+    out["ok"] = true;
+    out["local"] = has_local_model || loopback;
+    out["model"] = has_local_model
+        ? std::filesystem::path(rag.embedding_model_path).filename().string()
+        : std::string();
+    out["server_url"] = url;
+    return strdup(plugin::dump_json_safe(out).c_str());
+}
+
+/*
+ * host_terminal_log_read — хвост перехваченного stdout/stderr процесса
+ * (append-only). Плагин не имеет доступа к терминалу хоста, а агенту лог
+ * нужен для диагностики: ошибки загрузки, падения сервера, сообщения
+ * плагинов. Возвращается копия в malloc'd строке (освободить free_string).
+ */
+char* host_terminal_log_read(LlamaPluginHost* host, int max_chars)
+{
+    (void)host;
+    const size_t limit = max_chars > 0 ? static_cast<size_t>(max_chars)
+                                      : 12000;
+    return strdup(core::TerminalLog::instance().tail(limit).c_str());
+}
+
+/*
  * plugin_rag_allowed — единственное место, где решается «отвечать ли на
  * rag_*». Живёт в plugin_rag_gate.cpp, а не здесь: в этом файле host_*
  * находятся внутри анонимного namespace, и функция, объявленная в
@@ -2544,6 +2626,14 @@ const LlamaHostApi& host_api_table() {
         /* Редактирование по референсу (append-only): отдельная функция,
          * чтобы старый хост не проигнорировал референс молча. */
         a.image_edit_start = host_image_edit_start;
+
+        /* Сведения об эмбеддере RAG (append-only): плагин не видит rag.*
+         * напрямую и строит политику free/paid по ответу хоста. */
+        a.rag_embedding_info = host_rag_embedding_info;
+
+        /* Лог терминала (append-only): stdout/stderr процесса, который
+         * агент-плагин иначе не видит. */
+        a.terminal_log_read = host_terminal_log_read;
         return a;
     }();
     return api;

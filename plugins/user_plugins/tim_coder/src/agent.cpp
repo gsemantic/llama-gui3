@@ -3,6 +3,7 @@
 #include "compaction.h"
 #include "escalation.h"
 #include "json.h"
+#include "rag_policy.h"
 #include "skills.h"
 #include "toolcall_text.h"
 #include "tools.h"
@@ -56,8 +57,10 @@ std::string base_prompt() {
 Правила:
 - Отвечай кратко и по делу.
 - Чтобы узнать факт о проекте — используй инструменты (read/grep/glob/list), а не догадки.
+- Для первого обзора проекта зови repo_map: это локальная карта (файлы + символы) из кэша, без сети; path/query сужают, max_chars ограничивает контекст. Она дешевле десятков grep/read: по карте видны номера строк, поэтому большие файлы читай диапазонами (offset/limit), а не целиком.
 - Правки вноси через edit/write; перед правкой прочитай файл.
 - Команды запускай через bash.
+- Если нужно увидеть, что приложение печатает в терминал (ошибки запуска, логи плагинов, падение сервера) — читай их инструментом terminal_log (pattern сужает вывод), а не гадай.
 - Не выдумывай содержимое файлов: сначала прочитай.
 - Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
 - Если команда упала: прочитай stderr и код выхода, исправь причину. Не повторяй тот же вызов с мелкими изменениями.
@@ -137,6 +140,7 @@ std::string Agent::run(const std::string& user_message,
         "\nCurrent date: " + today_stamp() +
         "\nbash already runs in the project root; do not cd to /workspace." +
         project_instructions(cfg_.root) +
+        "\n" + rag_policy_hint(cfg_.rag_policy) +
         "\n\nДолговременная память: у тебя есть инструменты memory_search и "
         "memory_index. Используй memory_search, когда пользователь ссылается "
         "на предыдущие задачи/решения/файлы из прошлых сессий, чтобы "
@@ -151,8 +155,19 @@ std::string Agent::run(const std::string& user_message,
         "между запусками приложения в session_state.json." +
         skills_prompt(skills);
     const std::string full_tools = tools_request();
+    // JSON инструментов уходит в запрос отдельно от messages, но занимает
+    // то же окно модели: учитываем его в бюджете сжатия.
+    const long long tools_tokens = estimate_tokens(full_tools);
 
     if (cfg_.log) {
+        std::ostringstream ctx;
+        ctx << "context: window=" << cfg_.context_window
+            << " tokens, max_output=" << cfg_.max_output_tokens
+            << ", tools~" << tools_tokens << " tokens, compaction="
+            << (cfg_.compact_enabled ? "on" : "off")
+            << ", threshold=" << cfg_.compact_threshold
+            << ", keep_turns=" << cfg_.compact_keep_turns;
+        cfg_.log(ctx.str());
         cfg_.log("start: root=" + cfg_.root + ", skills=" +
                  std::to_string(skills.size()));
         cfg_.log("user_message: " + user_message);
@@ -251,6 +266,7 @@ std::string Agent::run(const std::string& user_message,
             CompactConfig cc;
             cc.context_tokens = cfg_.context_window;
             cc.max_output_tokens = cfg_.max_output_tokens;
+            cc.overhead_tokens = tools_tokens;
             cc.threshold = cfg_.compact_threshold;
             cc.keep_recent_turns = cfg_.compact_keep_turns;
             cc.enabled = true;

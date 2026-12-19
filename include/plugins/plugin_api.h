@@ -674,6 +674,44 @@ struct LlamaHostApi {
      * offsetof(LlamaHostApi, image_edit_start) против api->size.
      */
     void* (*image_edit_start)(LlamaPluginHost* host, const char* request_json);
+
+    /* --- Сведения об эмбеддере RAG (append-only, проверка offsetof) ---
+     *
+     * Плагин не видит настройки `rag.*` (они host-owned: settings_get
+     * отдаёт только custom-настройки), поэтому решение «локальные
+     * бесплатные эмбеддинги или внешний провайдер» принимает хост.
+     *
+     * Возвращает malloc'd JSON (освободить free_string):
+     *   {"ok":true,"local":true,"model":"...","server_url":""}
+     * local=true, если задана локальная модель эмбеддингов
+     * (rag.embedding_model_path) или сервер эмбеддингов пуст/loopback
+     * (пустой URL = localhost:8081 по умолчанию). model — имя файла
+     * локальной модели, иначе "". При отказе:
+     *   {"ok":false,"error":"..."}
+     *
+     * Плагин обязан трактовать неизвестность консервативно (как платного
+     * провайдера), а не как бесплатный: ошибочная индексация стоит денег.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, rag_embedding_info) против api->size.
+     */
+    char* (*rag_embedding_info)(LlamaPluginHost* host);
+
+    /* --- Лог терминала (append-only, проверка offsetof) ---
+     *
+     * Возвращает malloc'd хвост перехваченного stdout/stderr процесса
+     * llama-gui (освободить free_string). max_chars <= 0 — размер по
+     * умолчанию; хост всё равно ограничивает ответ своим кольцевым
+     * буфером. Пустая строка — лог пуст.
+     *
+     * Зачем: агент-плагин работает внутри GUI-процесса и не видит
+     * терминал, куда приложение печатает логи и ошибки. Перехват
+     * прозрачен: вывод продолжает идти в терминал.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, terminal_log_read) + sizeof против api->size.
+     */
+    char* (*terminal_log_read)(LlamaPluginHost* host, int max_chars);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

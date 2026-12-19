@@ -125,6 +125,11 @@ extern std::atomic<unsigned long long> g_history_generation;
 void save_history();
 void load_history();
 
+// Обрезать историю до cap сообщений по границе user-хода, не оставляя
+// tool-результат без предшествующего tool_call. Возвращает число удалённых
+// сообщений (0 — история не изменилась).
+size_t trim_history_to_cap(Json& history, size_t cap);
+
 // План текущей задачи (инструмент todo): JSON-массив объектов
 // {"text": "...", "status": "pending|in_progress|done"}. Пустой массив —
 // плана нет. Потокобезопасно: окно плагина читает его из UI-потока.

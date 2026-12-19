@@ -1,5 +1,6 @@
 #include "../include/ui/cloud_services_dialog.h"
 #include "../include/core/env_manager.h"
+#include "../include/core/image_mime.h"
 #include "../include/core/openrouter_types.h"
 #include "../include/core/model_catalog.h"
 #include "../include/core/model_router.h"
@@ -33,6 +34,29 @@ std::string trim_copy(const std::string& text) {
     if (begin == std::string::npos) return "";
     const size_t end = text.find_last_not_of(" \t\r\n");
     return text.substr(begin, end - begin + 1);
+}
+
+std::string lower_copy(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    return text;
+}
+
+/* Cloudflare отдаёт task человеческим именем: Text Generation,
+ * Text-to-Image, Image-to-Text, Text Embeddings, ... */
+bool task_is_image_generation(const std::string& task) {
+    const std::string t = lower_copy(task);
+    return t.find("to-image") != std::string::npos ||
+           t.find("image generation") != std::string::npos ||
+           t.find("inpainting") != std::string::npos;
+}
+
+bool task_is_chat(const std::string& task) {
+    const std::string t = lower_copy(task);
+    return t.find("text generation") != std::string::npos ||
+           t.find("image-to-text") != std::string::npos;
 }
 }  // namespace
 
@@ -119,9 +143,10 @@ void CloudServicesDialog::load_from_settings() {
     std::strncpy(provider_name_buf_, cp.provider_name.c_str(), sizeof(provider_name_buf_) - 1);
     provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
 
-    /* В профилях мог остаться полный chat-endpoint. Показываем базу: иначе
-     * «Load Models» строит <endpoint>/models и получает 404. */
-    const std::string endpoint = normalize_api_base_url(cp.endpoint_url);
+    /* В профилях мог остаться полный chat-endpoint или нативный путь
+     * Cloudflare. Показываем каноническую базу: иначе «Load Models» строит
+     * <endpoint>/models и получает 404/405. */
+    const std::string endpoint = normalize_provider_endpoint(cp.endpoint_url);
     std::strncpy(endpoint_url_buf_, endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
     endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
 
@@ -159,9 +184,9 @@ void CloudServicesDialog::save_to_settings() {
     const bool connection_model_changed =
         saved_model_id_ != std::string(model_id_buf_);
     cp.provider_name = provider_name_buf_;
-    /* Один раз чистим хвост chat/completions: он не часть базы API и ломал
-     * список моделей и image-путь. */
-    const std::string endpoint = normalize_api_base_url(endpoint_url_buf_);
+    /* Один раз чистим хвост chat/completions и нативные пути Cloudflare:
+     * они не часть базы API и ломали список моделей и image-путь. */
+    const std::string endpoint = normalize_provider_endpoint(endpoint_url_buf_);
     std::strncpy(endpoint_url_buf_, endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
     endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
     cp.endpoint_url = endpoint;
@@ -224,7 +249,7 @@ void CloudServicesDialog::sync_session_role_with_connection() {
 
     std::string provider_name = provider_name_buf_;
     if (provider_name.empty()) provider_name = "Custom";
-    const std::string endpoint = normalize_api_base_url(endpoint_url_buf_);
+    const std::string endpoint = normalize_provider_endpoint(endpoint_url_buf_);
 
     /* Провайдер: тот же, что в «Подключении» (по имени). */
     core::RoutingProvider* provider = nullptr;
@@ -301,7 +326,7 @@ void CloudServicesDialog::check_model_changed() {
         llama_gui::core::CloudRecentModel entry;
         entry.id = current_model;
         entry.provider_name = provider_name_buf_;
-        entry.endpoint_url = normalize_api_base_url(endpoint_url_buf_);
+        entry.endpoint_url = normalize_provider_endpoint(endpoint_url_buf_);
         recent.insert(recent.begin(), entry);
         if (recent.size() > 10) recent.resize(10);
         saved_model_id_ = current_model;
@@ -316,7 +341,7 @@ bool CloudServicesDialog::load_saved_provider(const llama_gui::core::CloudSavedP
 
     std::strncpy(provider_name_buf_, sp.name.c_str(), sizeof(provider_name_buf_) - 1);
     provider_name_buf_[sizeof(provider_name_buf_) - 1] = '\0';
-    const std::string saved_endpoint = normalize_api_base_url(sp.endpoint_url);
+    const std::string saved_endpoint = normalize_provider_endpoint(sp.endpoint_url);
     std::strncpy(endpoint_url_buf_, saved_endpoint.c_str(), sizeof(endpoint_url_buf_) - 1);
     endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
     std::strncpy(model_id_buf_, sp.model_id.c_str(), sizeof(model_id_buf_) - 1);
@@ -355,15 +380,22 @@ void CloudServicesDialog::fetch_models() {
 
     if (url.empty()) return;
 
-    // Normalize URL
-    if (url.back() != '/') url += '/';
-    url += "models";
+    if (is_cloudflare_ai_url(url)) {
+        /* У Cloudflare нет GET /ai/v1/models (405): каталог живёт отдельно,
+         * в /ai/models/search, и отдаёт task модели. */
+        url = cloudflare_models_url(url, 1000, 1);
+    } else {
+        // Normalize URL
+        if (url.back() != '/') url += '/';
+        url += "models";
+    }
 
     models_loading_ = true;
     models_load_cancelled_ = false;
     model_list_.clear();
     filtered_models_.clear();
     model_context_map_.clear();
+    model_task_map_.clear();
 
     // Run in background thread
     if (models_load_thread_.joinable()) {
@@ -435,6 +467,7 @@ void CloudServicesDialog::fetch_models() {
                 auto json = nlohmann::json::parse(response);
                 std::vector<std::string> models;
                 std::map<std::string, int> ctx_map;
+                std::map<std::string, std::string> task_map;
 
                 if (json.contains("data") && json["data"].is_array()) {
                     for (const auto& item : json["data"]) {
@@ -450,6 +483,42 @@ void CloudServicesDialog::fetch_models() {
                             }
                         }
                     }
+                } else if (json.contains("result") && json["result"].is_array()) {
+                    /* Нативный каталог Cloudflare: имя модели в name, вид
+                     * модели в task.name, контекст в properties. */
+                    for (const auto& item : json["result"]) {
+                        if (!item.contains("name") || !item["name"].is_string()) {
+                            continue;
+                        }
+                        const std::string id = item["name"].get<std::string>();
+                        models.push_back(id);
+                        if (item.contains("task") && item["task"].is_object() &&
+                            item["task"].contains("name") &&
+                            item["task"]["name"].is_string()) {
+                            task_map[id] = item["task"]["name"].get<std::string>();
+                        }
+                        if (!item.contains("properties") ||
+                            !item["properties"].is_array()) {
+                            continue;
+                        }
+                        for (const auto& prop : item["properties"]) {
+                            if (!prop.contains("property_id") ||
+                                prop["property_id"] != "context_window" ||
+                                !prop.contains("value")) {
+                                continue;
+                            }
+                            const auto& value = prop["value"];
+                            if (value.is_number_integer()) {
+                                ctx_map[id] = value.get<int>();
+                            } else if (value.is_string()) {
+                                try {
+                                    ctx_map[id] = std::stoi(value.get<std::string>());
+                                } catch (...) {
+                                    // Нечисловой context_window пропускаем.
+                                }
+                            }
+                        }
+                    }
                 }
 
                 std::sort(models.begin(), models.end());
@@ -457,6 +526,7 @@ void CloudServicesDialog::fetch_models() {
                 if (!models_load_cancelled_) {
                     model_list_ = models;
                     model_context_map_ = std::move(ctx_map);
+                    model_task_map_ = std::move(task_map);
                     filter_models();
                     models_loaded_ = true;
                     std::cout << "[CloudClient] Loaded " << models.size() << " models from " << url << std::endl;
@@ -478,7 +548,8 @@ void CloudServicesDialog::fetch_models() {
 // Availability check: probe each listed model with a minimal chat request
 // ============================================================================
 std::string CloudServicesDialog::build_chat_url(const std::string& endpoint_url) {
-    std::string url = endpoint_url;
+    /* Cloudflare: /ai/run/@cf/... и /ai — не OpenAI-база, чат только /ai/v1. */
+    std::string url = cloudflare_api_base(endpoint_url);
     while (!url.empty() && url.back() == '/') url.pop_back();
     url += "/chat/completions";
     return url;
@@ -683,15 +754,295 @@ void CloudServicesDialog::start_model_checks() {
     });
 }
 
+void CloudServicesDialog::start_image_model_checks() {
+    if (checking_) return;
+
+    /* Проверяем все image-модели провайдера: и загруженные из каталога, и уже
+     * заведённые в реестре (их может не быть в списке, если добавлены руками). */
+    std::vector<std::string> models;
+    const auto add_model = [&models](const std::string& id) {
+        if (id.empty()) return;
+        if (std::find(models.begin(), models.end(), id) != models.end()) return;
+        models.push_back(id);
+    };
+    for (const auto& id : model_list_) {
+        if (model_is_image(id)) add_model(id);
+    }
+    for (const auto& m : routing_edit_.models) {
+        if (m.kind == "image" && m.provider == registry_provider_) {
+            add_model(m.model_id);
+        }
+    }
+    if (models.empty()) return;
+
+    struct ProbeTarget {
+        std::string model;
+        std::string endpoint;
+        std::string key;
+    };
+    std::vector<ProbeTarget> targets;
+    targets.reserve(models.size());
+    for (const auto& id : models) {
+        ProbeTarget target;
+        target.model = id;
+        target.endpoint = endpoint_url_buf_;
+        target.key = api_key_buf_;
+        /* Модель из реестра: endpoint и ключ берём у её провайдера. */
+        for (const auto& m : routing_edit_.models) {
+            if (m.model_id != id || m.kind != "image") continue;
+            for (const auto& p : routing_edit_.providers) {
+                if (p.name != m.provider) continue;
+                if (!p.endpoint_url.empty()) target.endpoint = p.endpoint_url;
+                if (!p.api_key_env.empty()) {
+                    target.key = EnvManager::read_key(
+                        p.api_key_env, settings_.get_profiles_directory());
+                }
+                break;
+            }
+            break;
+        }
+        targets.push_back(std::move(target));
+    }
+
+    check_cancelled_ = true;
+    if (check_thread_.joinable()) check_thread_.join();
+    check_cancelled_ = false;
+    {
+        std::lock_guard<std::mutex> lk(model_check_mutex_);
+        model_check_map_.clear();
+        for (const auto& t : targets) {
+            model_check_map_[t.model] = ModelCheckResult{};
+        }
+    }
+
+    /* Генерация картинки дольше чата: таймаут берём из настроек image. */
+    const int timeout = settings_.image().timeout_ms > 0
+                            ? settings_.image().timeout_ms
+                            : 180000;
+    std::string proxy_url;
+    if (use_tor_ && socks5_proxy_host_buf_[0] != '\0') {
+        proxy_url = std::string("socks5h://") + socks5_proxy_host_buf_;
+    }
+
+    checking_ = true;
+    check_thread_ =
+        std::thread([this, targets, timeout, proxy_url]() {
+            constexpr int kPauseMs = 700;
+            auto pause = [&]() {
+                for (int waited = 0; waited < kPauseMs && !check_cancelled_;
+                     waited += 100) {
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(100));
+                }
+            };
+
+            for (const auto& target : targets) {
+                if (check_cancelled_) break;
+
+                {
+                    std::lock_guard<std::mutex> lk(model_check_mutex_);
+                    model_check_map_[target.model].state =
+                        ModelCheckResult::Checking;
+                }
+
+                const std::string base =
+                    normalize_provider_endpoint(target.endpoint);
+                const bool cloudflare_native =
+                    is_cloudflare_ai_url(base) &&
+                    !cloudflare_account_id(base).empty();
+
+                std::string url;
+                nlohmann::json request;
+                if (cloudflare_native) {
+                    url = cloudflare_run_url(base, target.model);
+                    request["prompt"] = "a small red dot";
+                } else {
+                    std::string u = base;
+                    while (!u.empty() && u.back() == '/') u.pop_back();
+                    url = u + "/images/generations";
+                    request["model"] = target.model;
+                    request["prompt"] = "a small red dot";
+                    request["n"] = 1;
+                    request["response_format"] = "b64_json";
+                }
+                // CURLOPT_POSTFIELDS не копирует строку: она должна жить
+                // до завершения curl_easy_perform.
+                const std::string body_str = request.dump();
+
+                auto perform_probe = [&](bool with_auth, std::string& resp,
+                                         long& code, CURLcode& cres) {
+                    resp.clear();
+                    CURL* curl = curl_easy_init();
+                    if (!curl) {
+                        cres = CURLE_FAILED_INIT;
+                        code = 0;
+                        return;
+                    }
+                    struct curl_slist* headers = nullptr;
+                    headers = curl_slist_append(
+                        headers, "Content-Type: application/json");
+                    headers = curl_slist_append(
+                        headers, "HTTP-Referer: https://github.com/llama-gui");
+                    headers = curl_slist_append(headers, "X-Title: llama-gui");
+                    if (with_auth && !target.key.empty()) {
+                        headers = curl_slist_append(
+                            headers,
+                            ("Authorization: Bearer " + target.key).c_str());
+                    }
+                    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+                    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+                    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+                    curl_easy_setopt(curl, CURLOPT_POSTFIELDS,
+                                     body_str.c_str());
+                    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
+                                     write_string_callback);
+                    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
+                    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout);
+                    curl_easy_setopt(
+                        curl, CURLOPT_CONNECTTIMEOUT_MS,
+                        timeout > 0 && timeout < 15000 ? timeout : 15000L);
+                    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION,
+                                     CURL_HTTP_VERSION_1_1);
+                    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+                    if (!proxy_url.empty() && !url_is_loopback(url)) {
+                        curl_easy_setopt(curl, CURLOPT_PROXY,
+                                         proxy_url.c_str());
+                        curl_easy_setopt(curl, CURLOPT_PROXYTYPE,
+                                         CURLPROXY_SOCKS5_HOSTNAME);
+                    }
+
+                    cres = curl_easy_perform(curl);
+                    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+                    curl_slist_free_all(headers);
+                    curl_easy_cleanup(curl);
+                };
+
+                std::string response;
+                long http_code = 0;
+                CURLcode res = CURLE_OK;
+                const auto t0 = std::chrono::steady_clock::now();
+                perform_probe(true, response, http_code, res);
+
+                bool retried_anonymously = false;
+                if (res == CURLE_OK && http_code == 401 &&
+                    !target.key.empty()) {
+                    perform_probe(false, response, http_code, res);
+                    retried_anonymously = true;
+                }
+                const long latency_ms =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+
+                ModelCheckResult r;
+                r.latency_ms = latency_ms;
+                bool alive = false;
+                if (res == CURLE_OK && http_code == 200 &&
+                    !response.empty()) {
+                    if (cloudflare_native &&
+                        !detect_image_mime(response).empty()) {
+                        alive = true;  // модель вернула готовые байты картинки
+                    } else {
+                        const auto j = nlohmann::json::parse(
+                            response, nullptr, false);
+                        if (!j.is_discarded() && j.is_object()) {
+                            if (cloudflare_native) {
+                                if (j.contains("result") &&
+                                    j["result"].is_object() &&
+                                    j["result"].contains("image") &&
+                                    j["result"]["image"].is_string() &&
+                                    !j["result"]["image"]
+                                         .get<std::string>()
+                                         .empty()) {
+                                    alive = true;
+                                } else if (j.contains("image") &&
+                                           j["image"].is_string() &&
+                                           !j["image"].get<std::string>().empty()) {
+                                    alive = true;
+                                } else if (j.contains("result") &&
+                                           j["result"].is_string() &&
+                                           !j["result"].get<std::string>().empty()) {
+                                    alive = true;
+                                }
+                            } else if (j.contains("data") &&
+                                       j["data"].is_array() &&
+                                       !j["data"].empty()) {
+                                for (const auto& item : j["data"]) {
+                                    if (!item.is_object()) continue;
+                                    const bool has_b64 =
+                                        item.contains("b64_json") &&
+                                        item["b64_json"].is_string() &&
+                                        !item["b64_json"]
+                                             .get<std::string>()
+                                             .empty();
+                                    const bool has_url =
+                                        item.contains("url") &&
+                                        item["url"].is_string() &&
+                                        !item["url"].get<std::string>().empty();
+                                    if (has_b64 || has_url) {
+                                        alive = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (alive) {
+                    r.state = ModelCheckResult::Ok;
+                    r.anonymous_ok = retried_anonymously || target.key.empty();
+                } else {
+                    r.state = ModelCheckResult::Fail;
+                    r.http_code = (res == CURLE_OK) ? http_code : -1;
+                    if (res != CURLE_OK) {
+                        r.error = curl_easy_strerror(res);
+                    } else if (http_code == 429) {
+                        r.error = "rate limited";
+                    } else if (http_code == 401 || http_code == 403) {
+                        r.error = "auth/quota/region";
+                    } else if (http_code == 404) {
+                        r.error = "model not supported";
+                    } else if (!response.empty()) {
+                        r.error = response.substr(0, 120);
+                    } else {
+                        r.error = "HTTP " + std::to_string(http_code);
+                    }
+                }
+
+                {
+                    std::lock_guard<std::mutex> lk(model_check_mutex_);
+                    model_check_map_[target.model] = r;
+                }
+                pause();
+            }
+            checking_ = false;
+        });
+}
+
+bool CloudServicesDialog::model_is_image(const std::string& id) const {
+    if (looks_like_image_model(id)) return true;
+    const auto task = model_task_map_.find(id);
+    if (task != model_task_map_.end() &&
+        task_is_image_generation(task->second)) {
+        return true;
+    }
+    const CatalogModelInfo info =
+        ModelCatalog::instance().lookup(endpoint_url_buf_, id);
+    return info.found && info.image_output;
+}
+
 bool CloudServicesDialog::is_chat_model_id(const std::string& id) const {
     if (looks_like_non_chat_model(id)) return false;
+    if (model_is_image(id)) return false;
     if (!settings_.image().model_id.empty() &&
         id == settings_.image().model_id) {
         return false;
     }
-    const CatalogModelInfo info =
-        ModelCatalog::instance().lookup(endpoint_url_buf_, id);
-    if (info.found && info.image_output) return false;
+    const auto task = model_task_map_.find(id);
+    if (task != model_task_map_.end() && !task_is_chat(task->second)) {
+        return false;
+    }
     return true;
 }
 
@@ -1462,7 +1813,10 @@ void CloudServicesDialog::render() {
             ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Cloud provider: active (%s)%s",
                                model_id_buf_, preset_requires_key ? "" : " [public endpoint]");
         } else if (cp.enabled) {
-            ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Cloud provider: configured but incomplete");
+            ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
+                               has_credentials
+                                   ? "Cloud provider: model not selected"
+                                   : "Cloud provider: API key not set");
         } else {
             ImGui::Text("Using local server");
         }
@@ -1599,7 +1953,7 @@ void CloudServicesDialog::render_provider_dialogs() {
         if (ImGui::Button("Добавить", ImVec2(120.0f, 0.0f))) {
             const std::string name = trim_copy(add_provider_name_buf_);
             const std::string endpoint =
-                normalize_api_base_url(add_provider_endpoint_buf_);
+                normalize_provider_endpoint(add_provider_endpoint_buf_);
             bool preset_name = false;
             const ProviderPreset* matched_preset = nullptr;
             for (const auto& p : presets) {

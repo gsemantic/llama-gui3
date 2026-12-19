@@ -37,6 +37,9 @@ struct AgentConfig {
     // Разбирать ТЕКСТОВЫЕ вызовы инструментов (fallback для моделей без
     // нативных tool_calls). По умолчанию ВЫКЛ — нативный путь основной.
     bool textual_tool_calls = true;
+    // Политика RAG: free|paid|off (см. rag_policy.h). Влияет только на
+    // подсказку агенту, не на сам индекс. Неизвестность = paid.
+    std::string rag_policy = "paid";
     // Диагностический лог (через api->log хоста). Пусто — не логировать.
     std::function<void(const std::string&)> log;
     // Отправка события в чат (строка с управляющим байтом в начале:

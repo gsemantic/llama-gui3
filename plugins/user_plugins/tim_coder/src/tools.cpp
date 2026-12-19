@@ -1,5 +1,6 @@
 // tools.cpp — реализация базовых инструментов.
 #include "compaction.h"
+#include "repomap.h"
 #include "tools.h"
 #include <condition_variable>
 #include <mutex>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <memory>
 #include <set>
 #include <filesystem>
 #include <fstream>
@@ -98,6 +100,28 @@ void load_history() {
     } else {
         g_history = Json::array();
     }
+}
+
+size_t trim_history_to_cap(Json& history, size_t cap) {
+    if (!history.is_array() || cap == 0 || history.size() <= cap) return 0;
+    auto role = [&](size_t i) {
+        return history.at(i).get("role").as_string_or("");
+    };
+    size_t start = history.size() - cap;
+    // Граница по началу пользовательского хода: не разрываем пару
+    // tool_call/tool_result и оставляем агенту задачу, а не середину шага.
+    while (start < history.size() && role(start) != "user") ++start;
+    if (start >= history.size()) start = history.size() - cap;
+    // Даже в запасном варианте не начинаем с tool-результата: без
+    // предшествующего tool_call он невалиден для провайдера.
+    while (start < history.size() && role(start) == "tool") ++start;
+    if (start >= history.size()) return 0;
+
+    Json trimmed = Json::array();
+    for (size_t i = start; i < history.size(); ++i) trimmed.push_back(history.at(i));
+    const size_t removed = history.size() - trimmed.size();
+    history = trimmed;
+    return removed;
 }
 
 namespace {
@@ -391,62 +415,67 @@ std::string arg_str(const Json& a, const std::string& key,
     return v;
 }
 
-std::string ask_sudo_password(const std::string& command) {
+namespace {
+
+// Блокирующий ввод через host dialog_input.
+//
+// Колбэк хоста может прийти ПОЗЖЕ таймаута: диалог остаётся на экране
+// (модальное окно или вопрос в ленте чата), а поток плагина уже ушёл.
+// Поэтому состояние живёт в shared_ptr: его держат и ожидающий поток, и
+// колбэк; поздний ответ освобождает последнюю ссылку, а не пишет в
+// освобождённый стек. Если диалог не ответили никогда, остаётся одна
+// небольшая утечка на диалог — это дешевле use-after-free.
+struct DialogAsk {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::string text;
+    bool done = false;
+};
+
+std::string dialog_input_blocking(const char* title,
+                                  const std::string& message,
+                                  const std::string& default_value,
+                                  int password) {
     if (!g_api || !g_host) return "";
     // Проверка offsetof: dialog_input должен существовать.
     if (offsetof(LlamaHostApi, dialog_input) > (size_t)g_api->size) return "";
     if (!g_api->dialog_input) return "";
 
-    struct Ask {
-        std::mutex mtx;
-        std::condition_variable cv;
-        std::string password;
-        bool done = false;
-    } ask;
+    auto state = std::make_shared<DialogAsk>();
+    auto* holder = new std::shared_ptr<DialogAsk>(state);
 
-    g_api->dialog_input(g_host, "Пароль sudo",
-                        ("Требуется root для: " + command).c_str(),
-                        "", 1,
+    g_api->dialog_input(g_host, title, message.c_str(),
+                        default_value.c_str(), password,
                         [](void* ud, const char* text) {
-                            auto* a = static_cast<Ask*>(ud);
-                            std::lock_guard<std::mutex> lk(a->mtx);
-                            a->password = text ? text : "";
-                            a->done = true;
-                            a->cv.notify_one();
-                        }, &ask);
+                            auto* h =
+                                static_cast<std::shared_ptr<DialogAsk>*>(ud);
+                            {
+                                std::lock_guard<std::mutex> lk((*h)->mtx);
+                                (*h)->text = text ? text : "";
+                                (*h)->done = true;
+                            }
+                            (*h)->cv.notify_one();
+                            delete h;
+                        }, holder);
 
-    std::unique_lock<std::mutex> lk(ask.mtx);
+    std::unique_lock<std::mutex> lk(state->mtx);
     // Ждём до 5 минут.
-    ask.cv.wait_for(lk, std::chrono::minutes(5), [&]{ return ask.done; });
-    return ask.password;
+    state->cv.wait_for(lk, std::chrono::minutes(5),
+                       [&] { return state->done; });
+    return state->text;
+}
+
+} // namespace
+
+std::string ask_sudo_password(const std::string& command) {
+    return dialog_input_blocking("Пароль sudo",
+                                 "Требуется root для: " + command, "", 1);
 }
 
 // Уточняющий вопрос пользователю через штатный диалог хоста. Пусто при
 // отмене/недоступности диалога.
 std::string ask_user_question(const std::string& question) {
-    if (!g_api || !g_host) return "";
-    if (offsetof(LlamaHostApi, dialog_input) > (size_t)g_api->size) return "";
-    if (!g_api->dialog_input) return "";
-
-    struct Ask {
-        std::mutex mtx;
-        std::condition_variable cv;
-        std::string text;
-        bool done = false;
-    } ask;
-
-    g_api->dialog_input(g_host, "Вопрос агента", question.c_str(), "", 0,
-                        [](void* ud, const char* text) {
-                            auto* a = static_cast<Ask*>(ud);
-                            std::lock_guard<std::mutex> lk(a->mtx);
-                            a->text = text ? text : "";
-                            a->done = true;
-                            a->cv.notify_one();
-                        }, &ask);
-
-    std::unique_lock<std::mutex> lk(ask.mtx);
-    ask.cv.wait_for(lk, std::chrono::minutes(5), [&]{ return ask.done; });
-    return ask.text;
+    return dialog_input_blocking("Вопрос агента", question, "", 0);
 }
 
 ToolResult tool_bash(const Json& a, const std::string& root) {
@@ -644,6 +673,26 @@ ToolResult tool_write(const Json& a, const std::string& root) {
     fs::path full = resolve(root, path);
     std::error_code ec;
     if (full.has_parent_path()) fs::create_directories(full.parent_path(), ec);
+
+    // Защита от «write вместо edit»: модель нередко присылает в write
+    // фрагмент файла (одну функцию), и trunc молча уничтожает остальное.
+    // Если файл существует и новый текст радикально меньше старого,
+    // требуем явный force.
+    const bool exists = fs::exists(full, ec) && fs::is_regular_file(full, ec);
+    if (exists && !a.get("force").as_bool(false)) {
+        const auto old_size = fs::file_size(full, ec);
+        constexpr size_t kGuardMinOld = 2000;
+        if (!ec && old_size >= kGuardMinOld &&
+            content.size() * 2 < static_cast<size_t>(old_size)) {
+            return {"error: refusing to overwrite " + path + " (" +
+                        std::to_string(old_size) + " -> " +
+                        std::to_string(content.size()) +
+                        " bytes). Use edit for a partial change, or pass "
+                        "force=true if the whole file really should shrink.",
+                    true};
+        }
+    }
+
     std::ofstream f(full, std::ios::binary | std::ios::trunc);
     if (!f) return {"error: cannot write: " + full.string(), true};
     f << content;
@@ -1593,6 +1642,50 @@ ToolResult tool_ask_user(const Json& a) {
     return {"user answer: " + answer, false};
 }
 
+// Перехваченный терминальный вывод хоста (stdout/stderr процесса
+// llama-gui). Агент работает внутри процесса и самого терминала не
+// видит: ошибки загрузки, логи плагинов и падения сервера читаются здесь.
+ToolResult tool_terminal_log(const Json& a) {
+    if (!g_api || !g_host)
+        return {"error: terminal log is not available in this host", true};
+    const size_t need = offsetof(LlamaHostApi, terminal_log_read) +
+                        sizeof(g_api->terminal_log_read);
+    if (static_cast<size_t>(g_api->size) < need || !g_api->terminal_log_read)
+        return {"error: this host does not expose the terminal log", true};
+
+    long long max_chars = json_int(a, "max_chars", 12000);
+    if (max_chars < 500) max_chars = 500;
+    if (max_chars > 200000) max_chars = 200000;
+
+    char* raw = g_api->terminal_log_read(g_host, static_cast<int>(max_chars));
+    if (!raw) return {"error: terminal log read failed", true};
+    std::string text(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+
+    // Необязательный фильтр по строкам (подстрока без учёта регистра):
+    // в логе много шума, а модели обычно нужна одна ошибка.
+    const std::string pattern = json_string(a, "pattern");
+    if (!pattern.empty()) {
+        std::string needle = pattern;
+        std::transform(needle.begin(), needle.end(), needle.begin(),
+                       [](unsigned char c) { return (char)std::tolower(c); });
+        std::istringstream in(text);
+        std::ostringstream out;
+        std::string line;
+        while (std::getline(in, line)) {
+            std::string lower = line;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return (char)std::tolower(c); });
+            if (lower.find(needle) != std::string::npos) out << line << '\n';
+        }
+        text = out.str();
+        if (text.empty())
+            return {"no terminal log lines match '" + pattern + "'", false};
+    }
+    if (text.empty()) return {"terminal log is empty", false};
+    return {text, false};
+}
+
 // Headless-браузер хоста (Chromium): рендер страницы с исполнением JS,
 // текст/структура и консоль (аналог devtools). Ответ хоста уже JSON.
 ToolResult tool_web_render(const Json& a) {
@@ -1815,8 +1908,8 @@ std::vector<ToolSpec> tool_specs() {
          R"({"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]})"},
         {"read", "Read a file with line numbers. Optional offset/limit (0-based offset).",
          R"({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["path"]})"},
-        {"write", "Write (overwrite) a file with the given content.",
-         R"({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]})"},
+        {"write", "Write (overwrite) a file with the given content. Refuses a drastic shrink unless force=true; use edit for partial changes.",
+         R"({"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"force":{"type":"boolean"}},"required":["path","content"]})"},
         {"edit", "Replace an exact string in a file. Set replace_all for all occurrences.",
          R"({"type":"object","properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}},"required":["path","old","new"]})"},
         {"list", "List directory entries (relative to project root).",
@@ -1825,6 +1918,8 @@ std::vector<ToolSpec> tool_specs() {
          R"({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"]})"},
         {"grep", "Search file contents for a substring. Optional include glob.",
          R"({"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"}},"required":["pattern"]})"},
+        {"repo_map", "Compact map of the project for orientation: files ranked by importance with their symbols (functions/classes and line numbers) and incoming link counts. Local only (host AST or text scan), cached on disk, output bounded by max_chars. Prefer it to dozens of grep/read calls; zoom with path/query. With reverse=true and path=<file|dir>, list what depends on it (transitively, up to depth) - use it before refactoring.",
+         R"({"type":"object","properties":{"path":{"type":"string"},"query":{"type":"string"},"max_chars":{"type":"integer"},"max_files":{"type":"integer"},"refresh":{"type":"boolean"},"reverse":{"type":"boolean"},"depth":{"type":"integer"}}})"},
          {"rag_index", "Index project files into RAG for semantic search. Optional root/extensions/max_files.",
           R"({"type":"object","properties":{"root":{"type":"string"},"extensions":{"type":"string"},"max_files":{"type":"integer"}}})"},
          {"rag_query", "Semantic search over the RAG index. Returns relevant code chunks.",
@@ -1841,8 +1936,10 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
-          {"ask_user", "Ask the user a clarifying question (blocking dialog). Use only when the task is ambiguous and guessing would do the wrong thing; do not ask about facts you can check yourself.",
+          {"ask_user", "Ask the user a clarifying question (blocking). If you offer choices, put them one per line numbered 1., 2., ... - they become clickable buttons in the chat; the user can also type a free-form answer. Use only when the task is ambiguous and guessing would do the wrong thing; do not ask about facts you can check yourself.",
            R"({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})"},
+          {"terminal_log", "Read the tail of the llama-gui process terminal output (stdout/stderr captured since startup): startup logs, plugin messages, server errors. Optional max_chars (default 12000) and pattern (case-insensitive line filter).",
+           R"({"type":"object","properties":{"max_chars":{"type":"integer"},"pattern":{"type":"string"}}})"},
           {"todo", "Keep the plan of a multi-step task. Pass items (array of {text,status}, status: pending|in_progress|done) to set/update the whole checklist; omit items to read it; pass an empty array to clear it.",
            R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string"}},"required":["text"]}}}})"},
           {"web_render", "Open a URL in the host's headless Chromium (JavaScript executes) and return the rendered page: text, optional structure, and the browser console messages (devtools-style errors/warnings). Use it instead of curl for JS-rendered pages or when you need console errors.",
@@ -1931,6 +2028,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "list") r = tool_list(args, root);
     else if (name == "glob") r = tool_glob(args, root);
     else if (name == "grep") r = tool_grep(args, root);
+    else if (name == "repo_map") r = tool_repo_map(args, root);
     else if (name == "rag_index") r = tool_rag_index(args, root);
     else if (name == "rag_query") r = tool_rag_query(args, root);
     else if (name == "memory_search") r = tool_memory_search(args, root);
@@ -1940,6 +2038,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
     else if (name == "ask_user") r = tool_ask_user(args);
+    else if (name == "terminal_log") r = tool_terminal_log(args);
     else if (name == "todo") r = tool_todo(args, root);
     else if (name == "web_render") r = tool_web_render(args);
     else if (name == "browser") r = tool_browser(args);
@@ -1952,7 +2051,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
 
 bool tool_is_read_only(const std::string& name) {
     return name == "read" || name == "list" || name == "glob" ||
-           name == "grep";
+           name == "grep" || name == "terminal_log";
 }
 
 } // namespace tim

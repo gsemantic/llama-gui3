@@ -1,0 +1,1372 @@
+// repomap.cpp — карта репозитория: файлы + символы, локально и из кэша.
+//
+// Экономика важнее полноты:
+//   - ни одного сетевого вызова: символы берёт хост (tree-sitter уже в
+//     процессе) или дешёвый текстовый скан;
+//   - файл переразбирается только при смене mtime/size (кэш на диске);
+//   - вывод жёстко ограничен max_chars: карта не должна стоить дороже,
+//     чем десятки grep/read, которые она заменяет.
+#include "repomap.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <numeric>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace tim {
+namespace {
+
+constexpr size_t kMaxFileBytes = 2 * 1024 * 1024;
+constexpr size_t kMaxSymbolsPerFile = 60;
+constexpr size_t kMaxRefsPerFile = 80;
+constexpr size_t kMaxWalkEntries = 200000;
+constexpr long long kDefaultMaxChars = 5000;
+constexpr long long kMaxCharsCap = 20000;
+constexpr long long kDefaultMaxFiles = 1000;
+constexpr long long kMaxFilesCap = 3000;
+// Версия формата кэша и логики разбора. Старый файл не переиспользуется:
+// иначе новые символы/импорты не появятся до ручного refresh=true.
+constexpr long long kCacheVersion = 2;
+
+unsigned long long fnv1a64(const std::string& s) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (unsigned char c : s) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string key_hex(unsigned long long h) {
+    char buf[32] = {0};
+    std::snprintf(buf, sizeof(buf), "%016llx", h);
+    return std::string(buf);
+}
+
+std::string lower_ascii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    return s;
+}
+
+std::string trim(const std::string& s) {
+    size_t b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+bool starts_with(const std::string& s, const char* p) {
+    return s.rfind(p, 0) == 0;
+}
+
+bool is_ident_char(char c) {
+    return std::isalnum((unsigned char)c) || c == '_' || c == ':' || c == '~';
+}
+
+struct Sym {
+    std::string kind;
+    std::string name;
+    std::string parent;
+    int line = 0;
+    int end_line = 0;
+};
+
+struct FileEntry {
+    std::string rel;
+    long long mtime = 0;
+    long long size = 0;
+    bool ast = false;
+    std::string lang;
+    std::vector<Sym> symbols;
+    std::vector<std::string> refs;
+};
+
+struct CacheEntry {
+    long long mtime = 0;
+    long long size = 0;
+    bool ast = false;
+    std::string lang;
+    std::vector<Sym> symbols;
+    std::vector<std::string> refs;
+};
+
+using Cache = std::map<std::string, CacheEntry>;
+
+struct ScanStats {
+    size_t files = 0;
+    size_t cache_hits = 0;
+    size_t ast_ok = 0;
+    size_t text_fallback = 0;
+    size_t skipped_big = 0;
+    bool file_limit = false;
+};
+
+bool is_source_name(const std::string& name) {
+    const std::string lower = lower_ascii(name);
+    const size_t dot = lower.rfind('.');
+    const std::string ext =
+        dot == std::string::npos ? std::string() : lower.substr(dot);
+    static const std::set<std::string> ok = {
+        ".c",   ".cc",  ".cpp", ".cxx", ".h",    ".hh",   ".hpp", ".hxx",
+        ".py",  ".js",  ".jsx", ".mjs", ".ts",   ".tsx",  ".rs",  ".go",
+        ".java", ".php", ".css", ".html", ".htm", ".md",   ".cmake",
+        ".sh",  ".bash", ".sql", ".toml", ".yaml", ".yml"};
+    if (ok.count(ext) > 0) return true;
+    return name == "CMakeLists.txt" || name == "Makefile";
+}
+
+bool skip_dir(const std::string& name) {
+    if (!name.empty() && name[0] == '.') return true;  // .git, .vscode, ...
+    static const std::set<std::string> skip = {
+        "build",       "node_modules", "deps",    "external",
+        "vendor",      "dist",         "out",     "target",
+        "__pycache__", "venv",         "_backups", "backups",
+        "bench_results", "kv_cache",   "snapshots"};
+    return skip.count(lower_ascii(name)) > 0;
+}
+
+// Каталоги, которые проект сам считает мусором: простые имена из
+// корневого .gitignore (tim_coder/, sites/, kv_cache/ ...). Карта не должна
+// показывать runtime-данные как «структуру проекта». Шаблоны с glob,
+// вложенные пути и отрицания намеренно не угадываются: лучше показать
+// лишний каталог, чем спрятать исходники.
+struct IgnoreDirs {
+    std::set<std::string> any_level;  // "logs/" — на любой глубине
+    std::set<std::string> root_only;  // "/tim_coder/" — только в корне
+};
+
+IgnoreDirs load_ignore_dirs(const std::string& root_abs) {
+    IgnoreDirs out;
+    std::ifstream f(fs::path(root_abs) / ".gitignore");
+    std::string line;
+    while (std::getline(f, line)) {
+        std::string p = trim(line);
+        if (p.empty() || p[0] == '#' || p[0] == '!') continue;
+        if (!p.empty() && p.back() == '/') p.pop_back();
+        const bool root_only = !p.empty() && p[0] == '/';
+        if (root_only) p.erase(0, 1);
+        if (p.empty() || p.find('/') != std::string::npos) continue;
+        if (p.find_first_of("*?[") != std::string::npos) continue;
+        const std::string name = lower_ascii(p);
+        (root_only ? out.root_only : out.any_level).insert(name);
+    }
+    return out;
+}
+
+bool read_text_file(const fs::path& p, std::string& out) {
+    std::error_code ec;
+    const auto sz = fs::file_size(p, ec);
+    if (ec || sz > kMaxFileBytes) return false;
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f),
+               std::istreambuf_iterator<char>());
+    // Бинарный файл: NUL в первых байтах.
+    return out.find('\0') == std::string::npos;
+}
+
+std::string language_for(const std::string& name) {
+    const std::string ext = lower_ascii(fs::path(name).extension().string());
+    if (ext == ".c") return "c";
+    if (ext == ".h" || ext == ".hpp" || ext == ".hh" || ext == ".hxx" ||
+        ext == ".cpp" || ext == ".cc" || ext == ".cxx")
+        return "cpp";
+    if (ext == ".py") return "python";
+    if (ext == ".rs") return "rust";
+    if (ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".ts" ||
+        ext == ".tsx")
+        return "javascript";
+    if (ext == ".php") return "php";
+    if (ext == ".css") return "css";
+    if (ext == ".html" || ext == ".htm") return "html";
+    return "";
+}
+
+// --- Хост: символы файла через tree-sitter (без сети) ---
+
+bool host_ast_available() {
+    if (!g_api || !g_host) return false;
+    if (static_cast<size_t>(g_api->size) <
+        offsetof(LlamaHostApi, llm_ast_symbols) +
+            sizeof(g_api->llm_ast_symbols))
+        return false;
+    return g_api->llm_ast_symbols != nullptr;
+}
+
+// 0 — недоступно/отказ, 1 — хост ответил (ast может быть false).
+int host_symbols(const fs::path& abs, const std::string& lang,
+                 std::vector<Sym>& out, bool* ast) {
+    if (!host_ast_available()) return 0;
+    char* raw = g_api->llm_ast_symbols(
+        g_host, abs.string().c_str(), lang.empty() ? nullptr : lang.c_str());
+    if (!raw) return 0;
+    std::string text(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+    Json j;
+    std::string err;
+    if (!Json::parse(text, j, &err)) return 0;
+    const Json& ok = j.get("ok");
+    if (!(ok.as_bool(false) || ok.as_int(0) == 1)) return 0;
+    *ast = j.get("ast").as_bool(false);
+    if (!*ast) return 1;
+    const Json& syms = j.get("symbols");
+    for (size_t i = 0; i < syms.size() && out.size() < kMaxSymbolsPerFile; ++i) {
+        const Json& s = syms.at(i);
+        Sym sym;
+        sym.kind = s.get("kind").as_string_or("unknown");
+        sym.name = s.get("name").as_string_or("");
+        sym.parent = s.get("parent").as_string_or("");
+        sym.line = static_cast<int>(s.get("line").as_int(0));
+        sym.end_line = static_cast<int>(s.get("end_line").as_int(0));
+        if (!sym.name.empty()) out.push_back(std::move(sym));
+    }
+    return 1;
+}
+
+// --- Текстовый скан (когда AST недоступен) ---
+
+void heuristic_symbols(const std::string& rel, const std::string& text,
+                       std::vector<Sym>& out) {
+    const std::string ext = lower_ascii(fs::path(rel).extension().string());
+    const bool md = ext == ".md";
+    const bool py = ext == ".py";
+    const bool js = ext == ".js" || ext == ".jsx" || ext == ".mjs" ||
+                    ext == ".ts" || ext == ".tsx";
+    const bool rs = ext == ".rs";
+    const bool go = ext == ".go";
+
+    std::istringstream in(text);
+    std::string line;
+    int ln = 0;
+    while (std::getline(in, line) && out.size() < kMaxSymbolsPerFile) {
+        ++ln;
+        const std::string t = trim(line);
+        if (t.empty()) continue;
+
+        if (md) {
+            size_t h = 0;
+            while (h < t.size() && t[h] == '#') ++h;
+            if (h >= 1 && h <= 3 && h < t.size() && t[h] == ' ')
+                out.push_back({"section", trim(t.substr(h + 1)), "", ln, ln});
+            continue;
+        }
+        if (py) {
+            bool cls = starts_with(t, "class ");
+            const bool fn = starts_with(t, "def ") || starts_with(t, "async def ");
+            if (!cls && !fn) continue;
+            const std::string rest =
+                t.substr(cls ? 6 : (starts_with(t, "async def ") ? 10 : 4));
+            std::string name;
+            for (char c : rest) {
+                if (std::isalnum((unsigned char)c) || c == '_') name += c;
+                else break;
+            }
+            if (!name.empty())
+                out.push_back({cls ? "class" : "function", name, "", ln, ln});
+            continue;
+        }
+        if (rs) {
+            static const std::pair<const char*, const char*> kw[] = {
+                {"fn ", "function"},   {"struct ", "class"},
+                {"enum ", "enum"},     {"trait ", "class"},
+                {"impl ", "class"},    {"mod ", "namespace"},
+                {"macro_rules! ", "macro"}};
+            bool hit = false;
+            for (const auto& k : kw) {
+                if (!starts_with(t, k.first)) continue;
+                std::string rest = t.substr(std::strlen(k.first));
+                std::string name;
+                for (char c : rest) {
+                    if (std::isalnum((unsigned char)c) || c == '_') name += c;
+                    else break;
+                }
+                if (!name.empty()) out.push_back({k.second, name, "", ln, ln});
+                hit = true;
+                break;
+            }
+            if (hit) continue;
+        }
+        if (go) {
+            if (starts_with(t, "func ")) {
+                std::string rest = t.substr(5);
+                if (!rest.empty() && rest[0] == '(') {  // receiver
+                    size_t p = rest.find(')');
+                    if (p != std::string::npos) rest = trim(rest.substr(p + 1));
+                }
+                std::string name;
+                for (char c : rest) {
+                    if (std::isalnum((unsigned char)c) || c == '_') name += c;
+                    else break;
+                }
+                if (!name.empty()) out.push_back({"function", name, "", ln, ln});
+                continue;
+            }
+            if (starts_with(t, "type ")) {
+                out.push_back({"class", trim(t.substr(5)), "", ln, ln});
+                continue;
+            }
+        }
+        if (js) {
+            bool hit = false;
+            if (starts_with(t, "function ")) {
+                std::string rest = t.substr(9);
+                std::string name;
+                for (char c : rest) {
+                    if (std::isalnum((unsigned char)c) || c == '_' || c == '$') name += c;
+                    else break;
+                }
+                if (!name.empty()) {
+                    out.push_back({"function", name, "", ln, ln});
+                    hit = true;
+                }
+            } else if (starts_with(t, "class ")) {
+                std::string rest = t.substr(6);
+                std::string name;
+                for (char c : rest) {
+                    if (std::isalnum((unsigned char)c) || c == '_' || c == '$') name += c;
+                    else break;
+                }
+                if (!name.empty()) {
+                    out.push_back({"class", name, "", ln, ln});
+                    hit = true;
+                }
+            }
+            if (hit) continue;
+        }
+
+        // C-подобные: контейнеры.
+        if (t[0] == '/' || t[0] == '*' || t[0] == '#') continue;
+        {
+            static const std::pair<const char*, const char*> containers[] = {
+                {"namespace ", "namespace"}, {"class ", "class"},
+                {"struct ", "class"},        {"union ", "class"},
+                {"interface ", "class"},     {"enum class ", "enum"},
+                {"enum ", "enum"}};
+            bool hit = false;
+            for (const auto& k : containers) {
+                if (!starts_with(t, k.first)) continue;
+                std::string rest = t.substr(std::strlen(k.first));
+                std::string name;
+                for (char c : rest) {
+                    if (std::isalnum((unsigned char)c) || c == '_' || c == ':') name += c;
+                    else break;
+                }
+                if (!name.empty()) out.push_back({k.second, name, "", ln, ln});
+                hit = true;
+                break;
+            }
+            if (hit) continue;
+        }
+        if (starts_with(t, "typedef ")) {
+            std::string body = t;
+            size_t semi = body.rfind(';');
+            if (semi != std::string::npos) body = body.substr(0, semi);
+            size_t e = body.size();
+            while (e > 0 && std::isspace((unsigned char)body[e - 1])) --e;
+            size_t b = e;
+            while (b > 0 && (std::isalnum((unsigned char)body[b - 1]) || body[b - 1] == '_')) --b;
+            const std::string name = body.substr(b, e - b);
+            if (!name.empty()) out.push_back({"typedef", name, "", ln, ln});
+            continue;
+        }
+        // Функции: есть ( ... ) и нет ';' в конце строки (прототип пропускаем).
+        static const char* stmt_prefix[] = {
+            "return ", "throw ", "delete ", "new ",   "case ",  "else ",
+            "if ",     "for ",   "while ",  "switch ", "do ",    "catch ",
+            "static_assert", "assert("};
+        bool stmt = false;
+        for (const char* pre : stmt_prefix)
+            if (starts_with(t, pre)) stmt = true;
+        if (stmt) continue;
+        const size_t p = t.find('(');
+        if (p == std::string::npos || t.find(')', p) == std::string::npos) continue;
+        if (t.back() == ';' || t.back() == ',') continue;
+        const size_t eq = t.find('=');
+        if (eq != std::string::npos && eq < p &&
+            t.find("operator") == std::string::npos)
+            continue;
+        size_t e = p;
+        while (e > 0 && std::isspace((unsigned char)t[e - 1])) --e;
+        size_t b = e;
+        while (b > 0 && is_ident_char(t[b - 1])) --b;
+        const std::string name = t.substr(b, e - b);
+        static const std::set<std::string> noise = {
+            "if",     "for",    "while",   "switch", "catch",  "return",
+            "sizeof", "else",   "void",    "int",    "char",   "bool",
+            "float",  "double", "long",    "short",  "unsigned", "signed",
+            "const",  "auto",   "size_t",  "std",    "string", "vector"};
+        if (name.empty() || noise.count(name) > 0) continue;
+        // Инициализаторы членов (state_(...)) и прочие поля с хвостом '_'.
+        if (name.back() == '_' && name.find("::") == std::string::npos) continue;
+        out.push_back({"function", name, "", ln, ln});
+    }
+}
+
+std::string ext_of(const std::string& rel) {
+    return lower_ascii(fs::path(rel).extension().string());
+}
+
+std::string dir_of(const std::string& rel) {
+    const fs::path parent = fs::path(rel).parent_path();
+    return parent.empty() ? std::string() : parent.generic_string();
+}
+
+std::string parent_dir(const std::string& dir) {
+    if (dir.empty()) return "";
+    const fs::path parent = fs::path(dir).parent_path();
+    return parent.empty() ? std::string() : parent.generic_string();
+}
+
+std::string join_rel(const std::string& dir, const std::string& tail) {
+    if (dir.empty()) return tail;
+    if (tail.empty()) return dir;
+    return dir + "/" + tail;
+}
+
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() &&
+           s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// path == suffix или лежит внутри него по границе компонента пути.
+bool path_suffix(const std::string& path, const std::string& suffix) {
+    if (path == suffix) return true;
+    if (!ends_with(path, suffix)) return false;
+    return path.size() > suffix.size() &&
+           path[path.size() - suffix.size() - 1] == '/';
+}
+
+std::string last_component(const std::string& p) {
+    const size_t slash = p.rfind('/');
+    return slash == std::string::npos ? p : p.substr(slash + 1);
+}
+
+// Python: import a.b / from a.b import c (в т.ч. относительные from .mod).
+void python_imports(const std::string& line, std::vector<std::string>& out) {
+    if (out.size() >= kMaxRefsPerFile) return;
+    std::string t = line;
+    const size_t hash = t.find('#');
+    if (hash != std::string::npos) t = t.substr(0, hash);
+    t = trim(t);
+    auto add_name = [&](const std::string& mod, std::string item) {
+        const size_t as = item.find(" as ");
+        if (as != std::string::npos) item = trim(item.substr(0, as));
+        item = trim(item);
+        if (item.empty() || item == "*" || mod.empty()) return;
+        if (out.size() >= kMaxRefsPerFile) return;
+        if (mod.back() == '.') out.push_back(mod + item);
+        else out.push_back(mod + "." + item);
+    };
+    if (starts_with(t, "import ")) {
+        std::istringstream is(t.substr(7));
+        std::string item;
+        while (std::getline(is, item, ',') && out.size() < kMaxRefsPerFile) {
+            const size_t as = item.find(" as ");
+            if (as != std::string::npos) item = item.substr(0, as);
+            item = trim(item);
+            if (!item.empty()) out.push_back(item);
+        }
+        return;
+    }
+    if (!starts_with(t, "from ")) return;
+    const std::string rest = t.substr(5);
+    const size_t imp = rest.find(" import ");
+    if (imp == std::string::npos) return;
+    const std::string mod = trim(rest.substr(0, imp));
+    std::string names = trim(rest.substr(imp + 8));
+    names.erase(std::remove(names.begin(), names.end(), '('), names.end());
+    names.erase(std::remove(names.begin(), names.end(), ')'), names.end());
+    if (!mod.empty() && out.size() < kMaxRefsPerFile) out.push_back(mod);
+    std::istringstream is(names);
+    std::string item;
+    while (std::getline(is, item, ',') && out.size() < kMaxRefsPerFile)
+        add_name(mod, item);
+}
+
+// Rust: use crate::a::b; mod x; extern crate y; (self/super остаются как есть).
+void rust_imports(const std::string& line, std::vector<std::string>& out) {
+    if (out.size() >= kMaxRefsPerFile) return;
+    const std::string t = trim(line);
+    if (starts_with(t, "//")) return;
+    auto strip_as = [](std::string s) {
+        const size_t as = s.find(" as ");
+        if (as != std::string::npos) s = s.substr(0, as);
+        return trim(s);
+    };
+    const bool use = starts_with(t, "use ") || starts_with(t, "pub use ");
+    if (use) {
+        std::string rest = t.substr(starts_with(t, "pub use ") ? 8 : 4);
+        const size_t semi = rest.find(';');
+        if (semi != std::string::npos) rest = rest.substr(0, semi);
+        const size_t brace = rest.find('{');
+        if (brace == std::string::npos) {
+            std::istringstream is(rest);
+            std::string item;
+            while (std::getline(is, item, ',') && out.size() < kMaxRefsPerFile) {
+                const std::string p = strip_as(item);
+                if (!p.empty()) out.push_back(p);
+            }
+            return;
+        }
+        const std::string prefix = trim(rest.substr(0, brace));
+        const size_t close = rest.find('}', brace + 1);
+        const std::string items = rest.substr(
+            brace + 1, close == std::string::npos ? std::string::npos
+                                                 : close - brace - 1);
+        std::istringstream is(items);
+        std::string item;
+        while (std::getline(is, item, ',') && out.size() < kMaxRefsPerFile) {
+            item = strip_as(item);
+            if (item.empty() || item == "self") continue;
+            out.push_back(prefix + "::" + item);
+        }
+        return;
+    }
+    const bool mod_decl = starts_with(t, "mod ") || starts_with(t, "pub mod ") ||
+                          starts_with(t, "pub(crate) mod ");
+    if (mod_decl && t.find(';') != std::string::npos) {
+        std::string body = t.substr(0, t.find(';'));
+        const size_t mod = body.find("mod ");
+        const std::string name = trim(body.substr(mod + 4));
+        if (!name.empty() && out.size() < kMaxRefsPerFile)
+            out.push_back(name);
+        return;
+    }
+    if (starts_with(t, "extern crate ")) {
+        std::string name = t.substr(13);
+        const size_t semi = name.find(';');
+        if (semi != std::string::npos) name = name.substr(0, semi);
+        name = trim(name);
+        if (!name.empty() && out.size() < kMaxRefsPerFile) out.push_back(name);
+    }
+}
+
+// Java: import a.b.C; (static-часть отбрасывается).
+void java_imports(const std::string& line, std::vector<std::string>& out) {
+    if (out.size() >= kMaxRefsPerFile) return;
+    const std::string t = trim(line);
+    if (!starts_with(t, "import ")) return;
+    std::string rest = t.substr(7);
+    const size_t semi = rest.find(';');
+    if (semi != std::string::npos) rest = rest.substr(0, semi);
+    rest = trim(rest);
+    if (starts_with(rest, "static ")) {
+        rest = trim(rest.substr(7));
+        // import static a.b.C.method -> зависимость от класса a.b.C.
+        const size_t dot = rest.rfind('.');
+        if (dot != std::string::npos) rest = rest.substr(0, dot);
+    }
+    if (!rest.empty()) out.push_back(rest);
+}
+
+void extract_refs(const std::string& rel, const std::string& text,
+                  std::vector<std::string>& out) {
+    const std::string ext = ext_of(rel);
+    std::istringstream in(text);
+    std::string line;
+    std::set<std::string> seen;
+    while (std::getline(in, line) && out.size() < kMaxRefsPerFile) {
+        const std::string t = trim(line);
+        if (starts_with(t, "#include")) {
+            size_t q = t.find('"');
+            size_t lt = t.find('<');
+            if (q != std::string::npos) {
+                size_t e = t.find('"', q + 1);
+                if (e != std::string::npos)
+                    out.push_back(t.substr(q + 1, e - q - 1));
+            } else if (lt != std::string::npos) {
+                size_t e = t.find('>', lt + 1);
+                if (e != std::string::npos)
+                    out.push_back(t.substr(lt + 1, e - lt - 1));
+            }
+            continue;
+        }
+        // Импорты без кавычек: у Python/Rust/Java их не поймать общим
+        // сканером строк, а именно там граф файлов раньше оставался пустым.
+        if (ext == ".py") python_imports(t, out);
+        else if (ext == ".rs") rust_imports(t, out);
+        else if (ext == ".java") java_imports(t, out);
+
+        const bool looks_import = t.find("import ") != std::string::npos ||
+                                  t.find("require(") != std::string::npos ||
+                                  t.find("from \"") != std::string::npos ||
+                                  t.find("from '") != std::string::npos;
+        if (!looks_import) continue;
+        size_t q = 0;
+        while (q < t.size() && out.size() < kMaxRefsPerFile) {
+            q = t.find_first_of("\"'", q);
+            if (q == std::string::npos) break;
+            const char quote = t[q];
+            const size_t e = t.find(quote, q + 1);
+            if (e == std::string::npos) break;
+            const std::string val = t.substr(q + 1, e - q - 1);
+            if ((val.find('/') != std::string::npos ||
+                 val.find('.') != std::string::npos) &&
+                val.size() < 200)
+                out.push_back(val);
+            q = e + 1;
+        }
+    }
+    std::vector<std::string> uniq;
+    for (auto& r : out)
+        if (seen.insert(r).second) uniq.push_back(std::move(r));
+    out.swap(uniq);
+}
+
+// --- Кэш ---
+
+fs::path cache_path_for(const std::string& root_abs) {
+    return fs::path(data_dir) / "tim_coder" / "repomap" /
+           (key_hex(fnv1a64(root_abs)) + ".json");
+}
+
+void load_cache(const fs::path& p, Cache& out) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    Json j;
+    std::string err;
+    if (!Json::parse(ss.str(), j, &err)) return;
+    if (j.get("version").as_int(0) != kCacheVersion) return;
+    const Json& files = j.get("files");
+    for (size_t i = 0; i < files.size(); ++i) {
+        const Json& e = files.at(i);
+        const std::string path = e.get("path").as_string_or("");
+        if (path.empty()) continue;
+        CacheEntry c;
+        c.mtime = e.get("mtime").as_int(0);
+        c.size = e.get("size").as_int(0);
+        c.ast = e.get("ast").as_bool(false);
+        c.lang = e.get("lang").as_string_or("");
+        const Json& syms = e.get("symbols");
+        for (size_t k = 0; k < syms.size(); ++k) {
+            const Json& s = syms.at(k);
+            Sym sym;
+            sym.kind = s.get("k").as_string_or("unknown");
+            sym.name = s.get("n").as_string_or("");
+            sym.parent = s.get("p").as_string_or("");
+            sym.line = static_cast<int>(s.get("l").as_int(0));
+            sym.end_line = static_cast<int>(s.get("e").as_int(0));
+            if (!sym.name.empty()) c.symbols.push_back(std::move(sym));
+        }
+        const Json& refs = e.get("refs");
+        for (size_t k = 0; k < refs.size(); ++k) {
+            const std::string r = refs.at(k).as_string_or("");
+            if (!r.empty()) c.refs.push_back(r);
+        }
+        out[path] = std::move(c);
+    }
+}
+
+void save_cache(const fs::path& p, const Cache& cache) {
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);
+    Json arr = Json::array();
+    for (const auto& kv : cache) {
+        const CacheEntry& fe = kv.second;
+        Json e = Json::object();
+        e.set("path", Json(kv.first));
+        e.set("mtime", Json(fe.mtime));
+        e.set("size", Json(fe.size));
+        e.set("ast", Json(fe.ast));
+        e.set("lang", Json(fe.lang));
+        Json syms = Json::array();
+        for (const auto& s : fe.symbols) {
+            Json x = Json::object();
+            x.set("k", Json(s.kind));
+            x.set("n", Json(s.name));
+            x.set("p", Json(s.parent));
+            x.set("l", Json((long long)s.line));
+            x.set("e", Json((long long)s.end_line));
+            syms.push_back(std::move(x));
+        }
+        e.set("symbols", std::move(syms));
+        Json refs = Json::array();
+        for (const auto& r : fe.refs) refs.push_back(Json(r));
+        e.set("refs", std::move(refs));
+        arr.push_back(std::move(e));
+    }
+    Json out = Json::object();
+    out.set("version", Json(kCacheVersion));
+    out.set("files", std::move(arr));
+    // Пишем через временный файл: оборванная запись не должна оставить
+    // полу-JSON, который следующий запуск молча переразберёт целиком.
+    const std::string tmp = p.string() + ".tmp";
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << out.dump();
+    f.close();
+    std::error_code rec;
+    fs::rename(tmp, p, rec);
+    if (rec) {
+        // Windows не всегда заменяет существующий файл: убираем старый.
+        std::error_code rec2;
+        fs::remove(p, rec2);
+        fs::rename(tmp, p, rec2);
+        if (rec2) fs::remove(tmp, rec2);
+    }
+}
+
+// --- Обход и сбор ---
+
+std::vector<FileEntry> collect(const std::string& root_abs,
+                               const std::string& path_filter, size_t max_files,
+                               bool refresh, Cache& cache, ScanStats& st) {
+    std::vector<FileEntry> out;
+    std::error_code ec;
+    fs::path base = path_filter.empty() ? fs::path(root_abs)
+                                       : fs::path(root_abs) / path_filter;
+    // path может указывать на файл: тогда смотрим только его.
+    std::string only_rel;
+    if (fs::is_regular_file(base, ec)) {
+        only_rel = fs::relative(base, fs::path(root_abs), ec).generic_string();
+        if (ec) only_rel.clear();
+        base = base.parent_path();
+    } else if (!fs::is_directory(base, ec)) {
+        base = fs::path(root_abs);
+    }
+
+    const IgnoreDirs ign = load_ignore_dirs(root_abs);
+    size_t walked = 0;
+    auto it = fs::recursive_directory_iterator(
+        base, fs::directory_options::skip_permission_denied, ec);
+    while (!ec && it != fs::recursive_directory_iterator()) {
+        ++walked;
+        if (walked > kMaxWalkEntries) break;
+        const fs::directory_entry& de = *it;
+        if (de.is_directory(ec)) {
+            const std::string name =
+                lower_ascii(de.path().filename().string());
+            std::error_code rec;
+            const std::string rel =
+                fs::relative(de.path(), fs::path(root_abs), rec)
+                    .generic_string();
+            if (skip_dir(name) || ign.any_level.count(name) > 0 ||
+                (rel == name && ign.root_only.count(name) > 0))
+                it.disable_recursion_pending();
+        } else if (de.is_regular_file(ec)) {
+            const std::string name = de.path().filename().string();
+            if (!is_source_name(name)) {
+                // не исходник
+            } else {
+                std::error_code fec;
+                const auto sz = fs::file_size(de.path(), fec);
+                if (fec || sz > kMaxFileBytes) {
+                    ++st.skipped_big;
+                } else if (out.size() >= max_files) {
+                    st.file_limit = true;
+                    break;
+                } else {
+                    std::error_code rec;
+                    FileEntry fe;
+                    fe.rel = fs::relative(de.path(), fs::path(root_abs), rec)
+                                 .generic_string();
+                    if (rec) fe.rel = de.path().filename().string();
+                    if (!only_rel.empty() && fe.rel != only_rel) {
+                        it.increment(ec);
+                        continue;
+                    }
+                    fe.size = (long long)sz;
+                    const auto mt = fs::last_write_time(de.path(), rec);
+                    fe.mtime = rec ? 0 : (long long)mt.time_since_epoch().count();
+                    auto cit = cache.find(fe.rel);
+                    if (!refresh && cit != cache.end() &&
+                        cit->second.mtime == fe.mtime &&
+                        cit->second.size == fe.size) {
+                        fe.ast = cit->second.ast;
+                        fe.lang = cit->second.lang;
+                        fe.symbols = cit->second.symbols;
+                        fe.refs = cit->second.refs;
+                        ++st.cache_hits;
+                    } else {
+                        std::string text;
+                        if (!read_text_file(de.path(), text)) {
+                            // Не читается: не втягиваем в карту.
+                        } else {
+                            fe.lang = language_for(name);
+                            std::vector<Sym> syms;
+                            bool ast = false;
+                            // Языку без грамматики не звоним в хост зря:
+                            // markdown/json всё равно уйдут в текстовый скан.
+                            const int host =
+                                fe.lang.empty()
+                                    ? 0
+                                    : host_symbols(fs::absolute(de.path()),
+                                                   fe.lang, syms, &ast);
+                            if (host == 1 && ast) {
+                                fe.ast = true;
+                                fe.symbols = std::move(syms);
+                                ++st.ast_ok;
+                            } else {
+                                heuristic_symbols(fe.rel, text, fe.symbols);
+                                fe.ast = false;
+                                ++st.text_fallback;
+                            }
+                            extract_refs(fe.rel, text, fe.refs);
+                        }
+                    }
+                    CacheEntry ce;
+                    ce.mtime = fe.mtime;
+                    ce.size = fe.size;
+                    ce.ast = fe.ast;
+                    ce.lang = fe.lang;
+                    ce.symbols = fe.symbols;
+                    ce.refs = fe.refs;
+                    cache[fe.rel] = std::move(ce);
+                    out.push_back(std::move(fe));
+                    ++st.files;
+                }
+            }
+        }
+        it.increment(ec);
+    }
+    std::sort(out.begin(), out.end(), [](const FileEntry& a, const FileEntry& b) {
+        return a.rel < b.rel;
+    });
+    return out;
+}
+
+// --- Граф ссылок и ранжирование ---
+
+std::string rust_module_key(const std::string& rel) {
+    std::string k = rel;
+    if (ends_with(k, ".rs")) k.resize(k.size() - 3);
+    if (ends_with(k, "/mod")) k.resize(k.size() - 4);
+    return k;
+}
+
+void add_edge(int j, std::set<int>& seen, std::vector<int>& edges) {
+    if (seen.insert(j).second) edges.push_back(j);
+}
+
+// Python: a.b -> a/b.py или a/b/__init__.py; ведущие точки относительны
+// каталогу текущего файла.
+void resolve_python(const FileEntry& src, const std::string& ref,
+                    const std::unordered_map<std::string, int>& by_rel,
+                    std::set<int>& seen, std::vector<int>& edges) {
+    std::string r = ref;
+    size_t dots = 0;
+    while (dots < r.size() && r[dots] == '.') ++dots;
+    std::string base;
+    if (dots > 0) {
+        base = dir_of(src.rel);
+        for (size_t k = 1; k < dots; ++k) base = parent_dir(base);
+    }
+    std::string tail = r.substr(dots);
+    for (char& c : tail)
+        if (c == '.') c = '/';
+    std::vector<std::string> cands;
+    if (tail.empty()) {
+        cands.push_back(join_rel(base, "__init__.py"));
+    } else {
+        cands.push_back(join_rel(base, tail + ".py"));
+        cands.push_back(join_rel(base, tail + "/__init__.py"));
+    }
+    for (const auto& c : cands) {
+        auto it = by_rel.find(c);
+        if (it != by_rel.end()) add_edge(it->second, seen, edges);
+    }
+}
+
+// Rust: crate::a::b -> файл модуля a::b; self/super отсчитываются от файла.
+void resolve_rust(const FileEntry& src, const std::string& ref,
+                  const std::vector<FileEntry>& files,
+                  const std::unordered_map<std::string, std::vector<int>>& by_tail,
+                  std::set<int>& seen, std::vector<int>& edges) {
+    std::string r = ref;
+    std::string base = dir_of(src.rel);
+    bool local = false;
+    for (;;) {
+        if (starts_with(r, "crate::")) {
+            r = r.substr(7);
+            base.clear();
+            local = true;
+        } else if (starts_with(r, "self::")) {
+            r = r.substr(6);
+            local = true;
+        } else if (starts_with(r, "super::")) {
+            r = r.substr(7);
+            base = parent_dir(base);
+            local = true;
+        } else {
+            break;
+        }
+    }
+    std::string p;
+    std::istringstream is(r);
+    std::string part;
+    while (std::getline(is, part, ':')) {
+        if (part.empty()) continue;
+        if (!p.empty()) p += '/';
+        p += part;
+    }
+    if (p.empty()) return;
+    std::vector<std::string> cands = {p};
+    // use crate::foo::Bar: Bar — элемент модуля foo, а не файл Bar.rs.
+    if (local) {
+        const std::string parent = dir_of(p);
+        if (!parent.empty()) cands.push_back(parent);
+    }
+    if (!base.empty()) cands.push_back(join_rel(base, p));
+    int added = 0;
+    for (const auto& c : cands) {
+        auto it = by_tail.find(last_component(c));
+        if (it == by_tail.end()) continue;
+        for (int j : it->second) {
+            if (added >= 3) return;
+            if (!path_suffix(rust_module_key(files[j].rel), c)) continue;
+            const size_t before = edges.size();
+            add_edge(j, seen, edges);
+            if (edges.size() != before) ++added;
+        }
+    }
+}
+
+// Java: a.b.C -> a/b/C.java (suffix: корень исходников может быть любым).
+void resolve_java(const std::string& ref,
+                  const std::vector<FileEntry>& files,
+                  const std::unordered_map<std::string, std::vector<int>>& by_base,
+                  std::set<int>& seen, std::vector<int>& edges) {
+    std::string r = ref;
+    for (char& c : r)
+        if (c == '.') c = '/';
+    r += ".java";
+    auto it = by_base.find(last_component(r));
+    if (it == by_base.end()) return;
+    int added = 0;
+    for (int j : it->second) {
+        if (added >= 3) return;
+        if (!path_suffix(files[j].rel, r)) continue;
+        const size_t before = edges.size();
+        add_edge(j, seen, edges);
+        if (edges.size() != before) ++added;
+    }
+}
+
+void build_edges(const std::vector<FileEntry>& files,
+                 std::vector<std::vector<int>>& edges) {
+    std::unordered_map<std::string, int> by_rel;
+    std::unordered_map<std::string, std::vector<int>> by_base;
+    std::unordered_map<std::string, std::vector<int>> by_rust_tail;
+    for (int i = 0; i < (int)files.size(); ++i) {
+        by_rel[files[i].rel] = i;
+        by_base[fs::path(files[i].rel).filename().string()].push_back(i);
+        if (ext_of(files[i].rel) == ".rs")
+            by_rust_tail[last_component(rust_module_key(files[i].rel))]
+                .push_back(i);
+    }
+    edges.assign(files.size(), {});
+    for (int i = 0; i < (int)files.size(); ++i) {
+        std::set<int> seen;
+        const std::string rel_dir = dir_of(files[i].rel);
+        const std::string ext = ext_of(files[i].rel);
+        for (const auto& ref : files[i].refs) {
+            std::string r = ref;
+            std::replace(r.begin(), r.end(), '\\', '/');
+            while (starts_with(r, "./")) r = r.substr(2);
+            if (r.empty()) continue;
+            auto it = by_rel.find(r);
+            if (it != by_rel.end()) {
+                add_edge(it->second, seen, edges[i]);
+                continue;
+            }
+            // include относительно каталога текущего файла.
+            if (!rel_dir.empty()) {
+                const std::string near = fs::path(join_rel(rel_dir, r))
+                                             .lexically_normal()
+                                             .generic_string();
+                auto nit = by_rel.find(near);
+                if (nit != by_rel.end()) {
+                    add_edge(nit->second, seen, edges[i]);
+                    continue;
+                }
+            }
+            if (ext == ".py") {
+                resolve_python(files[i], r, by_rel, seen, edges[i]);
+                continue;
+            }
+            if (ext == ".rs") {
+                resolve_rust(files[i], r, files, by_rust_tail, seen, edges[i]);
+                continue;
+            }
+            if (ext == ".java") {
+                resolve_java(r, files, by_base, seen, edges[i]);
+                continue;
+            }
+            const std::string base = fs::path(r).filename().string();
+            auto bit = by_base.find(base);
+            if (bit == by_base.end()) continue;
+            int n = 0;
+            for (int j : bit->second) {
+                if (n++ >= 3) break;
+                add_edge(j, seen, edges[i]);
+            }
+        }
+    }
+}
+
+std::vector<double> rank_files(const std::vector<FileEntry>& files,
+                               const std::vector<std::vector<int>>& edges,
+                               const std::string& query) {
+    const size_t n = files.size();
+    std::vector<double> personal(n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+        const std::string rel = lower_ascii(files[i].rel);
+        // Точка входа приложения, а не smoke-скрипта или теста.
+        const bool app_path = repo_path_rank_weight(rel) >= 1.0;
+        double w = 0.0;
+        if (rel == "readme.md" || rel == "agents.md" || rel == "claude.md")
+            w += 1.0;
+        if (app_path && rel.find("main.") != std::string::npos) w += 0.8;
+        if (app_path)
+            for (const auto& s : files[i].symbols)
+                if (lower_ascii(s.name) == "main") {
+                    w += 3.0;
+                    break;
+                }
+        personal[i] = w;
+    }
+    if (!query.empty()) {
+        std::vector<std::string> terms;
+        {
+            std::istringstream is(lower_ascii(query));
+            std::string t;
+            while (is >> t)
+                if (t.size() >= 2) terms.push_back(t);
+        }
+        for (size_t i = 0; i < n; ++i) {
+            double w = personal[i];
+            const std::string rel = lower_ascii(files[i].rel);
+            for (const auto& t : terms) {
+                if (rel.find(t) != std::string::npos) {
+                    w += 3.0;
+                    continue;
+                }
+                int hits = 0;
+                for (const auto& s : files[i].symbols)
+                    if (lower_ascii(s.name).find(t) != std::string::npos) {
+                        ++hits;
+                        if (hits >= 3) break;
+                    }
+                w += 0.7 * hits;
+            }
+            personal[i] = w;
+        }
+    }
+    double sum = 0.0;
+    for (double w : personal) sum += w;
+    if (sum <= 0.0) {
+        for (auto& w : personal) w = 1.0 / (double)n;
+    } else {
+        for (auto& w : personal) w /= sum;
+    }
+    std::vector<double> rank = personal;
+    std::vector<double> next(n);
+    std::vector<size_t> outdeg(n);
+    for (size_t i = 0; i < n; ++i) outdeg[i] = edges[i].size();
+    const double d = 0.85;
+    for (int iter = 0; iter < 10; ++iter) {
+        std::fill(next.begin(), next.end(), 0.0);
+        double dangling = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            if (outdeg[i] == 0) {
+                dangling += rank[i];
+                continue;
+            }
+            const double share = rank[i] / (double)outdeg[i];
+            for (int j : edges[i]) next[j] += share;
+        }
+        for (size_t i = 0; i < n; ++i)
+            next[i] = (1.0 - d) * personal[i] +
+                      d * (next[i] + dangling * personal[i]);
+        rank.swap(next);
+    }
+    return rank;
+}
+
+// --- Отрисовка ---
+
+char kind_mark(const std::string& kind) {
+    if (kind == "function") return 'f';
+    if (kind == "class" || kind == "struct" || kind == "interface") return 'c';
+    if (kind == "method") return 'm';
+    if (kind == "namespace") return 'n';
+    if (kind == "enum") return 'e';
+    if (kind == "typedef") return 't';
+    if (kind == "macro") return 'd';
+    if (kind == "section") return 's';
+    if (kind == "block") return 'b';
+    return '?';
+}
+
+int kind_prio(const std::string& kind) {
+    if (kind == "class" || kind == "struct" || kind == "interface") return 0;
+    if (kind == "namespace") return 1;
+    if (kind == "function") return 2;
+    if (kind == "method") return 3;
+    if (kind == "enum") return 4;
+    if (kind == "typedef") return 5;
+    if (kind == "macro") return 6;
+    if (kind == "section") return 7;
+    return 8;
+}
+
+std::string render_symbols(const FileEntry& fe, size_t max_syms) {
+    std::vector<const Sym*> v;
+    for (const auto& s : fe.symbols)
+        if (!s.name.empty() && s.line > 0) v.push_back(&s);
+    std::sort(v.begin(), v.end(), [](const Sym* a, const Sym* b) {
+        const int pa = kind_prio(a->kind);
+        const int pb = kind_prio(b->kind);
+        if (pa != pb) return pa < pb;
+        return a->line < b->line;
+    });
+    std::string out;
+    for (size_t i = 0; i < v.size() && i < max_syms; ++i) {
+        if (!out.empty()) out += ' ';
+        if (!v[i]->parent.empty() && v[i]->name.find(v[i]->parent) == std::string::npos)
+            out += v[i]->parent + "::";
+        out += v[i]->name;
+        out += ':';
+        out += kind_mark(v[i]->kind);
+        out += '@';
+        out += std::to_string(v[i]->line);
+    }
+    return out;
+}
+
+} // namespace
+
+double repo_path_rank_weight(const std::string& rel) {
+    const std::string r = "/" + lower_ascii(rel);
+    double w = 1.0;
+    if (r.find("/scripts/") != std::string::npos ||
+        r.find("/examples/") != std::string::npos ||
+        r.find("/bench/") != std::string::npos ||
+        r.find("/benchmarks/") != std::string::npos)
+        w *= 0.55;
+    if (r.find("/tests/") != std::string::npos ||
+        r.find("/test/") != std::string::npos)
+        w *= 0.70;
+    const std::string base = fs::path(r).filename().string();
+    if (starts_with(base, "test_") || base.find("_test.") != std::string::npos)
+        w *= 0.85;
+    return w;
+}
+
+ToolResult tool_repo_map(const Json& a, const std::string& root) {
+    const std::string path_filter = json_string(a, "path");
+    const std::string query = json_string(a, "query");
+    long long max_chars = json_int(a, "max_chars", kDefaultMaxChars);
+    if (max_chars < 500) max_chars = 500;
+    if (max_chars > kMaxCharsCap) max_chars = kMaxCharsCap;
+    long long max_files = json_int(a, "max_files", kDefaultMaxFiles);
+    if (max_files < 50) max_files = 50;
+    if (max_files > kMaxFilesCap) max_files = kMaxFilesCap;
+    const bool refresh = a.get("refresh").as_bool(false);
+    const bool reverse = a.get("reverse").as_bool(false);
+    long long depth = json_int(a, "depth", 2);
+    if (depth < 1) depth = 1;
+    if (depth > 5) depth = 5;
+
+    std::error_code ec;
+    fs::path rootp = fs::weakly_canonical(fs::path(root), ec);
+    if (ec) rootp = fs::absolute(root);
+    const std::string root_abs = rootp.string();
+
+    const fs::path cache_p = cache_path_for(root_abs);
+    Cache cache;
+    load_cache(cache_p, cache);
+
+    ScanStats st;
+    // Обратным зависимостям нужен весь граф: path там — цель, а не фильтр.
+    std::vector<FileEntry> files =
+        collect(root_abs, reverse ? std::string() : path_filter,
+                (size_t)max_files, refresh, cache, st);
+    if (files.empty())
+        return {"no matching source files in " + root_abs, false};
+
+    std::vector<std::vector<int>> edges;
+    build_edges(files, edges);
+    size_t edge_count = 0;
+    std::vector<int> fan_in(files.size(), 0);
+    for (const auto& e : edges) {
+        edge_count += e.size();
+        for (int j : e) ++fan_in[j];
+    }
+
+    // Узкий вызов (path=...) не должен стирать кэш остальных файлов:
+    // сохраняем объединение, а записи исчезнувших файлов вычищаем. Делаем это
+    // до любых ранних выходов, чтобы карта не теряла уже разобранное.
+    for (auto it = cache.begin(); it != cache.end();) {
+        std::error_code fec;
+        if (!fs::exists(fs::path(root_abs) / it->first, fec))
+            it = cache.erase(it);
+        else
+            ++it;
+    }
+    save_cache(cache_p, cache);
+
+    if (reverse) {
+        std::string want = path_filter;
+        std::replace(want.begin(), want.end(), '\\', '/');
+        while (starts_with(want, "./")) want = want.substr(2);
+        while (!want.empty() && want.back() == '/') want.pop_back();
+        if (fs::path(want).is_absolute()) {
+            std::error_code rec;
+            want = fs::relative(fs::path(want), fs::path(root_abs), rec)
+                       .generic_string();
+        }
+        if (want.empty()) return {"reverse needs path=<file|dir>", true};
+        std::set<int> targets;
+        for (int i = 0; i < (int)files.size(); ++i)
+            if (files[i].rel == want) targets.insert(i);
+        if (targets.empty())
+            for (int i = 0; i < (int)files.size(); ++i)
+                if (files[i].rel.rfind(want + "/", 0) == 0) targets.insert(i);
+        if (targets.empty())
+            return {"reverse: path not found in the map: " + want, true};
+
+        std::vector<std::vector<int>> rev(files.size());
+        for (int i = 0; i < (int)edges.size(); ++i)
+            for (int j : edges[i]) rev[j].push_back(i);
+        std::vector<int> dist(files.size(), -1);
+        std::vector<int> queue;
+        for (int t : targets) {
+            dist[t] = 0;
+            queue.push_back(t);
+        }
+        for (size_t qi = 0; qi < queue.size(); ++qi) {
+            const int v = queue[qi];
+            if (dist[v] >= depth) continue;
+            for (int u : rev[v]) {
+                if (dist[u] != -1) continue;
+                dist[u] = dist[v] + 1;
+                queue.push_back(u);
+            }
+        }
+        std::vector<int> deps;
+        for (int i = 0; i < (int)files.size(); ++i)
+            if (dist[i] > 0) deps.push_back(i);
+        std::sort(deps.begin(), deps.end(), [&](int l, int r) {
+            if (dist[l] != dist[r]) return dist[l] < dist[r];
+            return files[l].rel < files[r].rel;
+        });
+
+        std::ostringstream head;
+        head << "[repo map] reverse deps of " << want << " depth=" << depth
+             << " targets=" << targets.size() << " dependents=" << deps.size()
+             << "\n";
+        std::string out = head.str();
+        size_t shown = 0;
+        for (int idx : deps) {
+            std::string line = "d=" + std::to_string(dist[idx]) + " " +
+                               files[idx].rel + "\n";
+            if (out.size() + line.size() + 120 > (size_t)max_chars) break;
+            out += line;
+            ++shown;
+        }
+        if (shown < deps.size()) {
+            out += "[truncated " + std::to_string(deps.size() - shown) +
+                   "; max_chars=" +
+                   std::to_string(std::min<long long>(kMaxCharsCap,
+                                                     max_chars * 2)) +
+                   "]\n";
+        }
+        return {out, false};
+    }
+
+    std::vector<double> rank = rank_files(files, edges, query);
+    // Прикладной код важнее скриптов/тестов при том же графе ссылок.
+    for (size_t i = 0; i < rank.size(); ++i)
+        rank[i] *= repo_path_rank_weight(files[i].rel);
+
+    std::vector<int> order(files.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int l, int r) {
+        if (rank[l] != rank[r]) return rank[l] > rank[r];
+        return files[l].rel < files[r].rel;
+    });
+    const double top_threshold =
+        rank[order[std::min<size_t>(9, order.size() - 1)]];
+
+    // Сводка по верхнему уровню дерева.
+    std::map<std::string, size_t> top_dirs;
+    for (const auto& f : files) {
+        const fs::path p(f.rel);
+        const std::string d =
+            p.has_parent_path() ? p.begin()->string() : std::string(".");
+        ++top_dirs[d];
+    }
+    std::vector<std::pair<size_t, std::string>> dir_list;
+    for (const auto& kv : top_dirs) dir_list.emplace_back(kv.second, kv.first);
+    std::sort(dir_list.begin(), dir_list.end(),
+              [](const auto& x, const auto& y) {
+                  if (x.first != y.first) return x.first > y.first;
+                  return x.second < y.second;
+              });
+
+    std::ostringstream head;
+    head << "[repo map] files=" << files.size();
+    if (st.file_limit) head << "+";
+    head << " cache=" << st.cache_hits << " ast=" << st.ast_ok
+         << " text=" << st.text_fallback << " links=" << edge_count
+         << " budget=" << max_chars << "\n";
+    head << "kinds: f=function c=class m=method n=namespace e=enum "
+            "t=typedef d=macro s=section b=block\n";
+    if (!dir_list.empty()) {
+        head << "top:";
+        for (size_t i = 0; i < dir_list.size() && i < 8; ++i)
+            head << " " << dir_list[i].second << ":" << dir_list[i].first;
+        head << "\n";
+    }
+
+    std::string out = head.str();
+    size_t shown = 0;
+    bool truncated = false;
+    for (int idx : order) {
+        const FileEntry& fe = files[idx];
+        const size_t sym_limit = rank[idx] >= top_threshold ? 8 : 3;
+        const std::string syms = render_symbols(fe, sym_limit);
+        std::string line = fe.rel;
+        // Входящие связи: сколько файлов зависят от этого.
+        if (fan_in[idx] > 0) line += " <-" + std::to_string(fan_in[idx]);
+        if (!syms.empty()) {
+            line += ": ";
+            line += syms;
+        }
+        line += '\n';
+        // Резерв под хвост-подсказку.
+        if (out.size() + line.size() + 200 > (size_t)max_chars) {
+            truncated = true;
+            break;
+        }
+        out += line;
+        ++shown;
+    }
+    if (truncated || shown < files.size()) {
+        std::ostringstream tail;
+        tail << "[truncated " << (files.size() - shown)
+             << " files; zoom: repo_map path=<dir> | query=<term> | max_chars="
+             << std::min<long long>(kMaxCharsCap, max_chars * 2)
+             << " | reverse=1 depth=<n>]\n";
+        out += tail.str();
+    }
+    return {out, false};
+}
+
+} // namespace tim

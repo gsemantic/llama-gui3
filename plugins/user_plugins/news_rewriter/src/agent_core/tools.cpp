@@ -1334,7 +1334,7 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
            R"({"type":"object","properties":{}})"},
-          {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
+          {"generate_image", "Generate an image from a text prompt using the host's configured image model. Always write the prompt in English, regardless of the language the user speaks: image models understand English descriptions best; translate the meaning, not the words. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
            R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
     };
 

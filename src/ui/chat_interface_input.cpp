@@ -255,7 +255,8 @@ void ChatInterface::render_input_area() {
         ImGui::Spacing();
     }
 
-    bool can_send = strlen(input_buffer_) > 0 && !streaming_active_ && !model_loading;
+    bool can_send = strlen(input_buffer_) > 0 && !streaming_active_ &&
+                    !model_loading && !has_inline_prompt();
 
     if (model_loading) {
         ImGui::BeginDisabled();
@@ -311,6 +312,9 @@ void ChatInterface::render_input_area() {
         if (agent_mode && agent_mode->on_stop) {
             agent_mode->on_stop(agent_host, agent_mode->user_data);
         }
+        /* Отменяем и висящий вопрос агента: иначе поток плагина ждал бы
+         * ответа до таймаута, хотя ход уже остановлен. */
+        cancel_inline_prompts();
     }
     if (!stop_active) {
         ImGui::EndDisabled();

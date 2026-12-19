@@ -6,6 +6,8 @@
 #include "escalation.h"
 #include "json.h"
 #include "llm.h"
+#include "rag_policy.h"
+#include "repomap.h"
 #include "tools.h"
 #include "toolcall_text.h"
 
@@ -16,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -67,6 +70,51 @@ int main() {
             "read", parse_args(R"({"path":"a.txt","offset":1,"limit":1})"), root);
         check(r.text.find("line1") == std::string::npos, "read offset skips");
         check(r.text.find("line2") != std::string::npos, "read offset returns");
+    }
+    // write guard: фрагмент не должен молча затирать большой файл
+    {
+        const std::string big(4000, 'x');
+        tim::ToolResult w = tim::execute_tool(
+            "write", parse_args(R"({"path":"big.txt","content":")" + big + R"("})"),
+            root);
+        check(!w.is_error, "write big file ok");
+        tim::ToolResult small = tim::execute_tool(
+            "write", parse_args(R"({"path":"big.txt","content":"tiny"})"), root);
+        check(small.is_error, "write refuses drastic shrink");
+        check(small.text.find("force=true") != std::string::npos,
+              "write guard explains force");
+        std::ifstream f(root + "/big.txt");
+        std::string content((std::istreambuf_iterator<char>(f)),
+                            std::istreambuf_iterator<char>());
+        check(content.size() == big.size(), "guarded write leaves file intact");
+        tim::ToolResult forced = tim::execute_tool(
+            "write",
+            parse_args(R"({"path":"big.txt","content":"tiny","force":true})"),
+            root);
+        check(!forced.is_error, "write force overrides guard");
+    }
+    // trim_history_to_cap: граница по user-ходу, без висячего tool-результата
+    {
+        tim::Json h = tim::Json::array();
+        auto push = [&](const char* role) {
+            tim::Json m = tim::Json::object();
+            m.set("role", tim::Json(role));
+            m.set("content", tim::Json(std::string(10, 'z')));
+            h.push_back(m);
+        };
+        push("user");
+        push("assistant");
+        push("tool");
+        push("assistant");
+        push("tool");
+        push("user");
+        push("assistant");
+        push("tool");
+        const size_t removed = tim::trim_history_to_cap(h, 4);
+        check(removed == 4, "trim removes the head");
+        check(h.size() == 4, "trim keeps the cap");
+        check(h.at(0).get("role").as_string_or("") != "tool",
+              "trim never starts with a tool result");
     }
     // edit single
     {
@@ -297,12 +345,307 @@ int main() {
         tim::g_host = nullptr;
         tim::g_api = nullptr;
     }
+    // terminal_log через ABI хоста (фейковый хост, без терминала)
+    {
+        LlamaHostApi api{};
+        api.size = sizeof(LlamaHostApi);
+        api.free_string = [](LlamaPluginHost*, char* s) { std::free(s); };
+        api.terminal_log_read = [](LlamaPluginHost*, int max_chars) -> char* {
+            std::string text =
+                "boot ok\nERROR: model failed\n[Plugin:tim_coder] step 1\n";
+            if (max_chars > 0 && text.size() > static_cast<size_t>(max_chars))
+                text = text.substr(text.size() - max_chars);
+            return strdup(text.c_str());
+        };
+        tim::g_host = reinterpret_cast<LlamaPluginHost*>(0x1);
+        tim::g_api = &api;
+
+        tim::ToolResult r =
+            tim::execute_tool("terminal_log", parse_args(R"({})"), root);
+        check(!r.is_error && r.text.find("model failed") != std::string::npos,
+              "terminal_log reads host log");
+        tim::ToolResult rf = tim::execute_tool(
+            "terminal_log", parse_args(R"({"pattern":"error"})"), root);
+        check(!rf.is_error && rf.text.find("ERROR") != std::string::npos &&
+                  rf.text.find("boot ok") == std::string::npos,
+              "terminal_log filters by pattern");
+        tim::ToolResult rm = tim::execute_tool(
+            "terminal_log", parse_args(R"({"pattern":"nothing-matches"})"),
+            root);
+        check(!rm.is_error &&
+                  rm.text.find("no terminal log lines match") !=
+                      std::string::npos,
+              "terminal_log reports empty filter");
+
+        // Старый хост без поля: отказ, а не nullptr-вызов.
+        LlamaHostApi old{};
+        old.size = offsetof(LlamaHostApi, terminal_log_read);
+        tim::g_api = &old;
+        tim::ToolResult ro =
+            tim::execute_tool("terminal_log", parse_args(R"({})"), root);
+        check(ro.is_error, "terminal_log without ABI errors");
+
+        tim::g_host = nullptr;
+        tim::g_api = nullptr;
+    }
+    // repo_map ranking: scripts/tests do not crowd out application code
+    {
+        check(tim::repo_path_rank_weight("src/core/app.cpp") == 1.0,
+              "app code keeps full rank weight");
+        check(tim::repo_path_rank_weight("scripts/smoke.py") < 0.7,
+              "scripts are demoted in the map");
+        check(tim::repo_path_rank_weight("tests/test_app.cpp") < 0.8,
+              "tests are demoted in the map");
+    }
+
+    // rag_policy: явная политика важнее автоопределения, неизвестность = paid
+    {
+        using tim::resolve_rag_policy;
+        check(resolve_rag_policy("free", 0) == "free", "explicit free wins");
+        check(resolve_rag_policy("paid", 1) == "paid", "explicit paid wins");
+        check(resolve_rag_policy("off", 1) == "off", "explicit off wins");
+        check(resolve_rag_policy("auto", 1) == "free", "local embeddings = free");
+        check(resolve_rag_policy("auto", 0) == "paid", "remote embeddings = paid");
+        check(resolve_rag_policy("auto", -1) == "paid",
+              "unknown embeddings are treated as paid");
+        check(resolve_rag_policy("", -1) == "paid", "empty policy = auto");
+        check(resolve_rag_policy("bogus", 1) == "free",
+              "unknown policy value = auto");
+        check(tim::rag_policy_hint("free").find("rag_index") !=
+                  std::string::npos,
+              "free hint mentions indexing");
+        check(tim::rag_policy_hint("paid").find("стоить") != std::string::npos,
+              "paid hint warns about cost");
+        check(tim::rag_policy_hint("off").find("не зови") != std::string::npos,
+              "off hint forbids RAG");
+    }
+
+    // repo_map: локальная карта проекта, кэш и жёсткий бюджет символов
+    {
+        const std::string rroot = root + "/repomap_proj";
+        const std::string rdata = root + "/repomap_data";
+        fs::remove_all(rroot, ec);
+        fs::remove_all(rdata, ec);
+        fs::create_directories(rroot + "/src", ec);
+        fs::create_directories(rroot + "/include", ec);
+        std::ofstream(rroot + "/include/util.h")
+            << "#pragma once\nint helper(int x);\n";
+        std::ofstream(rroot + "/src/util.cpp")
+            << "#include \"util.h\"\nint helper(int x) { return x + 1; }\n";
+        std::ofstream(rroot + "/src/main.cpp")
+            << "#include \"util.h\"\nint main() { return helper(1); }\n";
+        std::ofstream(rroot + "/README.md") << "# demo project\n## build\n";
+        for (int i = 0; i < 12; ++i) {
+            std::ofstream f(rroot + "/src/mod" + std::to_string(i) + ".cpp");
+            f << "#include \"util.h\"\nint mod" << i << "_fn() { return " << i
+              << "; }\n";
+        }
+
+        tim::data_dir = rdata;
+
+        static int ast_calls = 0;
+        ast_calls = 0;
+        LlamaHostApi api{};
+        api.size = sizeof(LlamaHostApi);
+        api.free_string = [](LlamaPluginHost*, char* s) { std::free(s); };
+        api.llm_ast_symbols = [](LlamaPluginHost*, const char* path,
+                                 const char*) -> char* {
+            ++ast_calls;
+            const std::string p = path ? path : "";
+            std::string name = "declared_helper";
+            if (p.find("main.cpp") != std::string::npos) name = "main";
+            else if (p.find("util.cpp") != std::string::npos) name = "helper";
+            else if (p.find("util.h") == std::string::npos) {
+                const size_t pos = p.find("/mod");
+                if (pos != std::string::npos) {
+                    const size_t e = p.find(".cpp", pos);
+                    name = p.substr(pos + 1, e - pos - 1) + "_fn";
+                }
+            }
+            if (p.size() >= 3 && p.compare(p.size() - 3, 3, ".md") == 0) {
+                return strdup(
+                    R"({"ok":1,"ast":false,"language":"md","symbols":[],"reason":"no grammar"})");
+            }
+            const std::string json =
+                R"({"ok":1,"ast":true,"language":"cpp","symbols":[{"kind":"function","name":")" +
+                name + R"(","parent":"","line":2,"end_line":4}]})";
+            return strdup(json.c_str());
+        };
+        tim::g_host = reinterpret_cast<LlamaPluginHost*>(0x1);
+        tim::g_api = &api;
+
+        const tim::ToolResult m1 =
+            tim::execute_tool("repo_map", parse_args("{}"), rroot);
+        check(!m1.is_error, "repo_map ok");
+        check(m1.text.find("src/main.cpp") != std::string::npos,
+              "repo_map lists main.cpp");
+        check(m1.text.find("main:f@2") != std::string::npos,
+              "repo_map shows the main symbol");
+        check(m1.text.find("helper:f@2") != std::string::npos,
+              "repo_map shows helper");
+        check(m1.text.find("README.md") != std::string::npos,
+              "repo_map lists README");
+        check(m1.text.find("include/util.h <-14") != std::string::npos,
+              "repo_map shows the incoming link count");
+        const int calls_after_first = ast_calls;
+        check(calls_after_first == 15,
+              "repo_map asks the host AST once per code file");
+
+        const tim::ToolResult m2 =
+            tim::execute_tool("repo_map", parse_args("{}"), rroot);
+        check(ast_calls == calls_after_first,
+              "repo_map does not reparse unchanged files");
+        check(m2.text.find("cache=16") != std::string::npos,
+              "repo_map reports cache hits");
+
+        const tim::ToolResult zoom = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"src"})"), rroot);
+        check(zoom.text.find("src/main.cpp") != std::string::npos &&
+                  zoom.text.find("include/util.h") == std::string::npos,
+              "repo_map path filter narrows the tree");
+
+        const tim::ToolResult tiny = tim::execute_tool(
+            "repo_map", parse_args(R"({"max_chars":500})"), rroot);
+        check(tiny.text.find("truncated") != std::string::npos,
+              "repo_map marks truncation");
+        check(tiny.text.size() < m1.text.size(),
+              "repo_map budget shrinks the output");
+        check(tiny.text.size() <= 700, "repo_map respects the char budget");
+        check(tiny.text.find("cache=16") != std::string::npos,
+              "a narrow call does not evict the rest of the cache");
+
+        // Старый хост без llm_ast_symbols: текстовый скан, без падений.
+        LlamaHostApi old_api{};
+        old_api.size = offsetof(LlamaHostApi, llm_ast_symbols);
+        tim::g_api = &old_api;
+        const tim::ToolResult fb = tim::execute_tool(
+            "repo_map", parse_args(R"({"refresh":true})"), rroot);
+        check(!fb.is_error && fb.text.find("helper:f@2") != std::string::npos,
+              "repo_map falls back to a text scan on an old host");
+        check(fb.text.find("ast=0") != std::string::npos,
+              "repo_map reports the fallback");
+        tim::g_api = &api;  // вернуть полный ABI после проверки старого хоста
+
+        // Импорты без кавычек: Python/Rust/Java тоже дают рёбра графа.
+        fs::create_directories(rroot + "/pyapp", ec);
+        std::ofstream(rroot + "/pyapp/zcore.py") << "def core():\n    return 1\n";
+        for (int i = 1; i <= 5; ++i)
+            std::ofstream(rroot + "/pyapp/a" + std::to_string(i) + ".py")
+                << "from . import zcore\n";
+        // Цепочка a1 -> b1 для проверки глубины обратных зависимостей.
+        std::ofstream(rroot + "/pyapp/b1.py") << "from . import a1\n";
+        const tim::ToolResult py = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"pyapp"})"), rroot);
+        const size_t py_core = py.text.find("zcore.py");
+        const size_t py_leaf = py.text.find("a1.py");
+        check(py_core != std::string::npos && py_leaf != std::string::npos &&
+                  py_core < py_leaf,
+              "python imports rank the imported module first");
+
+        fs::create_directories(rroot + "/rsapp", ec);
+        std::ofstream(rroot + "/rsapp/zcore.rs") << "pub fn core() {}\n";
+        for (int i = 1; i <= 5; ++i)
+            std::ofstream(rroot + "/rsapp/a" + std::to_string(i) + ".rs")
+                << (i == 1 ? "use crate::zcore::Core;\n"
+                           : "use crate::zcore;\n");
+        const tim::ToolResult rs = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"rsapp"})"), rroot);
+        const size_t rs_core = rs.text.find("zcore.rs");
+        const size_t rs_leaf = rs.text.find("a1.rs");
+        check(rs_core != std::string::npos && rs_leaf != std::string::npos &&
+                  rs_core < rs_leaf,
+              "rust use/mod rank the imported module first");
+
+        fs::create_directories(rroot + "/javaapp", ec);
+        std::ofstream(rroot + "/javaapp/ZCore.java")
+            << "public class ZCore {}\n";
+        for (int i = 1; i <= 5; ++i)
+            std::ofstream(rroot + "/javaapp/A" + std::to_string(i) + ".java")
+                << "import javaapp.ZCore;\n";
+        const tim::ToolResult jv = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"javaapp"})"), rroot);
+        const size_t jv_core = jv.text.find("ZCore.java");
+        const size_t jv_leaf = jv.text.find("A1.java");
+        check(jv_core != std::string::npos && jv_leaf != std::string::npos &&
+                  jv_core < jv_leaf,
+              "java imports rank the imported class first");
+
+        // Обратные зависимости: кто сломается, если править zcore.py.
+        const tim::ToolResult rev1 = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"path":"pyapp/zcore.py","reverse":true,"depth":1})"),
+            rroot);
+        check(rev1.text.find("reverse deps of pyapp/zcore.py") !=
+                  std::string::npos,
+              "reverse mode names the target");
+        check(rev1.text.find("d=1 pyapp/a1.py") != std::string::npos,
+              "reverse mode lists direct dependents");
+        check(rev1.text.find("pyapp/b1.py") == std::string::npos,
+              "reverse depth=1 hides transitive dependents");
+        const tim::ToolResult rev2 = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"path":"pyapp/zcore.py","reverse":true,"depth":2})"),
+            rroot);
+        check(rev2.text.find("d=2 pyapp/b1.py") != std::string::npos,
+              "reverse depth=2 reaches the chain");
+        const tim::ToolResult rev_missing = tim::execute_tool(
+            "repo_map", parse_args(R"({"path":"nope.cpp","reverse":true})"),
+            rroot);
+        check(rev_missing.is_error, "reverse mode reports an unknown target");
+
+        // .gitignore чистит карту: runtime-каталоги не выглядят структурой.
+        fs::create_directories(rroot + "/junkdir", ec);
+        fs::create_directories(rroot + "/rootonly", ec);
+        fs::create_directories(rroot + "/src/rootonly", ec);
+        std::ofstream(rroot + "/junkdir/junk.cpp") << "int junk();\n";
+        std::ofstream(rroot + "/rootonly/top.cpp") << "int top();\n";
+        std::ofstream(rroot + "/src/rootonly/nested.cpp") << "int nested();\n";
+        std::ofstream(rroot + "/.gitignore") << "junkdir/\n/rootonly/\n";
+        const tim::ToolResult clean = tim::execute_tool(
+            "repo_map", parse_args(R"({"max_chars":20000})"), rroot);
+        check(clean.text.find("junkdir/junk.cpp") == std::string::npos,
+              "gitignore hides an unanchored runtime dir");
+        check(clean.text.find("rootonly/top.cpp") == std::string::npos,
+              "gitignore hides an anchored root dir");
+        check(clean.text.find("src/rootonly/nested.cpp") != std::string::npos,
+              "an anchored ignore does not hide a nested source dir");
+
+        // Кэш другой версии (старый разбор) не переиспользуется.
+        std::string cache_file;
+        for (const auto& e : fs::directory_iterator(rdata + "/tim_coder/repomap"))
+            cache_file = e.path().string();
+        check(!cache_file.empty(), "repo_map wrote a cache file");
+        if (!cache_file.empty()) {
+            std::ifstream cf(cache_file);
+            std::ostringstream cs;
+            cs << cf.rdbuf();
+            std::string text = cs.str();
+            const size_t vp = text.find("\"version\":2");
+            check(vp != std::string::npos, "cache carries the format version");
+            if (vp != std::string::npos)
+                text.replace(vp, 11, "\"version\":1");
+            std::ofstream(cache_file) << text;
+            const int calls_before = ast_calls;
+            tim::execute_tool("repo_map", parse_args("{}"), rroot);
+            check(ast_calls > calls_before,
+                  "repo_map rebuilds a cache from another version");
+        }
+
+        tim::g_host = nullptr;
+        tim::g_api = nullptr;
+        tim::data_dir = ".";
+    }
+
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 20, "twenty tools");
+        check(tim::tool_specs().size() == 22, "twenty two tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
+        check(tj.find("\"terminal_log\"") != std::string::npos,
+              "tools json has terminal_log");
+        check(tj.find("\"repo_map\"") != std::string::npos,
+              "tools json has repo_map");
         check(tj.find("\"archive_search\"") != std::string::npos,
               "tools json has archive_search");
         check(tj.find("\"generate_image\"") != std::string::npos,
@@ -432,6 +775,80 @@ int main() {
         check(stKeep.attempted, "over-threshold history reports the attempt");
         check(!stKeep.changed, "nothing to compact safely means no change");
         check(!stKeep.effective, "ineffective attempt is not counted as effective");
+
+        tim::data_dir = ".";
+        tim::session_id = "default";
+    }
+
+    // compaction: служебные токены в бюджете, force и рабочее состояние в сводке
+    {
+        const std::string data = root + "/data2";
+        tim::data_dir = data;
+        tim::session_id = "testsession2";
+
+        auto msg = [](const std::string& role, const std::string& content) {
+            tim::Json m = tim::Json::object();
+            m.set("role", tim::Json(role));
+            m.set("content", tim::Json(content));
+            return m;
+        };
+        auto call = [](const std::string& id, const std::string& name,
+                       const std::string& args) {
+            tim::Json fn = tim::Json::object();
+            fn.set("name", tim::Json(name));
+            fn.set("arguments", tim::Json(args));
+            tim::Json c = tim::Json::object();
+            c.set("id", tim::Json(id));
+            c.set("type", tim::Json(std::string("function")));
+            c.set("function", fn);
+            tim::Json m = tim::Json::object();
+            m.set("role", tim::Json(std::string("assistant")));
+            m.set("content", tim::Json(std::string()));
+            tim::Json calls = tim::Json::array();
+            calls.push_back(c);
+            m.set("tool_calls", calls);
+            return m;
+        };
+
+        tim::Json h = tim::Json::array();
+        h.push_back(msg("user", "fix the build"));
+        h.push_back(call("c1", "edit", R"({"path":"src/main.cpp","old":"a","new":"b"})"));
+        h.push_back(msg("tool", "replaced 1 occurrence(s) in src/main.cpp"));
+        h.push_back(call("c2", "bash", R"({"command":"cmake --build build -j4"})"));
+        h.push_back(msg("tool", "error: build failed\n[exit code 2]"));
+        h.push_back(msg("user", "continue"));
+
+        // overhead_tokens учитывается в пороге: tools JSON тоже занимает окно.
+        tim::CompactConfig ccOver;
+        ccOver.context_tokens = 10000;
+        ccOver.threshold = 0.75;
+        ccOver.overhead_tokens = 8000;
+        check(tim::needs_compaction(h, "", ccOver),
+              "overhead tokens count toward the trigger");
+        tim::CompactConfig ccNoOver = ccOver;
+        ccNoOver.overhead_tokens = 0;
+        check(!tim::needs_compaction(h, "", ccNoOver),
+              "without overhead the same history is below the trigger");
+
+        // force сжимает даже ниже порога (нужно для лимита сообщений).
+        tim::CompactConfig ccForce;
+        ccForce.context_tokens = 100000;
+        ccForce.keep_recent_turns = 1;
+        ccForce.force = true;
+        tim::Json hf = h;
+        tim::CompactStats stf = tim::compact_messages(hf, "", ccForce);
+        check(stf.attempted && stf.changed, "force compacts below the trigger");
+
+        // Сводка сохраняет рабочее состояние, а не только пересказ реплик.
+        const std::string summary = hf.at(0).get("content").as_string_or("");
+        check(summary.find("Working state") != std::string::npos,
+              "summary has a working-state section");
+        check(summary.find("src/main.cpp") != std::string::npos,
+              "working state keeps changed file paths");
+        check(summary.find("cmake --build") != std::string::npos,
+              "working state keeps recent commands");
+        check(summary.find("error: build failed") != std::string::npos,
+              "working state keeps recent errors");
 
         tim::data_dir = ".";
         tim::session_id = "default";

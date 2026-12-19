@@ -24,6 +24,7 @@
 #include "core/state_manager.h"
 #include "core/rag_manager.h"
 #include "core/logger.h"
+#include "core/terminal_log.h"
 #include "core/server_manager.h"
 #include "core/net_utils.h"
 #include "core/cloud_proxy.h"
@@ -323,6 +324,12 @@ int main(int argc, char* argv[]) {
     
     // Initialize logger with mode from settings
     Logger::instance().set_debug_mode(debug_mode);
+
+    /* Перехват терминального вывода: агент-плагин не видит терминал, а
+     * stdout/stderr процесса нужны ему как лог (инструмент terminal_log).
+     * Вывод по-прежнему идёт в терминал (tee), копия оседает в кольцевом
+     * буфере. Ставится до первого баннера, чтобы в лог попало всё. */
+    llama_gui::core::TerminalLog::instance().install();
     
     std::cout << "======================================================" << std::endl;
     std::cout << "        Llama.cpp C++ GUI - ЗАПУСК" << std::endl;

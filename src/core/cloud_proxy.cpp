@@ -294,7 +294,9 @@ int forward_stream(const std::string& url, const std::vector<std::string>& heade
 
 // ---- URL апстрима (аналог OpenRouterHttpClient::build_url) ----
 std::string build_upstream_url(const std::string& endpoint_url, const std::string& suffix) {
-    std::string base = endpoint_url;
+    /* Cloudflare принимает OpenAI-запросы только на /ai/v1: нативный
+     * /ai/run/@cf/... + /chat/completions даёт 404. */
+    std::string base = cloudflare_api_base(endpoint_url);
     while (base.size() > 1 && base.back() == '/') base.pop_back();
     return base + "/" + suffix;
 }

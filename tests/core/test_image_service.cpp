@@ -139,6 +139,79 @@ void test_images_endpoint() {
         std::string("https://x/v1/images/generations"));
 }
 
+void test_cloudflare_native_json_image() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.provider_name = "cloudflare";
+    config.endpoint_url =
+        "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1";
+    config.model_id = "@cf/black-forest-labs/flux-1-schnell";
+
+    ImageHttpRequest captured;
+    ImageService service(
+        config,
+        [&captured](const ImageHttpRequest& req, const std::atomic<bool>*) {
+            captured = req;
+            return response(200, std::string(R"({"result":{"image":")") +
+                                     kPngB64 + R"("},"success":true})");
+        });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(
+        captured.url,
+        std::string("https://api.cloudflare.com/client/v4/accounts/acct123/"
+                    "ai/run/@cf/black-forest-labs/flux-1-schnell"));
+    TEST_ASSERT_TRUE(captured.post);
+    TEST_ASSERT_TRUE(captured.body.find("\"prompt\"") != std::string::npos);
+    // OpenAI-поля в нативный Cloudflare-запрос не попадают.
+    TEST_ASSERT_TRUE(captured.body.find("response_format") == std::string::npos);
+    TEST_ASSERT_TRUE(captured.body.find("\"model\"") == std::string::npos);
+    TEST_ASSERT_EQUAL(result.files.size(), std::size_t(1));
+    TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
+}
+
+void test_cloudflare_native_binary_image() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.provider_name = "cloudflare";
+    config.endpoint_url =
+        "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1";
+    config.model_id = "@cf/stabilityai/stable-diffusion-xl-base-1.0";
+
+    ImageService service(config,
+                         [](const ImageHttpRequest&, const std::atomic<bool>*) {
+                             return response(200, png_bytes());
+                         });
+
+    const ImageResult result = service.generate(simple_request());
+    TEST_ASSERT_TRUE(result.ok);
+    TEST_ASSERT_EQUAL(result.files.size(), std::size_t(1));
+    TEST_ASSERT_EQUAL(result.files[0].media_type, std::string("image/png"));
+}
+
+void test_cloudflare_native_rejects_reference() {
+    TempDir dir;
+    auto config = base_config(dir);
+    config.provider_name = "cloudflare";
+    config.endpoint_url =
+        "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1";
+    config.model_id = "@cf/black-forest-labs/flux-1-schnell";
+
+    int calls = 0;
+    ImageService service(config,
+                         [&calls](const ImageHttpRequest&,
+                                  const std::atomic<bool>*) {
+                             ++calls;
+                             return response(200, png_bytes());
+                         });
+    const ImageResult result = service.generate(
+        reference_request(ImageReference::Source::path, write_png(dir)));
+    TEST_ASSERT_FALSE(result.ok);
+    TEST_ASSERT_EQUAL(result.code, std::string("bad_request"));
+    TEST_ASSERT_EQUAL(calls, 0);
+}
+
 void test_normalize_api_base_url() {
     TEST_ASSERT_EQUAL(normalize_api_base_url(" https://x/v1/chat/completions "),
                       std::string("https://x/v1"));
@@ -665,6 +738,9 @@ int main() {
     REGISTER_TEST(test_sha256_vectors);
     REGISTER_TEST(test_parse_request_json);
     REGISTER_TEST(test_images_endpoint);
+    REGISTER_TEST(test_cloudflare_native_json_image);
+    REGISTER_TEST(test_cloudflare_native_binary_image);
+    REGISTER_TEST(test_cloudflare_native_rejects_reference);
     REGISTER_TEST(test_normalize_api_base_url);
     REGISTER_TEST(test_disabled_makes_no_request);
     REGISTER_TEST(test_generates_b64_image_with_metadata);

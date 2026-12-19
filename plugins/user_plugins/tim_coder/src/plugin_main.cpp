@@ -6,6 +6,7 @@
 
 #include "agent.h"
 #include "compaction.h"
+#include "rag_policy.h"
 #include "tools.h"
 
 #include "imgui.h"
@@ -340,6 +341,26 @@ bool get_setting_bool(const std::string& key, bool def) {
     return s == "1" || s == "true" || s == "on" || s == "yes";
 }
 
+// Локальные ли эмбеддинги RAG. Настройки rag.* принадлежат хосту, и
+// settings_get их не отдаёт (только custom), поэтому спрашиваем поле ABI.
+// -1 = хост не умеет/не ответил: политика трактует это консервативно.
+int query_rag_embedding_local() {
+    if (!g_api || !g_host) return -1;
+    const size_t need = offsetof(LlamaHostApi, rag_embedding_info) +
+                        sizeof(g_api->rag_embedding_info);
+    if (static_cast<size_t>(g_api->size) < need) return -1;
+    if (!g_api->rag_embedding_info) return -1;
+    char* raw = g_api->rag_embedding_info(g_host);
+    if (!raw) return -1;
+    const std::string text(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+    tim::Json j;
+    std::string err;
+    if (!tim::Json::parse(text, j, &err)) return -1;
+    if (!j.get("ok").as_bool(false)) return -1;
+    return j.get("local").as_bool(false) ? 1 : 0;
+}
+
 // Лимиты текущей модели из каталога хоста. 0 — хост не сообщил.
 void read_model_limits(long long* context, long long* max_output) {
     if (context) *context = 0;
@@ -404,6 +425,9 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
     cfg.model_role = get_setting("tim_coder.model_role", "");
     cfg.escalation_role = get_setting("tim_coder.escalation_role", "");
+    cfg.rag_policy = tim::resolve_rag_policy(
+        get_setting("tim_coder.rag_policy", "auto"),
+        query_rag_embedding_local());
     // Текстовый fallback вызовов — по умолчанию ВЫКЛ. Быстро включить:
     // настройка tim_coder.textual_tool_calls=1 или env
     // TIM_CODER_TEXTUAL_TOOL_CALLS=1.
@@ -514,23 +538,14 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
             tim::g_history.push_back(a);
         }
 
-        // Ограничиваем историю, но режем только по границе пользовательского
-        // хода, чтобы не разорвать пару tool_call/tool_result.
+        // Жёсткий лимит сообщений — только страховка на случай, когда
+        // сжатие выключено. При включённом compaction политикой контекста
+        // владеет она (у неё есть окно модели), а молчаливая обрезка по
+        // числу сообщений обходила бы и сводку, и архив.
         const size_t kMaxHistoryMessages = 100;
-        if (tim::g_history.size() > kMaxHistoryMessages) {
-            size_t start = tim::g_history.size() - kMaxHistoryMessages;
-            while (start < tim::g_history.size() &&
-                   tim::g_history.at(start).get("role").as_string_or("") != "user") {
-                ++start;
-            }
-            if (start >= tim::g_history.size()) {
-                start = tim::g_history.size() - kMaxHistoryMessages;
-            }
-            tim::Json trimmed = tim::Json::array();
-            for (size_t i = start; i < tim::g_history.size(); ++i) {
-                trimmed.push_back(tim::g_history.at(i));
-            }
-            tim::g_history = trimmed;
+        if (!cfg.compact_enabled &&
+            tim::g_history.size() > kMaxHistoryMessages) {
+            tim::trim_history_to_cap(tim::g_history, kMaxHistoryMessages);
         }
     }
 
@@ -783,6 +798,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     static char buf_escalation_role[128] = "";
     static int max_steps = 30;
     static bool textual = true;
+    static int rag_policy_index = 0;
+    static int rag_embedding_local = -1;  // кэш ответа хоста: не каждый кадр
     static bool compact_enabled = true;
     static float compact_threshold = 0.75f;
     static int compact_keep_turns = 4;
@@ -810,6 +827,12 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         std::strncpy(buf_escalation_role, er.c_str(), sizeof(buf_escalation_role) - 1);
         buf_escalation_role[sizeof(buf_escalation_role) - 1] = '\0';
         textual = get_setting_bool("tim_coder.textual_tool_calls", true);
+        {
+            const std::string rp = get_setting("tim_coder.rag_policy", "auto");
+            rag_policy_index =
+                rp == "free" ? 1 : (rp == "paid" ? 2 : (rp == "off" ? 3 : 0));
+            rag_embedding_local = query_rag_embedding_local();
+        }
         compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
         compact_threshold = static_cast<float>(
             get_setting_double("tim_coder.compact_threshold", 0.75));
@@ -866,6 +889,20 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     "(empty = no escalation).");
                 ImGui::Checkbox("Textual tool calls (fallback)", &textual);
 
+                static const char* rag_policy_items[] = {"auto", "free", "paid",
+                                                         "off"};
+                ImGui::Combo("RAG policy", &rag_policy_index, rag_policy_items,
+                             IM_ARRAYSIZE(rag_policy_items));
+                {
+                    const int emb = rag_embedding_local;
+                    ImGui::TextWrapped(
+                        "Resolved: %s (embeddings: %s). auto = free for a "
+                        "local model/loopback server, paid otherwise.",
+                        tim::resolve_rag_policy(
+                            rag_policy_items[rag_policy_index], emb).c_str(),
+                        emb < 0 ? "unknown" : (emb ? "local" : "remote"));
+                }
+
                 ImGui::Separator();
                 ImGui::TextUnformatted("Context compaction");
                 ImGui::Checkbox("Enabled", &compact_enabled);
@@ -891,6 +928,9 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                                             buf_escalation_role);
                         g_api->settings_set(g_host, "tim_coder.textual_tool_calls",
                                             textual ? "1" : "0");
+                        g_api->settings_set(g_host, "tim_coder.rag_policy",
+                                            rag_policy_items[rag_policy_index]);
+                        rag_embedding_local = query_rag_embedding_local();
                         g_api->settings_set(g_host, "tim_coder.compact_enabled",
                                             compact_enabled ? "1" : "0");
                         g_api->settings_set(g_host, "tim_coder.compact_threshold",
@@ -988,6 +1028,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     read_model_limits(&ctx, &mo);
                     cc.context_tokens = ctx;
                     cc.max_output_tokens = mo;
+                    cc.overhead_tokens =
+                        tim::estimate_tokens(tim::build_tools_json());
                     cc.threshold = compact_threshold;
                     cc.keep_recent_turns = compact_keep_turns;
                     cc.enabled = true;
