@@ -454,6 +454,23 @@ std::string last_component(const std::string& p) {
     return slash == std::string::npos ? p : p.substr(slash + 1);
 }
 
+// out=... у repo_map: только относительный путь внутри проекта.
+bool safe_out_path(const std::string& root_abs, const std::string& out,
+                   fs::path& full) {
+    if (out.empty()) return false;
+    const fs::path rel(out);
+    if (rel.is_absolute()) return false;
+    std::error_code ec;
+    const fs::path rootp = fs::weakly_canonical(fs::path(root_abs), ec);
+    if (ec) return false;
+    full = fs::weakly_canonical(rootp / rel, ec);
+    if (ec) return false;
+    const fs::path r = fs::relative(full, rootp, ec);
+    if (ec || r.empty()) return false;
+    const std::string rs = r.generic_string();
+    return rs != ".." && rs.rfind("../", 0) != 0;
+}
+
 // Модуль файла для архитектурного обзора: первые depth каталогов пути.
 std::string module_of(const std::string& rel, int depth) {
     const std::string dir = dir_of(rel);
@@ -1501,6 +1518,29 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     if (ec) rootp = fs::absolute(root);
     const std::string root_abs = rootp.string();
 
+    // out=... сохраняет полный JSON в проект и возвращает только сводку:
+    // схема проекта не должна проходить через контекст модели.
+    const std::string out_arg = json_string(a, "out");
+    fs::path out_full;
+    if (!out_arg.empty() && !safe_out_path(root_abs, out_arg, out_full))
+        return {"error: out must be a relative path inside the project", true};
+    if (!out_arg.empty() && format != "json")
+        return {"error: out requires format=json", true};
+    const bool to_file = !out_arg.empty();
+    auto finish = [&](const std::string& text) -> ToolResult {
+        if (!to_file) return {text, false};
+        std::error_code wec;
+        if (out_full.has_parent_path())
+            fs::create_directories(out_full.parent_path(), wec);
+        std::ofstream f(out_full, std::ios::binary | std::ios::trunc);
+        if (!f) return {"error: cannot write " + out_arg, true};
+        f << text;
+        if (!f) return {"error: write failed: " + out_arg, true};
+        return {"saved repo map to " + out_arg + " (" +
+                    std::to_string(text.size()) + " bytes)",
+                false};
+    };
+
     const fs::path cache_p = cache_path_for(root_abs);
     Cache cache;
     load_cache(cache_p, cache);
@@ -1591,7 +1631,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
                 entries.push_back(std::move(e));
             }
             size_t shown =
-                budgeted_count(texts, want.size() + 200, max_chars, 128);
+                to_file ? entries.size()
+                        : budgeted_count(texts, want.size() + 200, max_chars,
+                                         128);
             const bool truncated = shown < entries.size();
             Json arr = Json::array();
             for (size_t k = 0; k < shown; ++k)
@@ -1608,7 +1650,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             root_json.set("depth", Json(depth));
             root_json.set("stats", std::move(stats));
             root_json.set("dependents", std::move(arr));
-            return {root_json.dump(), false};
+            return finish(root_json.dump());
         }
 
         std::ostringstream head;
@@ -1631,12 +1673,14 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
                                                      max_chars * 2)) +
                    "]\n";
         }
-        return {out, false};
+        return finish(out);
     }
 
     if (mode == "arch")
-        return arch_result(files, edges, st, max_chars, (int)depth,
-                           format == "json");
+        return finish(arch_result(files, edges, st,
+                                  to_file ? (1LL << 40) : max_chars,
+                                  (int)depth, format == "json")
+                          .text);
 
     std::vector<double> rank = rank_files(files, edges, query);
     // Прикладной код важнее скриптов/тестов при том же графе ссылок.
@@ -1660,7 +1704,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             entries.push_back(std::move(e));
         }
         const size_t base_len = query.size() + path_filter.size() + 200;
-        size_t shown = budgeted_count(texts, base_len, max_chars, 128);
+        size_t shown =
+            to_file ? entries.size()
+                    : budgeted_count(texts, base_len, max_chars, 128);
         bool truncated = shown < entries.size();
         if (shown == 0 && !entries.empty()) {
             // Даже в жёстком бюджете отдаём хотя бы путь первого файла.
@@ -1687,7 +1733,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         root_json.set("path", Json(path_filter));
         root_json.set("stats", std::move(stats));
         root_json.set("files", std::move(arr));
-        return {root_json.dump(), false};
+        return finish(root_json.dump());
     }
 
     const double top_threshold =
@@ -1755,7 +1801,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
              << " | reverse=1 depth=<n>]\n";
         out += tail.str();
     }
-    return {out, false};
+    return finish(out);
 }
 
 } // namespace tim

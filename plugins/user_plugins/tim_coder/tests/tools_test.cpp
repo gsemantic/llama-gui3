@@ -704,6 +704,40 @@ int main() {
                   "arch json carries module edges");
         }
 
+        // out=: полный JSON пишется в проект, в контекст уходит только сводка.
+        {
+            const std::string schema_path = rroot + "/docs/schema.json";
+            fs::remove(schema_path, ec);
+            const tim::ToolResult saved = tim::execute_tool(
+                "repo_map",
+                parse_args(R"({"format":"json","path":"pyapp",)"
+                           R"("max_chars":500,"out":"docs/schema.json"})"),
+                rroot);
+            check(saved.text.find("saved repo map to docs/schema.json") !=
+                      std::string::npos,
+                  "repo_map out returns a short summary");
+            check(fs::exists(schema_path),
+                  "repo_map out writes the schema file");
+            std::ifstream sf(schema_path);
+            std::ostringstream ss;
+            ss << sf.rdbuf();
+            tim::Json sj;
+            std::string serr;
+            check(tim::Json::parse(ss.str(), sj, &serr),
+                  "the saved schema is valid json");
+            check(sj.get("files").size() == 7,
+                  "out= is not clipped by the context budget");
+            const tim::ToolResult escaped = tim::execute_tool(
+                "repo_map",
+                parse_args(R"({"format":"json","out":"../escape.json"})"),
+                rroot);
+            check(escaped.is_error,
+                  "out= rejects a path outside the project");
+            const tim::ToolResult wrong = tim::execute_tool(
+                "repo_map", parse_args(R"({"out":"docs/x.txt"})"), rroot);
+            check(wrong.is_error, "out= requires json format");
+        }
+
         // Кэш другой версии (старый разбор) не переиспользуется.
         std::string cache_file;
         for (const auto& e : fs::directory_iterator(rdata + "/tim_coder/repomap"))
