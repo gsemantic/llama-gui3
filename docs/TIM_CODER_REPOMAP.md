@@ -118,7 +118,7 @@ repo_map {"mode":"arch","format":"json","out":"docs/PROJECT_SCHEMA.json"}
 
 ### Кэш
 
-- `<data_dir>/tim_coder/repomap/<fnv1a(root)>json`;
+- `<data_dir>/tim_coder/repomap/<fnv1a(root)>.json`;
 - ключ записи — относительный путь, значение — mtime/size/ast/lang/
   symbols/refs;
 - `kCacheVersion = 2`; файл другой версии игнорируется целиком;
