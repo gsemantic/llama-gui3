@@ -8,6 +8,19 @@ namespace llama_gui {
 namespace core {
 
 /**
+ * @brief Reference from a file to another symbol: a call or an include.
+ *
+ * Это ссылка, а не объявление: имя, которое файл УПОТРЕБЛЯЕТ. По ней
+ * строится обратный индекс symbol → files/lines (кто зовёт функцию).
+ * Без AST ссылок нет: текстовый скан не должен выдавать догадки за граф.
+ */
+struct AstRef {
+    std::string kind;   // "call" | "include"
+    std::string name;   // короткое имя: load_settings, settings.h
+    int line = 0;       // 1-based
+};
+
+/**
  * @brief AST node representing a parsed code element
  */
 struct AstNode {
@@ -19,6 +32,9 @@ struct AstNode {
     int start_column = 0;
     int end_column = 0;
     std::string content;        // source code of this node
+    // Ссылки файла: заполняются только у корня, когда parse_source просили
+    // их собрать. Дети их не несут — это свойство файла, а не блока.
+    std::vector<AstRef> refs;
     std::vector<AstNode> children;
 
     // Helper to estimate token count
@@ -44,8 +60,13 @@ public:
 
     /**
      * @brief Parse source code string into AST
+     *
+     * collect_refs=true дополнительно собирает ссылки файла (вызовы и
+     * include) в root.refs. По умолчанию выключено: RAG-чанкингу они не
+     * нужны, а обход дерева и так делает каждый вызов.
      */
-    AstNode parse_source(const std::string& source, const std::string& language);
+    AstNode parse_source(const std::string& source, const std::string& language,
+                         bool collect_refs = false);
 
     /**
      * @brief Extract top-level semantic blocks from AST

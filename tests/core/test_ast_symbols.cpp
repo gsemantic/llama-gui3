@@ -107,6 +107,34 @@ void test_empty_input_yields_an_empty_array() {
     TEST_ASSERT_EQUAL(out.size(), size_t(0));
 }
 
+/* --- Формат ссылки --- */
+
+/* Ссылка несёт вид, короткое имя и строку: по этим трём полям плагин
+ * строит обратный индекс symbol → files/lines. Лишнего в ABI не кладём. */
+void test_ref_carries_kind_name_and_line() {
+    AstRef r;
+    r.kind = "call";
+    r.name = "load_settings";
+    r.line = 42;
+    const json out = refs_to_json({r});
+    TEST_ASSERT_EQUAL(out.size(), size_t(1));
+    TEST_ASSERT_EQUAL(out[0]["kind"].get<std::string>(), std::string("call"));
+    TEST_ASSERT_EQUAL(out[0]["name"].get<std::string>(), std::string("load_settings"));
+    TEST_ASSERT_EQUAL(out[0]["line"].get<int>(), 42);
+}
+
+/* Ссылка без имени или строки бесполезна: её некуда положить в индекс. */
+void test_incomplete_ref_is_dropped() {
+    AstRef no_name;
+    no_name.kind = "call";
+    no_name.line = 3;
+    AstRef no_line;
+    no_line.kind = "include";
+    no_line.name = "util.h";
+    const json out = refs_to_json({no_name, no_line});
+    TEST_ASSERT_EQUAL(out.size(), size_t(0));
+}
+
 /* --- Разбор файла --- */
 
 /* Язык определяется по расширению, когда не задан. Своей таблицы
@@ -215,6 +243,17 @@ void test_ast_flag_is_always_present() {
     std::remove(path.c_str());
 }
 
+/* Ссылки в ответе есть всегда: стабильная схема важнее экономии двух байт,
+ * иначе вызывающий проверяет наличие ключа вместо данных. */
+void test_refs_field_is_always_present() {
+    const std::string path = write_temp(".cpp", "int f() { return 1; }\n");
+    const json ok = ast_symbols_for_file(path, "");
+    TEST_ASSERT(ok.contains("refs") && ok["refs"].is_array());
+    const json bad = ast_symbols_for_file("/tmp/nope.cpp", "");
+    TEST_ASSERT(bad.contains("refs") && bad["refs"].is_array());
+    std::remove(path.c_str());
+}
+
 /* --- Сквозной разбор (нужна грамматика) --- */
 
 #ifdef TREE_SITTER_FOUND
@@ -243,11 +282,71 @@ void test_real_cpp_file_yields_symbols() {
     TEST_ASSERT(saw_class);
     std::remove(path.c_str());
 }
+
+/* Ссылки из настоящего дерева: вызов и include с их строками. Без этого
+ * refs остались бы проверенными только на рукописных узлах, а сам обход
+ * дерева не проверен нигде. */
+void test_real_cpp_file_yields_refs() {
+    const std::string path = write_temp(
+        ".cpp",
+        "#include <string>\n"
+        "int helper(int x) { return x + 1; }\n"
+        "int main() { return helper(1); }\n");
+    const json out = ast_symbols_for_file(path, "");
+    if (!out["ok"].get<bool>() || !out["ast"].get<bool>()) {
+        TEST_ASSERT_EQUAL(out.dump(), std::string("parse failed"));
+    }
+    bool saw_call = false;
+    bool saw_include = false;
+    for (const auto& r : out["refs"]) {
+        const std::string kind = r["kind"].get<std::string>();
+        const std::string name = r["name"].get<std::string>();
+        if (kind == "call" && name == "helper" && r["line"].get<int>() == 3)
+            saw_call = true;
+        if (kind == "include" && name == "string" && r["line"].get<int>() == 1)
+            saw_include = true;
+    }
+    TEST_ASSERT(saw_call);
+    TEST_ASSERT(saw_include);
+    std::remove(path.c_str());
+}
+
+/* Python: узел call зовётся иначе, чем в C++, и имя вызова с точкой
+ * (obj.method) должно свестись к последнему компоненту. */
+void test_real_python_file_yields_call_refs() {
+    const std::string path = write_temp(
+        ".py",
+        "import os\n"
+        "def run(worker):\n"
+        "    worker.start()\n"
+        "    return len([1])\n");
+    const json out = ast_symbols_for_file(path, "");
+    if (!out["ok"].get<bool>() || !out["ast"].get<bool>()) {
+        TEST_ASSERT_EQUAL(out.dump(), std::string("parse failed"));
+    }
+    bool saw_start = false;
+    bool saw_len = false;
+    for (const auto& r : out["refs"]) {
+        if (r["kind"].get<std::string>() != "call") continue;
+        const std::string name = r["name"].get<std::string>();
+        if (name == "start") saw_start = true;
+        if (name == "len") saw_len = true;
+    }
+    TEST_ASSERT(saw_start);
+    TEST_ASSERT(saw_len);
+    std::remove(path.c_str());
+}
 #else
 void test_real_cpp_file_yields_symbols() {
     /* Грамматики не собраны: проверка честно не выполняется и говорит об
      * этом. Молчаливый «PASSED» здесь означал бы, что разбор символов не
      * проверен никогда. */
+    std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
+}
+void test_real_cpp_file_yields_refs() {
+    std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
+}
+void test_real_python_file_yields_call_refs() {
     std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
 }
 #endif
@@ -259,6 +358,8 @@ int main() {
     REGISTER_TEST(test_symbol_carries_kind_name_parent_and_lines);
     REGISTER_TEST(test_node_without_name_is_not_a_symbol);
     REGISTER_TEST(test_empty_input_yields_an_empty_array);
+    REGISTER_TEST(test_ref_carries_kind_name_and_line);
+    REGISTER_TEST(test_incomplete_ref_is_dropped);
     REGISTER_TEST(test_language_is_taken_from_the_extension);
     REGISTER_TEST(test_explicit_language_wins_over_the_extension);
     REGISTER_TEST(test_directory_is_an_error_with_a_reason);
@@ -267,7 +368,10 @@ int main() {
     REGISTER_TEST(test_empty_file_is_parsed_not_rejected);
     REGISTER_TEST(test_file_without_definitions_is_parsed_successfully);
     REGISTER_TEST(test_ast_flag_is_always_present);
+    REGISTER_TEST(test_refs_field_is_always_present);
     REGISTER_TEST(test_real_cpp_file_yields_symbols);
+    REGISTER_TEST(test_real_cpp_file_yields_refs);
+    REGISTER_TEST(test_real_python_file_yields_call_refs);
 
     return test::TestRunner::instance().run();
 }

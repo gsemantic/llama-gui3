@@ -57,6 +57,20 @@ nlohmann::json symbols_to_json(const std::vector<core::AstNode>& nodes)
     return out;
 }
 
+nlohmann::json refs_to_json(const std::vector<core::AstRef>& refs)
+{
+    nlohmann::json out = nlohmann::json::array();
+    for (const core::AstRef& r : refs) {
+        if (r.name.empty() || r.line <= 0) continue;
+        nlohmann::json x;
+        x["kind"] = r.kind;
+        x["name"] = r.name;
+        x["line"] = r.line;
+        out.push_back(std::move(x));
+    }
+    return out;
+}
+
 nlohmann::json ast_symbols_for_file(const std::string& path,
                                     const std::string& language)
 {
@@ -65,6 +79,10 @@ nlohmann::json ast_symbols_for_file(const std::string& path,
     out["ok"] = false;
     out["ast"] = false;
     out["symbols"] = json::array();
+    // Поле есть всегда, даже при отказе: схема ответа не должна зависеть от
+    // того, нашёлся файл или нет, иначе вызывающий проверяет наличие ключа
+    // вместо того, чтобы читать данные.
+    out["refs"] = json::array();
 
     if (path.empty()) {
         out["error"] = "пустой путь";
@@ -121,7 +139,7 @@ nlohmann::json ast_symbols_for_file(const std::string& path,
      * двух потоков сразу. Плагин зовёт нас из рабочего потока агента, пока
      * UI может звать из другого, поэтому на поток свой экземпляр. */
     thread_local core::AstParser parser;
-    core::AstNode root = parser.parse_source(buffer.str(), lang);
+    core::AstNode root = parser.parse_source(buffer.str(), lang, /*collect_refs=*/true);
     /* Ноль символов — НЕ отказ, и здесь это принципиально.
      *
      * parse_source всегда возвращает узел с type == "program", в том числе
@@ -141,6 +159,7 @@ nlohmann::json ast_symbols_for_file(const std::string& path,
     out["ok"] = true;
     out["ast"] = true;
     out["symbols"] = symbols_to_json(parser.extract_top_level_nodes(root));
+    out["refs"] = refs_to_json(root.refs);
     return out;
 }
 

@@ -37,8 +37,9 @@ constexpr long long kMaxCharsCap = 20000;
 constexpr long long kDefaultMaxFiles = 1000;
 constexpr long long kMaxFilesCap = 3000;
 // Версия формата кэша и логики разбора. Старый файл не переиспользуется:
-// иначе новые символы/импорты не появятся до ручного refresh=true.
-constexpr long long kCacheVersion = 2;
+// иначе новые символы/импорты/ссылки не появятся до ручного refresh=true.
+// v3: ссылки символов из AST (refs в ответе хоста).
+constexpr long long kCacheVersion = 3;
 
 unsigned long long fnv1a64(const std::string& s) {
     unsigned long long h = 1469598103934665603ULL;
@@ -84,6 +85,15 @@ struct Sym {
     int end_line = 0;
 };
 
+// Ссылка из AST хоста: вызов или include. Имя короткое (load_settings,
+// settings.h), строка 1-based. Текстовый скан ссылок не даёт: догадка не
+// должна выглядеть как граф вызовов.
+struct SymRef {
+    std::string kind;
+    std::string name;
+    int line = 0;
+};
+
 struct FileEntry {
     std::string rel;
     long long mtime = 0;
@@ -92,6 +102,7 @@ struct FileEntry {
     std::string lang;
     std::vector<Sym> symbols;
     std::vector<std::string> refs;
+    std::vector<SymRef> sym_refs;
 };
 
 struct CacheEntry {
@@ -101,6 +112,7 @@ struct CacheEntry {
     std::string lang;
     std::vector<Sym> symbols;
     std::vector<std::string> refs;
+    std::vector<SymRef> sym_refs;
 };
 
 using Cache = std::map<std::string, CacheEntry>;
@@ -208,7 +220,8 @@ bool host_ast_available() {
 
 // 0 — недоступно/отказ, 1 — хост ответил (ast может быть false).
 int host_symbols(const fs::path& abs, const std::string& lang,
-                 std::vector<Sym>& out, bool* ast) {
+                 std::vector<Sym>& out, std::vector<SymRef>& refs_out,
+                 bool* ast) {
     if (!host_ast_available()) return 0;
     char* raw = g_api->llm_ast_symbols(
         g_host, abs.string().c_str(), lang.empty() ? nullptr : lang.c_str());
@@ -232,6 +245,17 @@ int host_symbols(const fs::path& abs, const std::string& lang,
         sym.line = static_cast<int>(s.get("line").as_int(0));
         sym.end_line = static_cast<int>(s.get("end_line").as_int(0));
         if (!sym.name.empty()) out.push_back(std::move(sym));
+    }
+    // refs может отсутствовать: старый хост его не присылает. Это не ошибка,
+    // просто графа символов не будет (impact пометит результат приблизительным).
+    const Json& refs = j.get("refs");
+    for (size_t i = 0; i < refs.size() && refs_out.size() < kMaxRefsPerFile; ++i) {
+        const Json& r = refs.at(i);
+        SymRef sr;
+        sr.kind = r.get("kind").as_string_or("ref");
+        sr.name = r.get("name").as_string_or("");
+        sr.line = static_cast<int>(r.get("line").as_int(0));
+        if (!sr.name.empty() && sr.line > 0) refs_out.push_back(std::move(sr));
     }
     return 1;
 }
@@ -485,6 +509,23 @@ std::string module_of(const std::string& rel, int depth) {
     return out.empty() ? "." : out;
 }
 
+// Тестовый ли это путь: каталог tests/test/__tests__ или имя test_*/ *_test.*.
+// Отдельно от repo_path_rank_weight: там вес «не приложение», а сюда нужен
+// именно признак теста (скрипт или пример тестом не считаются).
+bool is_test_path(const std::string& rel) {
+    const std::string lower = lower_ascii(rel);
+    for (const auto& part : fs::path(lower)) {
+        const std::string s = part.string();
+        if (s == "test" || s == "tests" || s == "__tests__") return true;
+    }
+    const std::string base = fs::path(lower).filename().string();
+    if (starts_with(base, "test_")) return true;
+    if (base.find("_test.") != std::string::npos) return true;
+    if (base.find(".test.") != std::string::npos) return true;
+    if (base.find(".spec.") != std::string::npos) return true;
+    return false;
+}
+
 // Python: import a.b / from a.b import c (в т.ч. относительные from .mod).
 void python_imports(const std::string& line, std::vector<std::string>& out) {
     if (out.size() >= kMaxRefsPerFile) return;
@@ -699,6 +740,16 @@ void load_cache(const fs::path& p, Cache& out) {
             const std::string r = refs.at(k).as_string_or("");
             if (!r.empty()) c.refs.push_back(r);
         }
+        const Json& srefs = e.get("srefs");
+        for (size_t k = 0; k < srefs.size(); ++k) {
+            const Json& r = srefs.at(k);
+            SymRef sr;
+            sr.kind = r.get("k").as_string_or("ref");
+            sr.name = r.get("n").as_string_or("");
+            sr.line = static_cast<int>(r.get("l").as_int(0));
+            if (!sr.name.empty() && sr.line > 0)
+                c.sym_refs.push_back(std::move(sr));
+        }
         out[path] = std::move(c);
     }
 }
@@ -729,6 +780,15 @@ void save_cache(const fs::path& p, const Cache& cache) {
         Json refs = Json::array();
         for (const auto& r : fe.refs) refs.push_back(Json(r));
         e.set("refs", std::move(refs));
+        Json srefs = Json::array();
+        for (const auto& r : fe.sym_refs) {
+            Json x = Json::object();
+            x.set("k", Json(r.kind));
+            x.set("n", Json(r.name));
+            x.set("l", Json((long long)r.line));
+            srefs.push_back(std::move(x));
+        }
+        e.set("srefs", std::move(srefs));
         arr.push_back(std::move(e));
     }
     Json out = Json::object();
@@ -822,6 +882,7 @@ std::vector<FileEntry> collect(const std::string& root_abs,
                         fe.lang = cit->second.lang;
                         fe.symbols = cit->second.symbols;
                         fe.refs = cit->second.refs;
+                        fe.sym_refs = cit->second.sym_refs;
                         ++st.cache_hits;
                     } else {
                         std::string text;
@@ -837,7 +898,8 @@ std::vector<FileEntry> collect(const std::string& root_abs,
                                 fe.lang.empty()
                                     ? 0
                                     : host_symbols(fs::absolute(de.path()),
-                                                   fe.lang, syms, &ast);
+                                                   fe.lang, syms, fe.sym_refs,
+                                                   &ast);
                             if (host == 1 && ast) {
                                 fe.ast = true;
                                 fe.symbols = std::move(syms);
@@ -845,6 +907,8 @@ std::vector<FileEntry> collect(const std::string& root_abs,
                             } else {
                                 heuristic_symbols(fe.rel, text, fe.symbols);
                                 fe.ast = false;
+                                // Ссылки не угадываются: без AST их нет.
+                                fe.sym_refs.clear();
                                 ++st.text_fallback;
                             }
                             extract_refs(fe.rel, text, fe.refs);
@@ -857,6 +921,7 @@ std::vector<FileEntry> collect(const std::string& root_abs,
                     ce.lang = fe.lang;
                     ce.symbols = fe.symbols;
                     ce.refs = fe.refs;
+                    ce.sym_refs = fe.sym_refs;
                     cache[fe.rel] = std::move(ce);
                     out.push_back(std::move(fe));
                     ++st.files;
@@ -1287,6 +1352,9 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
     const int nmod = (int)mod_names.size();
     std::vector<int> mod_files(nmod, 0);
     for (size_t i = 0; i < files.size(); ++i) ++mod_files[file_mod[i]];
+    std::vector<int> mod_tests(nmod, 0);
+    for (size_t i = 0; i < files.size(); ++i)
+        if (is_test_path(files[i].rel)) ++mod_tests[file_mod[i]];
 
     std::map<std::pair<int, int>, int> links;
     for (size_t i = 0; i < edges.size(); ++i)
@@ -1357,6 +1425,7 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
             Json e = Json::object();
             e.set("path", Json(mod_names[m]));
             e.set("files", Json((long long)mod_files[m]));
+            e.set("tests", Json((long long)mod_tests[m]));
             e.set("fan_in", Json((long long)fan_in[m]));
             e.set("fan_out", Json((long long)fan_out[m]));
             mtexts.push_back(e.dump());
@@ -1439,7 +1508,8 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
     add_line("modules (files, in/out):\n");
     for (int m : mods) {
         if (!add_line(" " + mod_names[m] + " files=" +
-                      std::to_string(mod_files[m]) + " in=" +
+                      std::to_string(mod_files[m]) + " tests=" +
+                      std::to_string(mod_tests[m]) + " in=" +
                       std::to_string(fan_in[m]) + " out=" +
                       std::to_string(fan_out[m]) + "\n"))
             break;
@@ -1512,6 +1582,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     if (depth > 5) depth = 5;
     const std::string format = lower_ascii(json_string(a, "format", "text"));
     const std::string mode = lower_ascii(json_string(a, "mode", "map"));
+    // tests_for=<файл|каталог>: обратные зависимости, оставленные только
+    // тестовыми путями. Цель, как и у reverse, а не фильтр обхода.
+    const std::string tests_for = json_string(a, "tests_for");
 
     std::error_code ec;
     fs::path rootp = fs::weakly_canonical(fs::path(root), ec);
@@ -1548,7 +1621,8 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     ScanStats st;
     // Обратным зависимостям нужен весь граф: path там — цель, а не фильтр.
     std::vector<FileEntry> files =
-        collect(root_abs, reverse ? std::string() : path_filter,
+        collect(root_abs,
+                (reverse || !tests_for.empty()) ? std::string() : path_filter,
                 (size_t)max_files, refresh, cache, st);
     if (files.empty())
         return {"no matching source files in " + root_abs, false};
@@ -1693,6 +1767,236 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         if (rank[l] != rank[r]) return rank[l] > rank[r];
         return files[l].rel < files[r].rel;
     });
+
+    // impact: кто зовёт символ и где он объявлен. Индекс строится из ссылок
+    // AST хоста; без AST ссылок нет, и это честно помечается approximate,
+    // а не выдаётся за «никто не зовёт».
+    if (mode == "impact") {
+        const std::string symbol = json_string(a, "symbol");
+        if (symbol.empty()) return {"impact needs symbol=<name>", true};
+        struct Hit {
+            int file = 0;
+            int line = 0;
+            std::string kind;
+        };
+        std::vector<Hit> defs, refs;
+        bool approximate = false;
+        for (int i = 0; i < (int)files.size(); ++i) {
+            const FileEntry& fe = files[i];
+            if (!fe.ast && !fe.lang.empty()) approximate = true;
+            for (const auto& s : fe.symbols)
+                if (s.name == symbol && s.line > 0)
+                    defs.push_back({i, s.line, s.kind});
+            for (const auto& r : fe.sym_refs)
+                if (r.name == symbol) refs.push_back({i, r.line, r.kind});
+        }
+        auto by_rank = [&](const Hit& l, const Hit& r) {
+            if (rank[l.file] != rank[r.file])
+                return rank[l.file] > rank[r.file];
+            if (files[l.file].rel != files[r.file].rel)
+                return files[l.file].rel < files[r.file].rel;
+            return l.line < r.line;
+        };
+        std::sort(defs.begin(), defs.end(), by_rank);
+        std::sort(refs.begin(), refs.end(), by_rank);
+
+        if (format == "json") {
+            std::vector<Json> dentries, rentries;
+            std::vector<std::string> dtexts, rtexts;
+            for (const auto& h : defs) {
+                Json e = Json::object();
+                e.set("path", Json(files[h.file].rel));
+                e.set("line", Json((long long)h.line));
+                e.set("kind", Json(h.kind));
+                dtexts.push_back(e.dump());
+                dentries.push_back(std::move(e));
+            }
+            for (const auto& h : refs) {
+                Json e = Json::object();
+                e.set("path", Json(files[h.file].rel));
+                e.set("line", Json((long long)h.line));
+                e.set("kind", Json(h.kind));
+                rtexts.push_back(e.dump());
+                rentries.push_back(std::move(e));
+            }
+            size_t base = symbol.size() + 200;
+            const size_t shown_d =
+                to_file ? dentries.size()
+                        : budgeted_count(dtexts, base, max_chars, 128);
+            for (size_t k = 0; k < shown_d; ++k) base += dtexts[k].size() + 1;
+            const size_t shown_r =
+                to_file ? rentries.size()
+                        : budgeted_count(rtexts, base, max_chars, 128);
+            const bool truncated =
+                shown_d < dentries.size() || shown_r < rentries.size();
+            Json arr_d = Json::array();
+            for (size_t k = 0; k < shown_d; ++k)
+                arr_d.push_back(std::move(dentries[k]));
+            Json arr_r = Json::array();
+            for (size_t k = 0; k < shown_r; ++k)
+                arr_r.push_back(std::move(rentries[k]));
+            Json stats = Json::object();
+            stats.set("files", Json((long long)files.size()));
+            stats.set("defs", Json((long long)defs.size()));
+            stats.set("refs", Json((long long)refs.size()));
+            stats.set("shown", Json((long long)(shown_d + shown_r)));
+            stats.set("truncated", Json(truncated));
+            stats.set("approximate", Json(approximate));
+            Json root_json = Json::object();
+            root_json.set("version", Json(1LL));
+            root_json.set("mode", Json(std::string("impact")));
+            root_json.set("symbol", Json(symbol));
+            root_json.set("stats", std::move(stats));
+            root_json.set("definitions", std::move(arr_d));
+            root_json.set("references", std::move(arr_r));
+            return finish(root_json.dump());
+        }
+
+        std::ostringstream head;
+        head << "[repo map] impact of " << symbol << ": defs=" << defs.size()
+             << " refs=" << refs.size();
+        if (approximate) head << " approximate=1";
+        head << "\n";
+        std::string out = head.str();
+        size_t shown = 0;
+        bool truncated = false;
+        auto add_hit = [&](const char* tag, const Hit& h) {
+            const std::string line = std::string(tag) + " " +
+                                     files[h.file].rel + ":" +
+                                     std::to_string(h.line) + " " + h.kind +
+                                     "\n";
+            if (out.size() + line.size() + 120 > (size_t)max_chars)
+                return false;
+            out += line;
+            ++shown;
+            return true;
+        };
+        for (const auto& h : defs)
+            if (!add_hit("def", h)) {
+                truncated = true;
+                break;
+            }
+        if (!truncated)
+            for (const auto& h : refs)
+                if (!add_hit("ref", h)) {
+                    truncated = true;
+                    break;
+                }
+        const size_t total = defs.size() + refs.size();
+        if (truncated || shown < total) {
+            out += "[truncated " + std::to_string(total - shown) +
+                   "; max_chars=" +
+                   std::to_string(std::min<long long>(kMaxCharsCap,
+                                                     max_chars * 2)) +
+                   "]\n";
+        }
+        return finish(out);
+    }
+
+    // tests_for: кто из тестов зависит от цели. Обход как у reverse, но в
+    // результат попадают только тестовые пути: перед правкой важно видеть
+    // именно проверки, а не все файлы.
+    if (!tests_for.empty()) {
+        std::string want = tests_for;
+        std::replace(want.begin(), want.end(), '\\', '/');
+        while (starts_with(want, "./")) want = want.substr(2);
+        while (!want.empty() && want.back() == '/') want.pop_back();
+        if (fs::path(want).is_absolute()) {
+            std::error_code rec;
+            want = fs::relative(fs::path(want), fs::path(root_abs), rec)
+                       .generic_string();
+        }
+        std::set<int> targets;
+        for (int i = 0; i < (int)files.size(); ++i)
+            if (files[i].rel == want) targets.insert(i);
+        if (targets.empty())
+            for (int i = 0; i < (int)files.size(); ++i)
+                if (files[i].rel.rfind(want + "/", 0) == 0) targets.insert(i);
+        if (targets.empty())
+            return {"tests_for: path not found in the map: " + want, true};
+
+        std::vector<std::vector<int>> rev(files.size());
+        for (int i = 0; i < (int)edges.size(); ++i)
+            for (int j : edges[i]) rev[j].push_back(i);
+        std::vector<int> dist(files.size(), -1);
+        std::vector<int> queue;
+        for (int t : targets) {
+            dist[t] = 0;
+            queue.push_back(t);
+        }
+        for (size_t qi = 0; qi < queue.size(); ++qi) {
+            const int v = queue[qi];
+            if (dist[v] >= depth) continue;
+            for (int u : rev[v]) {
+                if (dist[u] != -1) continue;
+                dist[u] = dist[v] + 1;
+                queue.push_back(u);
+            }
+        }
+        std::vector<int> found;
+        for (int i = 0; i < (int)files.size(); ++i)
+            if (dist[i] > 0 && is_test_path(files[i].rel)) found.push_back(i);
+        std::sort(found.begin(), found.end(), [&](int l, int r) {
+            if (dist[l] != dist[r]) return dist[l] < dist[r];
+            if (rank[l] != rank[r]) return rank[l] > rank[r];
+            return files[l].rel < files[r].rel;
+        });
+
+        if (format == "json") {
+            std::vector<Json> entries;
+            std::vector<std::string> texts;
+            for (int idx : found) {
+                Json e = Json::object();
+                e.set("path", Json(files[idx].rel));
+                e.set("depth", Json((long long)dist[idx]));
+                texts.push_back(e.dump());
+                entries.push_back(std::move(e));
+            }
+            const size_t shown =
+                to_file ? entries.size()
+                        : budgeted_count(texts, want.size() + 200, max_chars,
+                                         128);
+            const bool truncated = shown < entries.size();
+            Json arr = Json::array();
+            for (size_t k = 0; k < shown; ++k)
+                arr.push_back(std::move(entries[k]));
+            Json stats = Json::object();
+            stats.set("targets", Json((long long)targets.size()));
+            stats.set("found", Json((long long)found.size()));
+            stats.set("shown", Json((long long)shown));
+            stats.set("truncated", Json(truncated));
+            Json root_json = Json::object();
+            root_json.set("version", Json(1LL));
+            root_json.set("mode", Json(std::string("tests")));
+            root_json.set("target", Json(want));
+            root_json.set("depth", Json(depth));
+            root_json.set("stats", std::move(stats));
+            root_json.set("tests", std::move(arr));
+            return finish(root_json.dump());
+        }
+
+        std::ostringstream head;
+        head << "[repo map] tests for " << want << " depth=" << depth
+             << " targets=" << targets.size() << " found=" << found.size()
+             << "\n";
+        std::string out = head.str();
+        size_t shown = 0;
+        for (int idx : found) {
+            const std::string line =
+                "d=" + std::to_string(dist[idx]) + " " + files[idx].rel + "\n";
+            if (out.size() + line.size() + 120 > (size_t)max_chars) break;
+            out += line;
+            ++shown;
+        }
+        if (shown < found.size()) {
+            out += "[truncated " + std::to_string(found.size() - shown) +
+                   "; max_chars=" +
+                   std::to_string(std::min<long long>(kMaxCharsCap,
+                                                     max_chars * 2)) +
+                   "]\n";
+        }
+        return finish(out);
+    }
 
     if (format == "json") {
         std::vector<Json> entries;

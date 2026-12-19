@@ -313,9 +313,16 @@ struct LlamaHostApi {
      *
      * Возвращает malloc'd JSON (освободить через free_string):
      *   {"ok":1,"ast":true,"language":"cpp","symbols":[
-     *       {"kind":"function","name":"foo","parent":"","line":10,"end_line":42}]}
-     *   {"ok":1,"ast":false,"language":"php","symbols":[],"reason":"..."}
+     *       {"kind":"function","name":"foo","parent":"","line":10,"end_line":42}],
+     *    "refs":[{"kind":"call","name":"load_settings","line":42},
+     *            {"kind":"include","name":"settings.h","line":3}]}
+     *   {"ok":1,"ast":false,"language":"php","symbols":[],"refs":[],"reason":"..."}
      *   {"ok":0,"error":"..."}
+     *
+     * refs — ссылки файла: call (короткое имя вызываемого) и include (путь).
+     * Поле добавлено в ответ позже; старый хост его не присылает, и плагин
+     * обязан работать без него. Пустой массив при ast:true значит «ссылок
+     * не нашли», а не «файл не разобран».
      *
      * ast:false — грамматики для языка нет (в llama-gui web-грамматики
      * слабые и могут не быть собраны). Это НЕ ошибка и НЕ пустой список:

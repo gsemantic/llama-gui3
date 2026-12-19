@@ -47,6 +47,15 @@ const char* ast_kind_for_type(const std::string& node_type);
 nlohmann::json symbols_to_json(const std::vector<core::AstNode>& nodes);
 
 /*
+ * Ссылки файла → массив {"kind","name","line"}. Чистая функция.
+ *
+ * Ссылки приходят только из AST: без дерева их неоткуда взять честно, а
+ * выдавать текстовые догадки за граф вызовов нельзя. Пустой массив значит
+ * «ссылок нет или они не собирались» — вызывающий отличает это по ast.
+ */
+nlohmann::json refs_to_json(const std::vector<core::AstRef>& refs);
+
+/*
  * Разбор одного файла целиком: язык (по расширению, если не задан) →
  * проверка грамматики → разбор → символы.
  *

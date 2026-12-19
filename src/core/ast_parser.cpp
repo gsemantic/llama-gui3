@@ -3,6 +3,8 @@
 #include <sstream>
 #include <iostream>
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <unordered_map>
 #include <cstring>
 #include <climits>
@@ -368,12 +370,98 @@ static std::string get_parent_name(TSNode node, const std::string& source) {
     return "";
 }
 
-static void extract_nodes_recursive(TSNode node, AstNode& parent, const std::string& source, int depth = 0) {
+// --- Ссылки файла (call/include) ---
+//
+// Собираются в том же обходе дерева, что и символы: второй проход стоил бы
+// повторного разбора ради того же TSNode. Словарь маленький и закрытый:
+// call (имя вызываемого) и include (#include путь). Импорты не дублируются:
+// их для графа файлов и так достаёт текстовый сканер плагина.
+static const size_t kMaxAstRefs = 200;
+
+static bool is_call_like(const std::string& t) {
+    // call_expression (C/C++/Rust/JS), call (Python), function_call_expression
+    // и member_call_expression (PHP), method_invocation (Java)...
+    return t.find("call") != std::string::npos ||
+           t == "method_invocation" || t == "macro_invocation" ||
+           t == "invocation_expression";
+}
+
+// Короткое имя цели вызова: a::b::foo<int>() -> foo, obj.method -> method.
+static std::string call_ref_name(TSNode node, const std::string& source) {
+    TSNode target = ts_node_child_by_field_name(node, "function", 8);
+    if (ts_node_is_null(target))
+        target = ts_node_child_by_field_name(node, "name", 4);
+    if (ts_node_is_null(target))
+        target = ts_node_child_by_field_name(node, "macro", 5);
+    if (ts_node_is_null(target)) {
+        const uint32_t n = ts_node_child_count(node);
+        for (uint32_t i = 0; i < n; ++i) {
+            TSNode ch = ts_node_child(node, i);
+            const std::string ct(ts_node_type(ch));
+            if (ct == "identifier" || ct == "field_identifier" ||
+                ct == "attribute" || ct == "scoped_identifier" ||
+                ct == "qualified_identifier") {
+                target = ch;
+                break;
+            }
+        }
+    }
+    if (ts_node_is_null(target)) return "";
+    std::string text = get_node_source(target, source);
+    // Шаблонные аргументы и индекс: foo<int>(), a[i]() — имя до скобки.
+    const size_t cut = text.find_first_of("<([");
+    if (cut != std::string::npos) text.resize(cut);
+    // Последний компонент a::b / a.b / a->b.
+    size_t end = text.size();
+    while (end > 0 && std::isspace((unsigned char)text[end - 1])) --end;
+    size_t start = end;
+    while (start > 0) {
+        const char c = text[start - 1];
+        if (std::isalnum((unsigned char)c) || c == '_') --start;
+        else break;
+    }
+    return text.substr(start, end - start);
+}
+
+static void add_ast_ref(std::vector<AstRef>& refs, std::set<std::string>& seen,
+                        const char* kind, const std::string& name, int line) {
+    if (name.empty() || line <= 0 || refs.size() >= kMaxAstRefs) return;
+    const std::string key = std::string(kind) + "\x1f" + name + "\x1f" +
+                            std::to_string(line);
+    if (!seen.insert(key).second) return;
+    refs.push_back({kind, name, line});
+}
+
+static void collect_ast_refs(TSNode node, const std::string& source,
+                             std::vector<AstRef>& refs,
+                             std::set<std::string>& seen) {
+    const std::string t(ts_node_type(node));
+    const int line = static_cast<int>(ts_node_start_point(node).row) + 1;
+    if (is_call_like(t)) {
+        add_ast_ref(refs, seen, "call", call_ref_name(node, source), line);
+    } else if (t == "preproc_include") {
+        TSNode path = ts_node_child_by_field_name(node, "path", 4);
+        if (!ts_node_is_null(path)) {
+            std::string text = get_node_source(path, source);
+            if (!text.empty() && (text.front() == '"' || text.front() == '<'))
+                text.erase(0, 1);
+            if (!text.empty() && (text.back() == '"' || text.back() == '>'))
+                text.pop_back();
+            add_ast_ref(refs, seen, "include", text, line);
+        }
+    }
+}
+
+static void extract_nodes_recursive(TSNode node, AstNode& parent, const std::string& source,
+                                    std::vector<AstRef>& refs, std::set<std::string>& seen,
+                                    int depth = 0) {
     if (depth > 50) return;
 
     uint32_t child_count = ts_node_child_count(node);
     const char* node_type_cstr = ts_node_type(node);
     std::string node_type(node_type_cstr);
+
+    collect_ast_refs(node, source, refs, seen);
 
     if (is_code_node(node_type)) {
         AstNode ast_node;
@@ -402,19 +490,20 @@ static void extract_nodes_recursive(TSNode node, AstNode& parent, const std::str
 
         for (uint32_t i = 0; i < child_count; ++i) {
             TSNode child = ts_node_child(node, i);
-            extract_nodes_recursive(child, ast_node, source, depth + 1);
+            extract_nodes_recursive(child, ast_node, source, refs, seen, depth + 1);
         }
 
         parent.children.push_back(std::move(ast_node));
     } else {
         for (uint32_t i = 0; i < child_count; ++i) {
             TSNode child = ts_node_child(node, i);
-            extract_nodes_recursive(child, parent, source, depth + 1);
+            extract_nodes_recursive(child, parent, source, refs, seen, depth + 1);
         }
     }
 }
 
-AstNode AstParser::parse_source(const std::string& source, const std::string& language) {
+AstNode AstParser::parse_source(const std::string& source, const std::string& language,
+                                bool collect_refs) {
     AstNode root;
     root.type = "program";
     root.content = source;
@@ -450,7 +539,10 @@ AstNode AstParser::parse_source(const std::string& source, const std::string& la
     }
 
     TSNode ts_root = ts_tree_root_node(tree);
-    extract_nodes_recursive(ts_root, root, source);
+    std::set<std::string> seen;
+    std::vector<AstRef> unused_refs;
+    std::vector<AstRef>& refs = collect_refs ? root.refs : unused_refs;
+    extract_nodes_recursive(ts_root, root, source, refs, seen);
     ts_tree_delete(tree);
 
     return root;

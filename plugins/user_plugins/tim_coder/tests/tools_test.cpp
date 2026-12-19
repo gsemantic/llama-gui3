@@ -465,11 +465,17 @@ int main() {
             }
             if (p.size() >= 3 && p.compare(p.size() - 3, 3, ".md") == 0) {
                 return strdup(
-                    R"({"ok":1,"ast":false,"language":"md","symbols":[],"reason":"no grammar"})");
+                    R"({"ok":1,"ast":false,"language":"md","symbols":[],"refs":[],"reason":"no grammar"})");
             }
+            // Ссылки символов: main.cpp и mod3.cpp зовут helper.
+            std::string refs = "[]";
+            if (p.find("main.cpp") != std::string::npos ||
+                p.find("mod3.cpp") != std::string::npos)
+                refs = R"([{"kind":"call","name":"helper","line":2}])";
             const std::string json =
                 R"({"ok":1,"ast":true,"language":"cpp","symbols":[{"kind":"function","name":")" +
-                name + R"(","parent":"","line":2,"end_line":4}]})";
+                name + R"(","parent":"","line":2,"end_line":4}],"refs":)" +
+                refs + "}";
             return strdup(json.c_str());
         };
         tim::g_host = reinterpret_cast<LlamaPluginHost*>(0x1);
@@ -515,6 +521,36 @@ int main() {
         check(tiny.text.find("cache=16") != std::string::npos,
               "a narrow call does not evict the rest of the cache");
 
+        // impact: обратный индекс symbol -> файлы/строки из ссылок AST.
+        const tim::ToolResult im = tim::execute_tool(
+            "repo_map", parse_args(R"({"mode":"impact","symbol":"helper"})"),
+            rroot);
+        check(!im.is_error, "impact ok");
+        check(im.text.find("def src/util.cpp:2 function") != std::string::npos,
+              "impact finds the definition");
+        check(im.text.find("ref src/main.cpp:2 call") != std::string::npos,
+              "impact finds a call site");
+        check(im.text.find("ref src/mod3.cpp:2 call") != std::string::npos,
+              "impact finds every call site");
+        check(im.text.find("approximate") == std::string::npos,
+              "impact is exact when every code file has AST");
+        const tim::ToolResult ime = tim::execute_tool(
+            "repo_map", parse_args(R"({"mode":"impact"})"), rroot);
+        check(ime.is_error, "impact without symbol is an error");
+        const tim::ToolResult imj = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"mode":"impact","symbol":"helper","format":"json"})"),
+            rroot);
+        tim::Json ij;
+        std::string ierr;
+        check(tim::Json::parse(imj.text, ij, &ierr), "impact json parses");
+        check(ij.get("mode").as_string_or("") == "impact" &&
+                  ij.get("stats").get("defs").as_int(0) == 1 &&
+                  ij.get("stats").get("refs").as_int(0) == 2,
+              "impact json reports definitions and references");
+        check(ij.get("stats").get("approximate").as_bool(true) == false,
+              "impact json is not approximate with AST");
+
         // Старый хост без llm_ast_symbols: текстовый скан, без падений.
         LlamaHostApi old_api{};
         old_api.size = offsetof(LlamaHostApi, llm_ast_symbols);
@@ -525,6 +561,13 @@ int main() {
               "repo_map falls back to a text scan on an old host");
         check(fb.text.find("ast=0") != std::string::npos,
               "repo_map reports the fallback");
+        // Без AST ссылок нет: impact обязан сказать «приблизительно»,
+        // а не выдать пустоту за «никто не зовёт».
+        const tim::ToolResult im_fb = tim::execute_tool(
+            "repo_map", parse_args(R"({"mode":"impact","symbol":"helper"})"),
+            rroot);
+        check(im_fb.text.find("approximate=1") != std::string::npos,
+              "impact is marked approximate without AST");
         tim::g_api = &api;  // вернуть полный ABI после проверки старого хоста
 
         // Импорты без кавычек: Python/Rust/Java тоже дают рёбра графа.
@@ -749,16 +792,49 @@ int main() {
             std::ostringstream cs;
             cs << cf.rdbuf();
             std::string text = cs.str();
-            const size_t vp = text.find("\"version\":2");
+            // Версию не пинуем числом: каждый bump формата ломал бы тест.
+            // Проверяем, что она записана и что чужую версию кэш игнорирует.
+            const size_t vp = text.find("\"version\":");
             check(vp != std::string::npos, "cache carries the format version");
-            if (vp != std::string::npos)
-                text.replace(vp, 11, "\"version\":1");
+            if (vp != std::string::npos) {
+                const size_t num = vp + 10;
+                const size_t end = text.find_first_of(",}", num);
+                const std::string old_ver = text.substr(num, end - num);
+                text.replace(num, old_ver.size(),
+                             old_ver == "1" ? "999" : "1");
+            }
             std::ofstream(cache_file) << text;
             const int calls_before = ast_calls;
             tim::execute_tool("repo_map", parse_args("{}"), rroot);
             check(ast_calls > calls_before,
                   "repo_map rebuilds a cache from another version");
         }
+
+        // tests_for: обратные зависимости, отфильтрованные до тестовых путей.
+        fs::create_directories(rroot + "/tests", ec);
+        std::ofstream(rroot + "/tests/util_test.cpp")
+            << "#include \"util.h\"\nvoid check_helper() { helper(1); }\n";
+        const tim::ToolResult tf = tim::execute_tool(
+            "repo_map", parse_args(R"({"tests_for":"include/util.h"})"), rroot);
+        check(!tf.is_error, "tests_for ok");
+        check(tf.text.find("tests/util_test.cpp") != std::string::npos,
+              "tests_for finds the test that includes the header");
+        check(tf.text.find("src/main.cpp") == std::string::npos,
+              "tests_for drops non-test dependents");
+        const tim::ToolResult tfj = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"tests_for":"include/util.h","format":"json"})"),
+            rroot);
+        tim::Json tj;
+        std::string terr;
+        check(tim::Json::parse(tfj.text, tj, &terr), "tests_for json parses");
+        check(tj.get("mode").as_string_or("") == "tests" &&
+                  tj.get("stats").get("found").as_int(0) >= 1,
+              "tests_for json reports found tests");
+        const tim::ToolResult arch = tim::execute_tool(
+            "repo_map", parse_args(R"({"mode":"arch","depth":1})"), rroot);
+        check(arch.text.find("tests files=1 tests=1") != std::string::npos,
+              "arch counts test files per module");
 
         tim::g_host = nullptr;
         tim::g_api = nullptr;
