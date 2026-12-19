@@ -172,3 +172,55 @@ cd build && make test_menu_restore -j$(nproc)
 
 Не блокирует RAG-SPEC. При следующем касании `MenuRestore`/`calculator`
 добавить отладочный вывод или прогнать под gdb.
+
+---
+
+## OI-3. `LlmStreamBridge`: хвостовая проверка ABI отстала от `plugin_api.h`
+
+**Статус:** OPEN (найден 2026-12-19 при работе над `tim_coder` repo_map).
+**Долг, а не блокер:** остальные 18 проверок теста зелёные.
+
+### Симптом
+
+После полной пересборки (`cmake --build build`) в `ctest`:
+
+```
+1 - LlmStreamBridge (Failed)
+test_new_host_api_fields_are_append_only... FAILED:
+Assertion failed: offsetof(LlamaHostApi, rag_embedding_info) + sizeof(void*)
+                   == sizeof(LlamaHostApi)  at tests/core/test_llm_stream_bridge.cpp:427
+```
+
+### Воспроизведение
+
+```sh
+cmake --build build -j"$(nproc)"
+ctest --test-dir build -R LlmStreamBridge --output-on-failure
+```
+
+До полной пересборки тест мог «проходить» на устаревшем бинарнике: инкрементальная
+сборка не перелинковала тест после правки заголовка. Это и прячет дефект.
+
+### Что установлено
+
+Тест проверяет append-only ABI по цепочке `offsetof` и последним утверждением
+пинует `rag_embedding_info` как ПОСЛЕДНЕЕ поле структуры. Но в
+`include/plugins/plugin_api.h` после него уже добавлено поле
+`terminal_log_read` (перехват терминала плагином). То есть проверка «хвост
+структуры» устарела, а не структура сломана: все промежуточные смещения
+совпадают.
+
+### Корень
+
+`terminal_log_read` добавили в конец `LlamaHostApi`, не дописав соответствующий
+assert в тест (комментарий в тесте прямо говорит: «Сюда же добавляется assert
+для следующего поля»).
+
+### Варианты исправления
+
+1. Добавить `TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, terminal_log_read),
+   offsetof(LlamaHostApi, rag_embedding_info) + sizeof(void*));` и перенести
+   хвостовую проверку на `terminal_log_read`. Минимально и по духу теста.
+2. Сделать хвост вычисляемым от списка полей, чтобы такой дрейф не повторялся
+   (дороже и менее явно).
+
