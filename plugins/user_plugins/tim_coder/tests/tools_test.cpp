@@ -610,6 +610,67 @@ int main() {
         check(clean.text.find("src/rootonly/nested.cpp") != std::string::npos,
               "an anchored ignore does not hide a nested source dir");
 
+        // JSON-формат: стабильная схема для внешних инструментов и port-map.
+        {
+            const tim::ToolResult js = tim::execute_tool(
+                "repo_map", parse_args(R"({"format":"json","path":"pyapp"})"),
+                rroot);
+            tim::Json j;
+            std::string jerr;
+            check(tim::Json::parse(js.text, j, &jerr), "repo_map json parses");
+            check(j.get("version").as_int(0) == 1,
+                  "repo_map json has a schema version");
+            const tim::Json& jf = j.get("files");
+            check(jf.size() == 7, "repo_map json lists every file in scope");
+            const tim::Json* zcore = nullptr;
+            const tim::Json* a1 = nullptr;
+            for (size_t k = 0; k < jf.size(); ++k) {
+                const std::string p =
+                    jf.at(k).get("path").as_string_or("");
+                if (p == "pyapp/zcore.py") zcore = &jf.at(k);
+                if (p == "pyapp/a1.py") a1 = &jf.at(k);
+            }
+            check(zcore != nullptr && zcore->get("fan_in").as_int(0) == 5,
+                  "repo_map json carries fan-in");
+            check(a1 != nullptr && a1->get("deps").size() == 1 &&
+                      a1->get("deps").at(0).as_string_or("") ==
+                          "pyapp/zcore.py",
+                  "repo_map json carries resolved deps");
+            check(zcore != nullptr && zcore->get("symbols").size() > 0,
+                  "repo_map json carries symbols");
+        }
+        {
+            const tim::ToolResult js = tim::execute_tool(
+                "repo_map",
+                parse_args(R"({"format":"json","path":"pyapp/zcore.py",)"
+                           R"("reverse":true,"depth":2})"),
+                rroot);
+            tim::Json j;
+            std::string jerr;
+            check(tim::Json::parse(js.text, j, &jerr),
+                  "reverse json parses");
+            check(j.get("mode").as_string_or("") == "reverse",
+                  "reverse json names the mode");
+            bool b1 = false;
+            const tim::Json& dep = j.get("dependents");
+            for (size_t k = 0; k < dep.size(); ++k)
+                if (dep.at(k).get("path").as_string_or("") == "pyapp/b1.py" &&
+                    dep.at(k).get("depth").as_int(0) == 2)
+                    b1 = true;
+            check(b1, "reverse json carries depth");
+        }
+        {
+            const tim::ToolResult js = tim::execute_tool(
+                "repo_map", parse_args(R"({"format":"json","max_chars":500})"),
+                rroot);
+            tim::Json j;
+            std::string jerr;
+            check(tim::Json::parse(js.text, j, &jerr),
+                  "a tight json budget still yields valid json");
+            check(j.get("stats").get("truncated").as_bool(false),
+                  "a tight json budget marks truncation");
+        }
+
         // Кэш другой версии (старый разбор) не переиспользуется.
         std::string cache_file;
         for (const auto& e : fs::directory_iterator(rdata + "/tim_coder/repomap"))

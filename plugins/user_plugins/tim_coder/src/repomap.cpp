@@ -1149,6 +1149,52 @@ std::string render_symbols(const FileEntry& fe, size_t max_syms) {
     return out;
 }
 
+// Один файл в машинном формате карты: без абсолютных путей и без
+// ранжировочного шума, только то, что нужно схеме проекта и port-map.
+Json file_json(const FileEntry& fe, double rank, int fan_in,
+               const std::vector<int>& deps,
+               const std::vector<FileEntry>& files) {
+    Json j = Json::object();
+    j.set("path", Json(fe.rel));
+    j.set("rank", Json(rank));
+    j.set("fan_in", Json((long long)fan_in));
+    Json syms = Json::array();
+    for (const auto& s : fe.symbols) {
+        Json x = Json::object();
+        x.set("name", Json(s.name));
+        x.set("kind", Json(s.kind));
+        x.set("line", Json((long long)s.line));
+        if (s.end_line > 0) x.set("end_line", Json((long long)s.end_line));
+        if (!s.parent.empty()) x.set("parent", Json(s.parent));
+        syms.push_back(std::move(x));
+    }
+    j.set("symbols", std::move(syms));
+    Json refs = Json::array();
+    for (const auto& r : fe.refs) refs.push_back(Json(r));
+    j.set("refs", std::move(refs));
+    Json dep_paths = Json::array();
+    for (size_t k = 0; k < deps.size() && k < 20; ++k)
+        dep_paths.push_back(Json(files[deps[k]].rel));
+    j.set("deps", std::move(dep_paths));
+    if (deps.size() > 20)
+        j.set("deps_more", Json((long long)(deps.size() - 20)));
+    return j;
+}
+
+// Сколько сериализованных элементов влезает в бюджет после шапки.
+size_t budgeted_count(const std::vector<std::string>& texts, size_t base_len,
+                      long long max_chars, size_t reserve) {
+    size_t used = base_len;
+    size_t n = 0;
+    for (const auto& s : texts) {
+        const size_t add = s.size() + (n ? 1 : 0);
+        if (used + add + reserve > (size_t)max_chars) break;
+        used += add;
+        ++n;
+    }
+    return n;
+}
+
 } // namespace
 
 double repo_path_rank_weight(const std::string& rel) {
@@ -1182,6 +1228,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     long long depth = json_int(a, "depth", 2);
     if (depth < 1) depth = 1;
     if (depth > 5) depth = 5;
+    const std::string format = lower_ascii(json_string(a, "format", "text"));
 
     std::error_code ec;
     fs::path rootp = fs::weakly_canonical(fs::path(root), ec);
@@ -1267,6 +1314,37 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             return files[l].rel < files[r].rel;
         });
 
+        if (format == "json") {
+            std::vector<Json> entries;
+            std::vector<std::string> texts;
+            for (int idx : deps) {
+                Json e = Json::object();
+                e.set("path", Json(files[idx].rel));
+                e.set("depth", Json((long long)dist[idx]));
+                texts.push_back(e.dump());
+                entries.push_back(std::move(e));
+            }
+            size_t shown =
+                budgeted_count(texts, want.size() + 200, max_chars, 128);
+            const bool truncated = shown < entries.size();
+            Json arr = Json::array();
+            for (size_t k = 0; k < shown; ++k)
+                arr.push_back(std::move(entries[k]));
+            Json stats = Json::object();
+            stats.set("targets", Json((long long)targets.size()));
+            stats.set("dependents", Json((long long)deps.size()));
+            stats.set("shown", Json((long long)shown));
+            stats.set("truncated", Json(truncated));
+            Json root_json = Json::object();
+            root_json.set("version", Json(1LL));
+            root_json.set("mode", Json(std::string("reverse")));
+            root_json.set("target", Json(want));
+            root_json.set("depth", Json(depth));
+            root_json.set("stats", std::move(stats));
+            root_json.set("dependents", std::move(arr));
+            return {root_json.dump(), false};
+        }
+
         std::ostringstream head;
         head << "[repo map] reverse deps of " << want << " depth=" << depth
              << " targets=" << targets.size() << " dependents=" << deps.size()
@@ -1301,6 +1379,47 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         if (rank[l] != rank[r]) return rank[l] > rank[r];
         return files[l].rel < files[r].rel;
     });
+
+    if (format == "json") {
+        std::vector<Json> entries;
+        std::vector<std::string> texts;
+        for (int idx : order) {
+            Json e = file_json(files[idx], rank[idx], fan_in[idx], edges[idx],
+                               files);
+            texts.push_back(e.dump());
+            entries.push_back(std::move(e));
+        }
+        const size_t base_len = query.size() + path_filter.size() + 200;
+        size_t shown = budgeted_count(texts, base_len, max_chars, 128);
+        bool truncated = shown < entries.size();
+        if (shown == 0 && !entries.empty()) {
+            // Даже в жёстком бюджете отдаём хотя бы путь первого файла.
+            Json e = Json::object();
+            e.set("path", Json(files[order[0]].rel));
+            entries[0] = std::move(e);
+            shown = 1;
+            truncated = true;
+        }
+        Json arr = Json::array();
+        for (size_t k = 0; k < shown; ++k)
+            arr.push_back(std::move(entries[k]));
+        Json stats = Json::object();
+        stats.set("files", Json((long long)files.size()));
+        stats.set("shown", Json((long long)shown));
+        stats.set("cache", Json((long long)st.cache_hits));
+        stats.set("ast", Json((long long)st.ast_ok));
+        stats.set("text", Json((long long)st.text_fallback));
+        stats.set("links", Json((long long)edge_count));
+        stats.set("truncated", Json(truncated));
+        Json root_json = Json::object();
+        root_json.set("version", Json(1LL));
+        root_json.set("query", Json(query));
+        root_json.set("path", Json(path_filter));
+        root_json.set("stats", std::move(stats));
+        root_json.set("files", std::move(arr));
+        return {root_json.dump(), false};
+    }
+
     const double top_threshold =
         rank[order[std::min<size_t>(9, order.size() - 1)]];
 
