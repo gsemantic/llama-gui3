@@ -428,6 +428,12 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     if (cfg.skills_mode != "full" && cfg.skills_mode != "index" &&
         cfg.skills_mode != "off")
         cfg.skills_mode = "index";
+    // Профиль инструментов: на маленьких задачах не тащим схемы веба,
+    // картинок и RAG в каждый запрос.
+    cfg.tool_profile = get_setting("tim_coder.tool_profile", "full");
+    if (cfg.tool_profile != "full" && cfg.tool_profile != "code" &&
+        cfg.tool_profile != "minimal")
+        cfg.tool_profile = "full";
     cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
     cfg.model_role = get_setting("tim_coder.model_role", "");

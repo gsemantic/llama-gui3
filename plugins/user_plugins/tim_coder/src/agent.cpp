@@ -76,8 +76,8 @@ std::string base_prompt() {
 - Ответ должен быть законченным: не обрывай его на полуслове.)";
 }
 
-std::string tools_request() {
-    return std::string("{\"tools\":") + build_tools_json() +
+std::string tools_request(const std::string& profile) {
+    return std::string("{\"tools\":") + build_tools_json(profile) +
            ",\"tool_choice\":\"auto\"}";
 }
 
@@ -154,7 +154,7 @@ std::string Agent::run(const std::string& user_message,
         "новую сессию (очистит историю). История диалога сохраняется " +
         "между запусками приложения в session_state.json." +
         skills_prompt(skills, cfg_.skills_mode);
-    const std::string full_tools = tools_request();
+    const std::string full_tools = tools_request(cfg_.tool_profile);
     // JSON инструментов уходит в запрос отдельно от messages, но занимает
     // то же окно модели: учитываем его в бюджете сжатия.
     const long long tools_tokens = estimate_tokens(full_tools);
@@ -292,7 +292,8 @@ std::string Agent::run(const std::string& user_message,
         std::string request_json = tools_enabled ? full_tools : std::string("{}");
         if (require_tool_next && tools_enabled) {
             // Принудительно требуем вызов инструмента после заглушки.
-            request_json = std::string("{\"tools\":") + build_tools_json() +
+            request_json = std::string("{\"tools\":") +
+                           build_tools_json(cfg_.tool_profile) +
                            ",\"tool_choice\":\"required\"}";
             require_tool_next = false;
         }

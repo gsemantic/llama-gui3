@@ -808,6 +808,24 @@ int main() {
               "tools json has ask_user");
         check(tj.find("\"browser\"") != std::string::npos,
               "tools json has browser");
+
+        // Профили: маленькой задаче не нужны схемы веба/медиа/RAG.
+        check(tim::tool_profile_has("minimal", "bash") &&
+                  !tim::tool_profile_has("minimal", "repo_map"),
+              "minimal profile keeps only core tools");
+        check(tim::tool_profile_has("code", "repo_map") &&
+                  !tim::tool_profile_has("code", "browser"),
+              "code profile drops web and media");
+        const std::string tj_min = tim::build_tools_json("minimal");
+        check(tj_min.find("\"bash\"") != std::string::npos &&
+                  tj_min.find("\"repo_map\"") == std::string::npos,
+              "minimal tools json is filtered");
+        const std::string tj_code = tim::build_tools_json("code");
+        check(tj_code.find("\"repo_map\"") != std::string::npos &&
+                  tj_code.find("\"browser\"") == std::string::npos,
+              "code tools json is filtered");
+        check(tj_code.size() < tj.size(),
+              "a narrower profile is a smaller tools json");
     }
 
     // browser: без хоста честно сообщает, что недоступен

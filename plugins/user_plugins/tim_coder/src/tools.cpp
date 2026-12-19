@@ -1951,9 +1951,27 @@ std::vector<ToolSpec> tool_specs() {
     };
 }
 
-std::string build_tools_json() {
+bool tool_profile_has(const std::string& profile, const std::string& tool) {
+    if (profile.empty() || profile == "full") return true;
+    if (profile == "minimal") {
+        static const std::set<std::string> core = {
+            "bash", "read", "write", "edit", "list", "glob", "grep",
+            "todo", "ask_user"};
+        return core.count(tool) > 0;
+    }
+    if (profile == "code") {
+        // Веб и генерация изображений не нужны правке кода.
+        static const std::set<std::string> non_code = {
+            "web_render", "browser", "generate_image"};
+        return non_code.count(tool) == 0;
+    }
+    return true;
+}
+
+std::string build_tools_json(const std::string& profile) {
     Json arr = Json::array();
     for (const auto& s : tool_specs()) {
+        if (!tool_profile_has(profile, s.name)) continue;
         Json fn = Json::object();
         fn.set("name", Json(s.name));
         fn.set("description", Json(s.description));

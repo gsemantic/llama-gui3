@@ -28,7 +28,10 @@ struct ToolResult {
 
 // Спецификации для отправки провайдеру (OpenAI-формат, массив tools).
 std::vector<ToolSpec> tool_specs();
-std::string build_tools_json();
+// profile: full (все), code (без web/media), minimal (базовые файлы,
+// оболочка, план). Неизвестный профиль = full.
+bool tool_profile_has(const std::string& profile, const std::string& tool);
+std::string build_tools_json(const std::string& profile = "full");
 
 // Выполнить инструмент. name — имя функции, args — разобранные аргументы.
 ToolResult execute_tool(const std::string& name, const Json& args,

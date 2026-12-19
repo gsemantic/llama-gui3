@@ -50,6 +50,10 @@ tests/live_harness.cpp  сквозная проверка с реальной с
 | `terminal_log` | прочитать хвост stdout/stderr процесса llama-gui (логи запуска, сообщения плагинов, ошибки сервера); `pattern` фильтрует строки |
 | `todo` | вести план многошаговой задачи (чек-лист со статусами), окно плагина показывает его в вкладке Plan |
 
+`tim_coder.tool_profile` сужает набор: `code` убирает веб и генерацию
+изображений, `minimal` оставляет файлы, оболочку и план — это экономит
+схемный промпт на маленьких задачах и слабых моделях.
+
 ## Надёжность агент-цикла
 
 - оборванный ответ продолжается: `finish_reason=length`, незакрытый блок
@@ -101,6 +105,7 @@ cmake --build build --target tim_coder -j"$(nproc)"
 - `tim_coder.skills_dir` — каталог навыков (по умолчанию
   `plugins/tim_coder/skills`);
 - `tim_coder.skills_mode` — `index` | `full` | `off` (по умолчанию `index`);
+- `tim_coder.tool_profile` — `full` | `code` | `minimal` (по умолчанию `full`);
 - `tim_coder.textual_tool_calls` — `1` включает текстовый fallback вызовов
   (по умолчанию выключен; аналог — env `TIM_CODER_TEXTUAL_TOOL_CALLS=1`);
 - `tim_coder.rag_policy` — `auto` | `free` | `paid` | `off`: насколько

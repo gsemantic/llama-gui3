@@ -16,6 +16,9 @@ struct AgentConfig {
     std::string skills_dir; // каталог markdown-навыков
     // full|index|off: тела навыков в промпте, только индекс или выкл.
     std::string skills_mode = "full";
+    // full|code|minimal: какие инструменты объявлять модели (экономия
+    // схемного промпта на маленьких задачах).
+    std::string tool_profile = "full";
     int max_steps = 30;     // предохранитель от бесконечного цикла
     // Роль/имя модели для маршрутизации хоста (request_json.model).
     // Пусто — модель сессии.
