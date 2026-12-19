@@ -14,6 +14,8 @@ namespace tim {
 struct AgentConfig {
     std::string root;       // корень проекта
     std::string skills_dir; // каталог markdown-навыков
+    // full|index|off: тела навыков в промпте, только индекс или выкл.
+    std::string skills_mode = "full";
     int max_steps = 30;     // предохранитель от бесконечного цикла
     // Роль/имя модели для маршрутизации хоста (request_json.model).
     // Пусто — модель сессии.

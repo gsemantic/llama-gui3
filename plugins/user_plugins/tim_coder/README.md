@@ -22,7 +22,7 @@ src/tools.{h,cpp}    bash / read / write / edit / list / glob / grep / generate_
 src/repomap.{h,cpp}   repo_map: карта проекта (символы, кэш, бюджет вывода)
 src/skills.{h,cpp}   загрузка markdown-навыков и подмешивание в системный промпт
 src/json.{h,cpp}     крошечный самодостаточный JSON (разбор + сериализация)
-skills/*.md          навыки (coding, debugging), можно добавлять свои
+skills/*.md          навыки (coding, debugging, porting), можно добавлять свои
 tests/live_harness.cpp  сквозная проверка с реальной сетью
 ```
 
@@ -73,8 +73,11 @@ tests/live_harness.cpp  сквозная проверка с реальной с
 ## Навыки
 
 Навык — markdown-файл: первая строка `# Имя`, строка `Description: ...`,
-дальше тело. Все навыки из каталога (`tim_coder.skills_dir`, по умолчанию
-`plugins/tim_coder/skills`) подмешиваются в системный промпт.
+дальше тело. Навыки читаются из `tim_coder.skills_dir` (по умолчанию
+`plugins/tim_coder/skills`). `tim_coder.skills_mode` решает, сколько из них
+попадает в промпт: `index` (по умолчанию) — только имя, описание и путь,
+тело модель читает через `read`, когда задача действительно подходит;
+`full` — тела целиком в каждом запросе; `off` — навыки выключены.
 
 ## Сборка
 
@@ -97,6 +100,7 @@ cmake --build build --target tim_coder -j"$(nproc)"
 - `tim_coder.project_root` — корень проекта (по умолчанию `.`);
 - `tim_coder.skills_dir` — каталог навыков (по умолчанию
   `plugins/tim_coder/skills`);
+- `tim_coder.skills_mode` — `index` | `full` | `off` (по умолчанию `index`);
 - `tim_coder.textual_tool_calls` — `1` включает текстовый fallback вызовов
   (по умолчанию выключен; аналог — env `TIM_CODER_TEXTUAL_TOOL_CALLS=1`);
 - `tim_coder.rag_policy` — `auto` | `free` | `paid` | `off`: насколько

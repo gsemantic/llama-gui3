@@ -8,6 +8,7 @@
 #include "llm.h"
 #include "rag_policy.h"
 #include "repomap.h"
+#include "skills.h"
 #include "tools.h"
 #include "toolcall_text.h"
 
@@ -762,6 +763,27 @@ int main() {
         tim::g_host = nullptr;
         tim::g_api = nullptr;
         tim::data_dir = ".";
+    }
+
+    // skills: full/index/off
+    {
+        const std::string sd = root + "/skills_proj";
+        fs::create_directories(sd, ec);
+        std::ofstream(sd + "/one.md")
+            << "# one\nDescription: first skill.\n\nBODY-ONE\n";
+        const auto skills = tim::load_skills(sd);
+        check(skills.size() == 1 && skills[0].name == "one" &&
+                  !skills[0].path.empty(),
+              "skills load with their path");
+        const std::string full = tim::skills_prompt(skills, "full");
+        check(full.find("BODY-ONE") != std::string::npos,
+              "full skills inject the body");
+        const std::string index = tim::skills_prompt(skills, "index");
+        check(index.find("BODY-ONE") == std::string::npos &&
+                  index.find("one.md") != std::string::npos,
+              "index skills list the path but not the body");
+        check(tim::skills_prompt(skills, "off").empty(),
+              "off disables skills");
     }
 
     // tool specs / tools json

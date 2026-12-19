@@ -15,11 +15,15 @@ struct Skill {
     std::string name;
     std::string description;
     std::string body;
+    std::string path;  // файл навыка: по нему тело читается инструментом read
 };
 
 std::vector<Skill> load_skills(const std::string& dir);
 
 // Блок для системного промпта (пустая строка, если навыков нет).
-std::string skills_prompt(const std::vector<Skill>& skills);
+// mode: full — тела в промпте; index — только имя/описание/путь (тело
+// читается по требованию); off — навыки не подмешиваются.
+std::string skills_prompt(const std::vector<Skill>& skills,
+                          const std::string& mode = "full");
 
 } // namespace tim

@@ -55,15 +55,30 @@ std::vector<Skill> load_skills(const std::string& dir) {
         if (!e.is_regular_file()) continue;
         if (e.path().extension() != ".md") continue;
         Skill sk = parse_skill(read_all(e.path()));
+        sk.path = e.path().string();
         out.push_back(std::move(sk));
     }
     return out;
 }
 
-std::string skills_prompt(const std::vector<Skill>& skills) {
-    if (skills.empty()) return "";
+std::string skills_prompt(const std::vector<Skill>& skills,
+                          const std::string& mode) {
+    if (skills.empty() || mode == "off") return "";
     std::ostringstream os;
     os << "\n\n## НАВЫКИ\n";
+    if (mode == "index") {
+        // Прогрессивная выдача: тело навыка не платит токенами на каждом
+        // шаге, пока задача действительно не потребует его.
+        os << "Доступные навыки (применяй, когда задача подходит под "
+              "описание; полное тело читай через read, только если нужно):\n";
+        for (const auto& s : skills) {
+            os << "- " << s.name;
+            if (!s.description.empty()) os << " — " << s.description;
+            if (!s.path.empty()) os << " (read " << s.path << ")";
+            os << "\n";
+        }
+        return os.str();
+    }
     os << "Доступные навыки (применяй, когда задача подходит под описание):\n";
     for (const auto& s : skills) {
         os << "\n### " << s.name;

@@ -421,6 +421,13 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     tim::AgentConfig cfg;
     cfg.root = project_root;
     cfg.skills_dir = resolve_skills_dir();
+    // По умолчанию навыки идут индексом: в промпте только имя, описание и
+    // путь, тело читается через read по необходимости. full возвращает
+    // прежнее поведение, off отключает навыки совсем.
+    cfg.skills_mode = get_setting("tim_coder.skills_mode", "index");
+    if (cfg.skills_mode != "full" && cfg.skills_mode != "index" &&
+        cfg.skills_mode != "off")
+        cfg.skills_mode = "index";
     cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
     cfg.model_role = get_setting("tim_coder.model_role", "");

@@ -153,7 +153,7 @@ std::string Agent::run(const std::string& user_message,
         "выбранную в контекст для продолжения работы, session_new начнёт " +
         "новую сессию (очистит историю). История диалога сохраняется " +
         "между запусками приложения в session_state.json." +
-        skills_prompt(skills);
+        skills_prompt(skills, cfg_.skills_mode);
     const std::string full_tools = tools_request();
     // JSON инструментов уходит в запрос отдельно от messages, но занимает
     // то же окно модели: учитываем его в бюджете сжатия.

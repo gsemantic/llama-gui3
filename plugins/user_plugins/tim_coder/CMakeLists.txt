@@ -122,6 +122,7 @@ if(TIM_CODER_BUILD_TESTS)
         src/json.cpp
         src/rag_policy.cpp
         src/repomap.cpp
+        src/skills.cpp
         src/tools.cpp
         src/toolcall_text.cpp
         src/compaction.cpp
