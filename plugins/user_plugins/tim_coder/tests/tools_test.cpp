@@ -836,6 +836,43 @@ int main() {
         check(arch.text.find("tests files=1 tests=1") != std::string::npos,
               "arch counts test files per module");
 
+        // dupes: одинаковый блок в двух файлах группируется, окно решает.
+        fs::create_directories(rroot + "/dup", ec);
+        const std::string block =
+            "int alpha(int x) {\n"
+            "    const int y = x + 1;\n"
+            "    if (y > 10) {\n"
+            "        return y * 2;\n"
+            "    }\n"
+            "    return y;\n"
+            "}\n";
+        std::ofstream(rroot + "/dup/a.cpp") << block;
+        std::ofstream(rroot + "/dup/b.cpp") << "#include <x>\n" << block;
+        const tim::ToolResult dp = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"mode":"dupes","path":"dup","min_lines":5})"),
+            rroot);
+        check(!dp.is_error, "dupes ok");
+        check(dp.text.find("dup/a.cpp:1-7") != std::string::npos &&
+                  dp.text.find("dup/b.cpp:2-8") != std::string::npos,
+              "dupes groups the copied block in both files");
+        const tim::ToolResult dpj = tim::execute_tool(
+            "repo_map",
+            parse_args(
+                R"({"mode":"dupes","path":"dup","min_lines":5,"format":"json"})"),
+            rroot);
+        tim::Json dj;
+        std::string derr;
+        check(tim::Json::parse(dpj.text, dj, &derr), "dupes json parses");
+        check(dj.get("stats").get("groups").as_int(0) == 1,
+              "dupes json reports one group");
+        const tim::ToolResult dshort = tim::execute_tool(
+            "repo_map",
+            parse_args(R"({"mode":"dupes","path":"dup","min_lines":8})"),
+            rroot);
+        check(dshort.text.find("groups=0") != std::string::npos,
+              "min_lines filters short matches");
+
         tim::g_host = nullptr;
         tim::g_api = nullptr;
         tim::data_dir = ".";

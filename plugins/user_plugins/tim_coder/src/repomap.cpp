@@ -9,6 +9,7 @@
 #include "repomap.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdio>
@@ -1547,6 +1548,252 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
     return {out, false};
 }
 
+// --- Поиск дубликатов ---
+//
+// Локально и без LLM: строки нормализуются (trim + схлопывание пробелов),
+// окна по N строк хешируются, совпавшие окна из РАЗНЫХ файлов расширяются до
+// максимального блока и группируются по содержимому. Это кандидаты, а не
+// точный клон-детект: комментарии и boilerplate тоже считаются.
+constexpr size_t kMaxDupLines = 200000;
+constexpr size_t kMaxDupGroups = 50;
+constexpr size_t kMaxDupSeedsPerGroup = 20;
+constexpr size_t kMaxDupExtend = 400;
+constexpr size_t kMaxDupOccurrences = 8;
+
+std::string normalize_line(const std::string& s) {
+    std::string out;
+    bool space = false;
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '\r') {
+            if (!out.empty()) space = true;
+            continue;
+        }
+        if (space) {
+            out += ' ';
+            space = false;
+        }
+        out += c;
+    }
+    return out;
+}
+
+// Строка, в которой есть за что зацепиться. Скобки и пустые строки
+// одинаковы во всех файлах и без фильтра дали бы «дубликат» из одного `}`.
+bool meaningful_line(const std::string& t) {
+    size_t n = 0;
+    for (char c : t)
+        if (std::isalnum((unsigned char)c) || c == '_') ++n;
+    return n >= 3;
+}
+
+unsigned long long window_hash(const std::vector<unsigned long long>& lh,
+                               size_t start, size_t n) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (size_t k = 0; k < n; ++k) {
+        h ^= lh[start + k];
+        h *= 1099511628211ULL;
+        h ^= 0x9e3779b97f4a7c15ULL;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+struct DupGroup {
+    int len = 0;
+    std::vector<std::array<int, 3>> occ;  // файл, первая строка, последняя (0-based)
+};
+
+ToolResult dupes_result(const std::vector<FileEntry>& files,
+                        const std::string& root_abs, int min_lines,
+                        long long max_chars, bool json) {
+    std::vector<std::vector<std::string>> lines(files.size());
+    size_t total_lines = 0;
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::string text;
+        if (!read_text_file(fs::path(root_abs) / files[i].rel, text)) continue;
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line) && total_lines < kMaxDupLines) {
+            lines[i].push_back(normalize_line(line));
+            ++total_lines;
+        }
+    }
+
+    std::unordered_map<unsigned long long, std::vector<std::pair<int, int>>>
+        windows;
+    for (int i = 0; i < (int)lines.size(); ++i) {
+        const auto& f = lines[i];
+        if ((int)f.size() < min_lines) continue;
+        std::vector<unsigned long long> lh(f.size());
+        for (size_t k = 0; k < f.size(); ++k) lh[k] = fnv1a64(f[k]);
+        for (size_t s = 0; s + (size_t)min_lines <= f.size(); ++s) {
+            size_t meaningful = 0;
+            for (size_t k = 0; k < (size_t)min_lines; ++k)
+                if (meaningful_line(f[s + k])) ++meaningful;
+            if (meaningful < 2) continue;
+            windows[window_hash(lh, s, (size_t)min_lines)].push_back(
+                {i, (int)s});
+        }
+    }
+
+    auto extend = [&](int fa, size_t sa, int fb, size_t sb) {
+        size_t n = 0;
+        const auto& a = lines[fa];
+        const auto& b = lines[fb];
+        while (sa + n < a.size() && sb + n < b.size() &&
+               n < kMaxDupExtend && a[sa + n] == b[sb + n])
+            ++n;
+        return n;
+    };
+
+    std::set<std::array<int, 4>> seen;
+    std::vector<DupGroup> pairs;
+    for (const auto& kv : windows) {
+        const auto& occ = kv.second;
+        if (occ.size() < 2) continue;
+        const auto& o0 = occ[0];
+        size_t handled = 0;
+        for (size_t j = 1; j < occ.size() && handled < kMaxDupSeedsPerGroup;
+             ++j) {
+            if (occ[j].first == o0.first) continue;
+            int fa = o0.first, sa = o0.second;
+            int fb = occ[j].first, sb = occ[j].second;
+            if (fb < fa || (fb == fa && sb < sa)) {
+                std::swap(fa, fb);
+                std::swap(sa, sb);
+            }
+            const size_t len = extend(fa, sa, fb, sb);
+            if ((int)len < min_lines) continue;
+            ++handled;
+            if (!seen.insert({fa, sa, fb, sb}).second) continue;
+            DupGroup g;
+            g.len = (int)len;
+            g.occ = {{fa, sa, sa + (int)len - 1}, {fb, sb, sb + (int)len - 1}};
+            pairs.push_back(std::move(g));
+        }
+    }
+
+    // Самое длинное первым и без блоков, целиком вложенных в другой блок.
+    std::sort(pairs.begin(), pairs.end(),
+              [](const DupGroup& l, const DupGroup& r) {
+                  if (l.len != r.len) return l.len > r.len;
+                  if (l.occ[0][0] != r.occ[0][0])
+                      return l.occ[0][0] < r.occ[0][0];
+                  return l.occ[0][1] < r.occ[0][1];
+              });
+    std::vector<DupGroup> kept;
+    for (const auto& b : pairs) {
+        bool contained = false;
+        for (const auto& k : kept) {
+            if (k.len < b.len) continue;
+            if (k.occ[0][0] != b.occ[0][0] || k.occ[1][0] != b.occ[1][0])
+                continue;
+            if (k.occ[0][1] <= b.occ[0][1] && b.occ[0][2] <= k.occ[0][2] &&
+                k.occ[1][1] <= b.occ[1][1] && b.occ[1][2] <= k.occ[1][2]) {
+                contained = true;
+                break;
+            }
+        }
+        if (!contained) kept.push_back(b);
+    }
+
+    // Одинаковый блок, найденный из разных стартовых окон, сливается по
+    // содержимому: пользователю нужны группы файлов, а не пары строк.
+    std::map<std::string, DupGroup> grouped;
+    for (const auto& b : kept) {
+        std::string key;
+        for (int l = b.occ[0][1]; l <= b.occ[0][2]; ++l) {
+            key += lines[b.occ[0][0]][l];
+            key += '\n';
+        }
+        DupGroup& g = grouped[key];
+        if (g.len == 0) g.len = b.len;
+        for (const auto& o : b.occ) {
+            bool have = false;
+            for (const auto& e : g.occ)
+                if (e[0] == o[0] && e[1] == o[1]) have = true;
+            if (!have) g.occ.push_back(o);
+        }
+    }
+    std::vector<DupGroup> groups;
+    for (auto& kv : grouped) groups.push_back(std::move(kv.second));
+    std::sort(groups.begin(), groups.end(),
+              [](const DupGroup& l, const DupGroup& r) {
+                  if (l.len != r.len) return l.len > r.len;
+                  return l.occ[0] < r.occ[0];
+              });
+    std::set<int> dup_files;
+    for (const auto& g : groups)
+        for (const auto& o : g.occ) dup_files.insert(o[0]);
+
+    if (json) {
+        std::vector<Json> entries;
+        std::vector<std::string> texts;
+        for (const auto& g : groups) {
+            Json e = Json::object();
+            e.set("lines", Json((long long)g.len));
+            Json occ = Json::array();
+            for (size_t k = 0;
+                 k < g.occ.size() && k < kMaxDupOccurrences; ++k) {
+                Json o = Json::object();
+                o.set("path", Json(files[g.occ[k][0]].rel));
+                o.set("start", Json((long long)g.occ[k][1] + 1));
+                o.set("end", Json((long long)g.occ[k][2] + 1));
+                occ.push_back(std::move(o));
+            }
+            if (g.occ.size() > kMaxDupOccurrences)
+                e.set("more", Json((long long)(g.occ.size() - kMaxDupOccurrences)));
+            e.set("occurrences", std::move(occ));
+            texts.push_back(e.dump());
+            entries.push_back(std::move(e));
+        }
+        const size_t shown =
+            budgeted_count(texts, 200, max_chars, 128);
+        Json arr = Json::array();
+        for (size_t k = 0; k < shown; ++k)
+            arr.push_back(std::move(entries[k]));
+        Json stats = Json::object();
+        stats.set("groups", Json((long long)groups.size()));
+        stats.set("files", Json((long long)dup_files.size()));
+        stats.set("shown", Json((long long)shown));
+        stats.set("truncated", Json(shown < entries.size()));
+        Json root_json = Json::object();
+        root_json.set("version", Json(1LL));
+        root_json.set("mode", Json(std::string("dupes")));
+        root_json.set("min_lines", Json((long long)min_lines));
+        root_json.set("stats", std::move(stats));
+        root_json.set("duplicates", std::move(arr));
+        return {root_json.dump(), false};
+    }
+
+    std::ostringstream head;
+    head << "[repo map] duplicates: min_lines=" << min_lines
+         << " groups=" << groups.size() << " files=" << dup_files.size()
+         << "\n";
+    std::string out = head.str();
+    size_t shown = 0;
+    for (const auto& g : groups) {
+        std::string line = " " + std::to_string(g.len) + " lines:";
+        for (size_t k = 0; k < g.occ.size() && k < 3; ++k)
+            line += " " + files[g.occ[k][0]].rel + ":" +
+                    std::to_string(g.occ[k][1] + 1) + "-" +
+                    std::to_string(g.occ[k][2] + 1);
+        if (g.occ.size() > 3)
+            line += " +" + std::to_string(g.occ.size() - 3);
+        line += "\n";
+        if (out.size() + line.size() + 120 > (size_t)max_chars) break;
+        out += line;
+        ++shown;
+    }
+    if (shown < groups.size()) {
+        out += "[truncated " + std::to_string(groups.size() - shown) +
+               "; max_chars=" +
+               std::to_string(std::min<long long>(kMaxCharsCap, max_chars * 2)) +
+               "]\n";
+    }
+    return {out, false};
+}
+
 } // namespace
 
 double repo_path_rank_weight(const std::string& rel) {
@@ -1585,6 +1832,11 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     // tests_for=<файл|каталог>: обратные зависимости, оставленные только
     // тестовыми путями. Цель, как и у reverse, а не фильтр обхода.
     const std::string tests_for = json_string(a, "tests_for");
+    // Окно поиска дубликатов: 6 строк достаточно, чтобы совпадение было
+    // блоком, а не одной общей строкой include.
+    int min_lines = (int)json_int(a, "min_lines", 6);
+    if (min_lines < 2) min_lines = 2;
+    if (min_lines > 50) min_lines = 50;
 
     std::error_code ec;
     fs::path rootp = fs::weakly_canonical(fs::path(root), ec);
@@ -1749,6 +2001,12 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         }
         return finish(out);
     }
+
+    if (mode == "dupes")
+        return finish(dupes_result(files, root_abs, min_lines,
+                                   to_file ? (1LL << 40) : max_chars,
+                                   format == "json")
+                          .text);
 
     if (mode == "arch")
         return finish(arch_result(files, edges, st,
