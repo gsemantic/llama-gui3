@@ -15,8 +15,8 @@ namespace core {
  * Без AST ссылок нет: текстовый скан не должен выдавать догадки за граф.
  */
 struct AstRef {
-    std::string kind;   // "call" | "include"
-    std::string name;   // короткое имя: load_settings, settings.h
+    std::string kind;   // "call" | "include" | "inherit"
+    std::string name;   // короткое имя: load_settings, settings.h, Base
     int line = 0;       // 1-based
 };
 

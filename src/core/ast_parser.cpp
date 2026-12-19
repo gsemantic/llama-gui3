@@ -386,6 +386,28 @@ static bool is_call_like(const std::string& t) {
            t == "invocation_expression";
 }
 
+// Последний компонент имени: a::b / a.b / a->b -> b.
+static std::string last_ident_component(const std::string& text) {
+    size_t end = text.size();
+    while (end > 0 && std::isspace((unsigned char)text[end - 1])) --end;
+    size_t start = end;
+    while (start > 0) {
+        const char c = text[start - 1];
+        if (std::isalnum((unsigned char)c) || c == '_') --start;
+        else break;
+    }
+    return text.substr(start, end - start);
+}
+
+// Имя типа из текста: foo<int>() -> foo, ns::Base -> Base, obj.method -> method.
+static std::string type_ref_name(const std::string& text) {
+    std::string t = text;
+    // Шаблонные аргументы, скобки и индекс: имя до них.
+    const size_t cut = t.find_first_of("<([");
+    if (cut != std::string::npos) t.resize(cut);
+    return last_ident_component(t);
+}
+
 // Короткое имя цели вызова: a::b::foo<int>() -> foo, obj.method -> method.
 static std::string call_ref_name(TSNode node, const std::string& source) {
     TSNode target = ts_node_child_by_field_name(node, "function", 8);
@@ -407,20 +429,7 @@ static std::string call_ref_name(TSNode node, const std::string& source) {
         }
     }
     if (ts_node_is_null(target)) return "";
-    std::string text = get_node_source(target, source);
-    // Шаблонные аргументы и индекс: foo<int>(), a[i]() — имя до скобки.
-    const size_t cut = text.find_first_of("<([");
-    if (cut != std::string::npos) text.resize(cut);
-    // Последний компонент a::b / a.b / a->b.
-    size_t end = text.size();
-    while (end > 0 && std::isspace((unsigned char)text[end - 1])) --end;
-    size_t start = end;
-    while (start > 0) {
-        const char c = text[start - 1];
-        if (std::isalnum((unsigned char)c) || c == '_') --start;
-        else break;
-    }
-    return text.substr(start, end - start);
+    return type_ref_name(get_node_source(target, source));
 }
 
 static void add_ast_ref(std::vector<AstRef>& refs, std::set<std::string>& seen,
@@ -430,6 +439,48 @@ static void add_ast_ref(std::vector<AstRef>& refs, std::set<std::string>& seen,
                             std::to_string(line);
     if (!seen.insert(key).second) return;
     refs.push_back({kind, name, line});
+}
+
+// Наследование: C++ base_class_clause и Python superclasses.
+// kind=inherit отвечает на «кто наследует этот класс» через impact.
+static void collect_inherit_refs(TSNode node, const std::string& source,
+                                 std::vector<AstRef>& refs,
+                                 std::set<std::string>& seen) {
+    const std::string t(ts_node_type(node));
+    auto add = [&](TSNode n) {
+        add_ast_ref(refs, seen, "inherit", type_ref_name(get_node_source(n, source)),
+                    static_cast<int>(ts_node_start_point(n).row) + 1);
+    };
+    if (t == "base_class_clause") {
+        // C++: : public ns::Base, virtual Other<T> ...
+        const uint32_t n = ts_node_child_count(node);
+        for (uint32_t i = 0; i < n; ++i) {
+            TSNode ch = ts_node_child(node, i);
+            if (!ts_node_is_named(ch)) continue;
+            const std::string ct(ts_node_type(ch));
+            if (ct == "access_specifier" || ct == "virtual" ||
+                ct == "attribute_declaration")
+                continue;
+            add(ch);
+        }
+        return;
+    }
+    if (t == "class_definition") {
+        // Python: class Child(Base, mixin.Mixin, metaclass=Meta).
+        TSNode sup = ts_node_child_by_field_name(node, "superclasses", 12);
+        if (ts_node_is_null(sup)) return;
+        const uint32_t n = ts_node_child_count(sup);
+        for (uint32_t i = 0; i < n; ++i) {
+            TSNode ch = ts_node_child(sup, i);
+            if (!ts_node_is_named(ch)) continue;
+            const std::string ct(ts_node_type(ch));
+            // metaclass= и распаковка — не базовые классы.
+            if (ct == "keyword_argument" || ct == "list_splat" ||
+                ct == "dictionary_splat" || ct == "comment")
+                continue;
+            add(ch);
+        }
+    }
 }
 
 static void collect_ast_refs(TSNode node, const std::string& source,
@@ -450,6 +501,7 @@ static void collect_ast_refs(TSNode node, const std::string& source,
             add_ast_ref(refs, seen, "include", text, line);
         }
     }
+    collect_inherit_refs(node, source, refs, seen);
 }
 
 static void extract_nodes_recursive(TSNode node, AstNode& parent, const std::string& source,

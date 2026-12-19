@@ -467,10 +467,12 @@ int main() {
                 return strdup(
                     R"({"ok":1,"ast":false,"language":"md","symbols":[],"refs":[],"reason":"no grammar"})");
             }
-            // Ссылки символов: main.cpp и mod3.cpp зовут helper.
+            // Ссылки символов: main.cpp зовёт helper и наследует worker_base,
+            // mod3.cpp зовёт helper.
             std::string refs = "[]";
-            if (p.find("main.cpp") != std::string::npos ||
-                p.find("mod3.cpp") != std::string::npos)
+            if (p.find("main.cpp") != std::string::npos)
+                refs = R"([{"kind":"call","name":"helper","line":2},{"kind":"inherit","name":"worker_base","line":3}])";
+            else if (p.find("mod3.cpp") != std::string::npos)
                 refs = R"([{"kind":"call","name":"helper","line":2}])";
             const std::string json =
                 R"({"ok":1,"ast":true,"language":"cpp","symbols":[{"kind":"function","name":")" +
@@ -532,6 +534,11 @@ int main() {
               "impact finds a call site");
         check(im.text.find("ref src/mod3.cpp:2 call") != std::string::npos,
               "impact finds every call site");
+        const tim::ToolResult imi = tim::execute_tool(
+            "repo_map", parse_args(R"({"mode":"impact","symbol":"worker_base"})"),
+            rroot);
+        check(imi.text.find("ref src/main.cpp:3 inherit") != std::string::npos,
+              "impact reports inheritance refs");
         check(im.text.find("approximate") == std::string::npos,
               "impact is exact when every code file has AST");
         const tim::ToolResult ime = tim::execute_tool(

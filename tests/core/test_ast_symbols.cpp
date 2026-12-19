@@ -336,6 +336,59 @@ void test_real_python_file_yields_call_refs() {
     TEST_ASSERT(saw_len);
     std::remove(path.c_str());
 }
+
+/* Наследование: C++ base_class_clause даёт kind=inherit с коротким именем
+ * (ns::Base -> Base, std::vector<int> -> vector). */
+void test_real_cpp_file_yields_inherit_refs() {
+    const std::string path = write_temp(
+        ".cpp",
+        "namespace ns { struct Base {}; }\n"
+        "struct Derived : public ns::Base {};\n"
+        "struct Templated : public std::vector<int> {};\n");
+    const json out = ast_symbols_for_file(path, "");
+    if (!out["ok"].get<bool>() || !out["ast"].get<bool>()) {
+        TEST_ASSERT_EQUAL(out.dump(), std::string("parse failed"));
+    }
+    bool saw_base = false;
+    bool saw_vector = false;
+    for (const auto& r : out["refs"]) {
+        if (r["kind"].get<std::string>() != "inherit") continue;
+        const std::string name = r["name"].get<std::string>();
+        if (name == "Base" && r["line"].get<int>() == 2) saw_base = true;
+        if (name == "vector") saw_vector = true;
+    }
+    TEST_ASSERT(saw_base);
+    TEST_ASSERT(saw_vector);
+    std::remove(path.c_str());
+}
+
+/* Python: базовые классы из superclasses; metaclass= не наследование. */
+void test_real_python_file_yields_inherit_refs() {
+    const std::string path = write_temp(
+        ".py",
+        "class Child(Base, mixin.Mixin):\n"
+        "    pass\n"
+        "class WithMeta(metaclass=ABCMeta):\n"
+        "    pass\n");
+    const json out = ast_symbols_for_file(path, "");
+    if (!out["ok"].get<bool>() || !out["ast"].get<bool>()) {
+        TEST_ASSERT_EQUAL(out.dump(), std::string("parse failed"));
+    }
+    bool saw_base = false;
+    bool saw_mixin = false;
+    bool saw_meta = false;
+    for (const auto& r : out["refs"]) {
+        if (r["kind"].get<std::string>() != "inherit") continue;
+        const std::string name = r["name"].get<std::string>();
+        if (name == "Base") saw_base = true;
+        if (name == "Mixin") saw_mixin = true;
+        if (name == "ABCMeta") saw_meta = true;
+    }
+    TEST_ASSERT(saw_base);
+    TEST_ASSERT(saw_mixin);
+    TEST_ASSERT(!saw_meta);
+    std::remove(path.c_str());
+}
 #else
 void test_real_cpp_file_yields_symbols() {
     /* Грамматики не собраны: проверка честно не выполняется и говорит об
@@ -347,6 +400,12 @@ void test_real_cpp_file_yields_refs() {
     std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
 }
 void test_real_python_file_yields_call_refs() {
+    std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
+}
+void test_real_cpp_file_yields_inherit_refs() {
+    std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
+}
+void test_real_python_file_yields_inherit_refs() {
     std::cout << "  [пропуск: tree-sitter не собран]" << std::endl;
 }
 #endif
@@ -372,6 +431,8 @@ int main() {
     REGISTER_TEST(test_real_cpp_file_yields_symbols);
     REGISTER_TEST(test_real_cpp_file_yields_refs);
     REGISTER_TEST(test_real_python_file_yields_call_refs);
+    REGISTER_TEST(test_real_cpp_file_yields_inherit_refs);
+    REGISTER_TEST(test_real_python_file_yields_inherit_refs);
 
     return test::TestRunner::instance().run();
 }
