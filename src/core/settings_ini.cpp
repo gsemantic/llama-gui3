@@ -322,6 +322,8 @@ void Settings::load_gpu_settings(const IniParser::Document& doc) {
     set_from_ini(doc, "gpu", "main_gpu", gpu_settings_.main_gpu);
     set_from_ini(doc, "gpu", "no_op_offload", gpu_settings_.no_op_offload);
     set_from_ini(doc, "gpu", "no_kv_offload", gpu_settings_.no_kv_offload);
+    set_from_ini(doc, "gpu", "cpu_moe", gpu_settings_.cpu_moe);
+    set_from_ini(doc, "gpu", "n_cpu_moe", gpu_settings_.n_cpu_moe);
     set_from_ini(doc, "gpu", "no_warmup", gpu_settings_.no_warmup);
     set_from_ini(doc, "gpu", "mlock", gpu_settings_.mlock);
     set_from_ini(doc, "gpu", "no_mmap", gpu_settings_.no_mmap);
@@ -667,6 +669,8 @@ void Settings::save_gpu_settings(IniParser::Document& doc) const {
     add_to_ini(doc, "gpu", "main_gpu", gpu_settings_.main_gpu);
     add_to_ini(doc, "gpu", "no_op_offload", gpu_settings_.no_op_offload);
     add_to_ini(doc, "gpu", "no_kv_offload", gpu_settings_.no_kv_offload);
+    add_to_ini(doc, "gpu", "cpu_moe", gpu_settings_.cpu_moe);
+    add_to_ini(doc, "gpu", "n_cpu_moe", gpu_settings_.n_cpu_moe);
     add_to_ini(doc, "gpu", "no_warmup", gpu_settings_.no_warmup);
     add_to_ini(doc, "gpu", "mlock", gpu_settings_.mlock);
     add_to_ini(doc, "gpu", "no_mmap", gpu_settings_.no_mmap);

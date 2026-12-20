@@ -75,6 +75,52 @@ target_link_libraries(test_settings_snapshot PRIVATE core nlohmann_json::nlohman
 target_include_directories(test_settings_snapshot PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME SettingsSnapshot COMMAND test_settings_snapshot)
 
+# Сборка команды llama-server: потоки, affinity, GPU-offload, -ot, mlock.
+# Процесс не запускается: проверяются builders через test-access.
+add_executable(test_server_command core/test_server_command.cpp)
+target_link_libraries(test_server_command PRIVATE core)
+target_include_directories(test_server_command PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME ServerCommand COMMAND test_server_command)
+
+# Снимок железа: чистые парсеры /proc, NUMA, устройств и JSON-кэша.
+add_executable(test_system_probe core/test_system_probe.cpp)
+target_link_libraries(test_system_probe PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_system_probe PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME SystemProbe COMMAND test_system_probe)
+
+# GGUF-инспектор: метаданные, MoE-профиль и общий ридер chat template.
+add_executable(test_gguf_inspector core/test_gguf_inspector.cpp)
+target_link_libraries(test_gguf_inspector PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_gguf_inspector PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME GgufInspector COMMAND test_gguf_inspector)
+
+# Планировщик: раскладка весов/KV по VRAM и RAM, mlock, MoE, потоки.
+# Чистые правила на синтетических SystemProfile/ModelProfile.
+add_executable(test_hardware_planner core/test_hardware_planner.cpp)
+target_link_libraries(test_hardware_planner PRIVATE core)
+target_include_directories(test_hardware_planner PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME HardwarePlanner COMMAND test_hardware_planner)
+
+# Перенос рекомендации в Settings: diff «сейчас → рекомендуется» и применение.
+add_executable(test_hardware_profile core/test_hardware_profile.cpp)
+target_link_libraries(test_hardware_profile PRIVATE core)
+target_include_directories(test_hardware_profile PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME HardwareProfile COMMAND test_hardware_profile)
+
+# Агент-доктор: probe/plan/explain/apply поверх core-сервисов, без shell.
+add_executable(test_hardware_doctor_agent core/test_hardware_doctor_agent.cpp)
+target_link_libraries(test_hardware_doctor_agent PRIVATE
+    agent_core core nlohmann_json::nlohmann_json)
+target_include_directories(test_hardware_doctor_agent PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME HardwareDoctorAgent COMMAND test_hardware_doctor_agent)
+
+# Автоподбор: кандидаты из плана, скоринг, лучший, история JSONL, статистика.
+# Прогон инжектируется функцией — без llama-bench и без реальной модели.
+add_executable(test_autotuner core/test_autotuner.cpp)
+target_link_libraries(test_autotuner PRIVATE core nlohmann_json::nlohmann_json)
+target_include_directories(test_autotuner PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME Autotuner COMMAND test_autotuner)
+
 # Сборка конфига изображений: роль image важнее [image], но каталог и лимит
 # остаются пользовательскими.
 add_executable(test_image_config core/test_image_config.cpp)
@@ -467,6 +513,6 @@ add_test(NAME SiteParser COMMAND test_site_parser)
 
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j4
-    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_window_pinning test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser
+    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_window_pinning test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser test_server_command test_system_probe test_gguf_inspector test_hardware_planner test_hardware_profile test_hardware_doctor_agent test_autotuner
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

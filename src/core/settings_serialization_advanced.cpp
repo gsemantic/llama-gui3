@@ -88,6 +88,8 @@ void Settings::serializeGpuSettings(json& j) const {
         {"main_gpu", gpu_settings_.main_gpu},
         {"no_op_offload", gpu_settings_.no_op_offload},
         {"no_kv_offload", gpu_settings_.no_kv_offload},
+        {"cpu_moe", gpu_settings_.cpu_moe},
+        {"n_cpu_moe", gpu_settings_.n_cpu_moe},
         {"no_warmup", gpu_settings_.no_warmup},
         {"flash_attn", static_cast<int>(gpu_settings_.flash_attn)},
         {"defrag_thold", gpu_settings_.defrag_thold}
@@ -234,6 +236,8 @@ void Settings::deserializeGpuSettings(const json& j) {
         gpu_settings_.main_gpu = g.value("main_gpu", 0);
         gpu_settings_.no_op_offload = g.value("no_op_offload", false);
         gpu_settings_.no_kv_offload = g.value("no_kv_offload", false);
+        gpu_settings_.cpu_moe = g.value("cpu_moe", false);
+        gpu_settings_.n_cpu_moe = g.value("n_cpu_moe", 0);
         gpu_settings_.no_warmup = g.value("no_warmup", false);
         gpu_settings_.flash_attn = static_cast<GPUSettings::FlashAttention>(g.value("flash_attn", 0));
         gpu_settings_.defrag_thold = g.value("defrag_thold", 0.1f);

@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include "core/settings.h"
+#include "core/hardware_profile.h"
 
 namespace llama_gui {
 namespace ui {
@@ -36,6 +37,7 @@ public:
     enum class SettingsTab {
         GPU,
         Cache,
+        Hardware,
         SamplingBasic,
         SamplingAdvanced,
         Context,
@@ -59,7 +61,8 @@ public:
         
         if (already_open) {
             // Проверяем, та же ли это группа
-            if ((tab == SettingsTab::GPU || tab == SettingsTab::Cache) && gpu_hardware_expanded_) same_group = true;
+            if ((tab == SettingsTab::GPU || tab == SettingsTab::Cache ||
+                 tab == SettingsTab::Hardware) && gpu_hardware_expanded_) same_group = true;
             else if ((tab == SettingsTab::SamplingBasic || tab == SettingsTab::SamplingAdvanced || 
                       tab == SettingsTab::Context || tab == SettingsTab::RoPE) && sampling_generation_expanded_) same_group = true;
             else if ((tab == SettingsTab::ModelLoading || tab == SettingsTab::Batch || 
@@ -82,6 +85,7 @@ public:
             switch (tab) {
                 case SettingsTab::GPU:
                 case SettingsTab::Cache:
+                case SettingsTab::Hardware:
                     gpu_hardware_expanded_ = true;
                     break;
                 case SettingsTab::SamplingBasic:
@@ -121,6 +125,7 @@ private:
     // Отдельные вкладки настроек
     void render_gpu_tab();
     void render_cache_tab();
+    void render_hardware_tab();
     void render_sampling_basic_tab();
     void render_sampling_advanced_tab();
     void render_context_tab();
@@ -161,6 +166,11 @@ private:
 
     // Текущая выбранная вкладка
     SettingsTab current_tab_ = SettingsTab::GPU;
+
+    // Вкладка «Hardware»: проба запускается по кнопке, не каждый кадр.
+    llama_gui::core::HardwarePlan hardware_plan_;
+    bool hardware_plan_ready_ = false;
+    std::string hardware_status_;
 };
 
 } // namespace ui

@@ -123,6 +123,7 @@ set(CORE_SOURCES
     stemmer.cpp
     chat_cache_manager.cpp
     chat_template_manager.cpp
+    gguf_inspector.cpp
     config_manager.cpp
     document_parser.cpp
     embedding_generator.cpp
@@ -171,6 +172,10 @@ set(CORE_SOURCES
     state_manager.cpp
     context_monitor.cpp
     context_compressor.cpp
+    system_probe.cpp
+    hardware_planner.cpp
+    hardware_profile.cpp
+    autotuner.cpp
     ast_parser.cpp
     ast_parser_languages.cpp
     streaming_generator.cpp

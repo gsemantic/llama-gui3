@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ============================================================================
 set(VERSION_MAJOR 0)
 set(VERSION_MINOR 1)
-set(VERSION_PATCH 111)
+set(VERSION_PATCH 112)
 set(VERSION_SUFFIX "alpha.2")
 set(VERSION_CODENAME "Archimedes")
 
@@ -395,6 +395,8 @@ set(AGENT_SOURCES
     src/agents/todowrite_agent.cpp
     # User interaction (Phase 3)
     src/agents/question_agent.cpp
+    # Hardware diagnostics
+    src/agents/hardware_doctor_agent.cpp
 )
 
 set(AGENT_HEADERS
@@ -427,12 +429,14 @@ set(AGENT_HEADERS
     include/agents/todowrite_agent.h
     # User interaction (Phase 3)
     include/agents/question_agent.h
+    # Hardware diagnostics
+    include/agents/hardware_doctor_agent.h
 )
 
 # Создаём статическую библиотеку ядра агентов
 add_library(agent_core STATIC ${AGENT_SOURCES} ${AGENT_HEADERS})
 target_include_directories(agent_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(agent_core PRIVATE nlohmann_json::nlohmann_json headless_browser site_parser)
+target_link_libraries(agent_core PRIVATE nlohmann_json::nlohmann_json headless_browser site_parser core)
 
 # ============================================================================
 # Create the main executable with all sources

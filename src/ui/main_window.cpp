@@ -31,6 +31,7 @@
 #include "agents/todowrite_agent.h"
 // User interaction (Phase 3)
 #include "agents/question_agent.h"
+#include "agents/hardware_doctor_agent.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1787,6 +1788,11 @@ void MainWindow::initialize_agent_system() {
     agent_registry_.register_agent(std::make_unique<agents::TodoWriteAgent>(), true);
     // User interaction (Phase 3)
     agent_registry_.register_agent(std::make_unique<agents::QuestionAgent>(), true);
+
+    // Hardware doctor: проба железа, план и объяснение моделью.
+    auto hardware_doctor = std::make_unique<agents::HardwareDoctorAgent>();
+    hardware_doctor->set_settings(&settings_);
+    agent_registry_.register_agent(std::move(hardware_doctor), true);
 
     // Restrict file agents to the project directory (cwd by default)
     agent_context_.set_project_root(std::filesystem::current_path().string());

@@ -60,6 +60,16 @@ struct GPUSettings {
     
     /// Не выгружать KV кэш (-nkvo, --no-kv-offload)
     bool no_kv_offload = false;
+
+    // =========================================================================
+    // MoE placement (раскладка экспертов)
+    // =========================================================================
+
+    /// Держать все MoE-веса на CPU (-cmoe, --cpu-moe)
+    bool cpu_moe = false;
+
+    /// Держать MoE-веса первых N слоёв на CPU (-ncmoe, --n-cpu-moe)
+    int n_cpu_moe = 0;
     
     /// Не выполнять прогрев (--no-warmup)
     bool no_warmup = false;
@@ -103,6 +113,7 @@ struct GPUSettings {
         if (n_gpu_layers < 0) return false;
         if (n_gpu_layers_draft < -1) return false;
         if (main_gpu < 0) return false;
+        if (n_cpu_moe < 0) return false;
         if (defrag_thold < 0.0f || defrag_thold > 1.0f) return false;
         return true;
     }

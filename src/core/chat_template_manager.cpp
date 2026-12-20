@@ -1,4 +1,5 @@
 #include "../include/core/chat_template_manager.h"
+#include "../include/core/gguf_inspector.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -123,139 +124,28 @@ ChatTemplateResult ChatTemplateManager::extract_from_gguf(const std::string& mod
         return cache_it->second;
     }
 
-    // Проверка существования файла
+    // Отличаем «нет файла» от «файл битый»: сообщения об ошибке разные.
     std::ifstream file(model_path, std::ios::binary);
     if (!file.good()) {
         auto result = ChatTemplateResult::error("Model file not found: " + model_path);
         gguf_cache_[model_path] = result;
         return result;
     }
+    file.close();
 
-    // Чтение заголовка GGUF
-    // Формат: magic (4 bytes), version (4 bytes), tensor_count (8 bytes), kv_count (8 bytes)
-    char magic[4];
-    file.read(magic, 4);
-    if (!file.good() || magic[0] != 'G' || magic[1] != 'G' || magic[2] != 'U' || magic[3] != 'F') {
+    GgufReader reader;
+    if (!reader.open(model_path)) {
         auto result = ChatTemplateResult::error("Invalid GGUF file: " + model_path);
         gguf_cache_[model_path] = result;
         return result;
     }
 
-    uint32_t version;
-    file.read(reinterpret_cast<char*>(&version), 4);
-
-    uint64_t tensor_count, kv_count;
-    file.read(reinterpret_cast<char*>(&tensor_count), 8);
-    file.read(reinterpret_cast<char*>(&kv_count), 8);
-
-    // Чтение key-value пар
     std::string chat_template;
-    std::string model_name;
-
-    for (uint64_t i = 0; i < kv_count; ++i) {
-        // Чтение ключа
-        uint64_t key_len;
-        file.read(reinterpret_cast<char*>(&key_len), 8);
-        if (!file.good()) break;
-        
-        // Защита от слишком больших ключей
-        if (key_len > 1024) {
-            file.seekg(key_len, std::ios::cur);
-            continue;
-        }
-        
-        std::string key(key_len, '\0');
-        file.read(&key[0], key_len);
-
-        // Чтение типа значения
-        uint32_t value_type;
-        file.read(reinterpret_cast<char*>(&value_type), 4);
-
-        // Чтение значения в зависимости от типа
-        // GGUF типы: 0=UINT8, 1=INT8, 2=UINT16, 3=INT16, 4=UINT32, 5=INT32, 6=FLOAT32, 7=BOOL, 8=STRING, 9=ARRAY, 10=UINT64, 11=INT64, 12=FLOAT64
-        if (value_type == 8) { // GGUF_TYPE_STRING = 8 (не 1!)
-            uint64_t value_len;
-            file.read(reinterpret_cast<char*>(&value_len), 8);
-            
-            // Защита от слишком больших строк
-            if (value_len > 10 * 1024 * 1024) { // 10MB limit
-                file.seekg(value_len, std::ios::cur);
-                continue;
-            }
-            
-            std::string value(value_len, '\0');
-            file.read(&value[0], value_len);
-
-            if (key == "tokenizer.chat_template" || key == "chat_template") {
-                chat_template = value;
-            } else if (key == "general.name") {
-                model_name = value;
-            }
-        } else {
-            // Пропуск других типов
-            // GGUF типы: 0=UINT8, 1=INT8, 2=UINT16, 3=INT16, 4=UINT32, 5=INT32, 6=FLOAT32, 7=BOOL, 8=STRING, 9=ARRAY, 10=UINT64, 11=INT64, 12=FLOAT64
-            uint64_t skip_len = 0;
-            switch (value_type) {
-                case 0: case 1: case 7: // UINT8, INT8, BOOL
-                    skip_len = 1; 
-                    break;
-                case 2: case 3: // UINT16, INT16
-                    skip_len = 2; 
-                    break;
-                case 4: case 5: case 6: // UINT32, INT32, FLOAT32
-                    skip_len = 4; 
-                    break;
-                case 10: case 11: case 12: // UINT64, INT64, FLOAT64
-                    skip_len = 8; 
-                    break;
-                case 9: { // ARRAY - требует специальной обработки
-                    // Читаем тип элементов (4 bytes) и количество элементов (8 bytes)
-                    uint32_t element_type;
-                    file.read(reinterpret_cast<char*>(&element_type), 4);
-                    
-                    uint64_t n_elements;
-                    file.read(reinterpret_cast<char*>(&n_elements), 8);
-                    
-                    // Теперь пропускаем сами элементы
-                    uint64_t element_size = 0;
-                    switch (element_type) {
-                        case 0: case 1: case 7: element_size = 1; break;
-                        case 2: case 3: element_size = 2; break;
-                        case 4: case 5: case 6: element_size = 4; break;
-                        case 10: case 11: case 12: element_size = 8; break;
-                        case 8: { // STRING - каждый элемент имеет длину
-                            // Для массива строк нужно читать каждую строку отдельно
-                            for (uint64_t j = 0; j < n_elements; ++j) {
-                                uint64_t str_len;
-                                file.read(reinterpret_cast<char*>(&str_len), 8);
-                                if (str_len <= 10 * 1024 * 1024) {
-                                    file.seekg(str_len, std::ios::cur);
-                                }
-                            }
-                            element_size = 0; // Уже пропустили
-                            break;
-                        }
-                        default: break;
-                    }
-                    
-                    if (element_size > 0 && n_elements > 0) {
-                        skip_len = element_size * n_elements;
-                    } else {
-                        skip_len = 0; // Уже обработано в случае STRING
-                    }
-                    break;
-                }
-                default: 
-                    skip_len = 0; 
-                    break;
-            }
-            if (skip_len > 0) {
-                file.seekg(skip_len, std::ios::cur);
-            }
-        }
+    if (!reader.get_string("tokenizer.chat_template", chat_template)) {
+        reader.get_string("chat_template", chat_template);
     }
-
-    file.close();
+    std::string model_name;
+    reader.get_string("general.name", model_name);
 
     ChatTemplateResult result;
     if (!chat_template.empty()) {

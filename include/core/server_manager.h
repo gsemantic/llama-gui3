@@ -126,6 +126,9 @@ private:
 
     bool kill_server_process(bool blocking = false);
     std::string check_http_status(const std::string& url) const;
+
+    // Доступ к сборке команды из юнит-тестов без раскрытия builders в API.
+    friend struct ServerCommandTestAccess;
 };
 
 } // namespace core

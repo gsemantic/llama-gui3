@@ -1,4 +1,5 @@
 #include "../include/ui/advanced_settings_dialog.h"
+#include "../include/core/autotuner.h"
 #include "../include/ui/localization_manager.h"
 #include "../external/imgui/imgui.h"
 #include <iostream>
@@ -125,6 +126,12 @@ void AdvancedSettingsDialog::render_gpu_hardware_group() {
         if (ImGui::BeginTabItem("Cache", nullptr)) {
             current_tab_ = SettingsTab::Cache;
             render_cache_tab();
+            ImGui::EndTabItem();
+        }
+
+        if (ImGui::BeginTabItem("Hardware", nullptr)) {
+            current_tab_ = SettingsTab::Hardware;
+            render_hardware_tab();
             ImGui::EndTabItem();
         }
 
@@ -273,6 +280,170 @@ void AdvancedSettingsDialog::render_cache_tab() {
     
     ImGui::Text("Cache type V: %d", static_cast<int>(cache.cache_type_v));
     HelpMarker("Cache type for V tensors");
+}
+
+void AdvancedSettingsDialog::render_hardware_tab() {
+    ImGui::Text("Hardware & Profile");
+    ImGui::TextDisabled("Probe this machine, inspect the model and propose llama-server settings.");
+    ImGui::Spacing();
+
+    if (ImGui::Button("Probe && Plan")) {
+        hardware_plan_ = llama_gui::core::build_hardware_plan(settings_);
+        hardware_plan_ready_ = true;
+        hardware_status_ = hardware_plan_.model.valid()
+            ? "Plan ready"
+            : "System probed, but the model is not set or not readable";
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load cached probe")) {
+        if (llama_gui::core::load_hardware_profile(hardware_plan_.system)) {
+            hardware_plan_.recommendation =
+                llama_gui::core::plan_hardware(hardware_plan_.system, hardware_plan_.model);
+            hardware_plan_ready_ = true;
+            hardware_status_ = "Cached system probe loaded";
+        } else {
+            hardware_status_ = "No cached probe found";
+        }
+    }
+    if (!hardware_status_.empty()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", hardware_status_.c_str());
+    }
+
+    if (!hardware_plan_ready_) {
+        return;
+    }
+
+    const auto& system = hardware_plan_.system;
+    const auto& model = hardware_plan_.model;
+    const auto& recommendation = hardware_plan_.recommendation;
+
+    if (ImGui::CollapsingHeader("System", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BulletText("CPU: %s",
+                          system.cpu.model.empty() ? "unknown" : system.cpu.model.c_str());
+        ImGui::BulletText("Cores: %d physical / %d logical, NUMA nodes: %d",
+                          system.cpu.physical_cores, system.cpu.logical_cores,
+                          system.cpu.numa_nodes);
+
+        std::string memory = "RAM: " + std::to_string(system.memory.available_mb) +
+            " MiB available of " + std::to_string(system.memory.total_mb) + " MiB";
+        if (system.memory.swap_total_mb > 0) {
+            memory += ", swap " + std::to_string(system.memory.swap_free_mb) +
+                "/" + std::to_string(system.memory.swap_total_mb) + " MiB";
+        }
+        ImGui::BulletText("%s", memory.c_str());
+
+        const std::string memlock = system.memory.memlock_unlimited
+            ? "Memlock limit: unlimited"
+            : "Memlock limit: " + std::to_string(system.memory.memlock_limit_kb) + " KiB";
+        ImGui::BulletText("%s", memlock.c_str());
+
+        for (const auto& gpu : system.gpus) {
+            const std::string text = "GPU " + gpu.backend + ": " + gpu.name + " (" +
+                std::to_string(gpu.vram_free_mb) + " / " +
+                std::to_string(gpu.vram_total_mb) + " MiB free)";
+            ImGui::BulletText("%s", text.c_str());
+        }
+        if (system.gpus.empty()) {
+            ImGui::BulletText("GPU: none");
+        }
+        for (const auto& disk : system.disks) {
+            const std::string text = "Disk " + disk.path + ": " +
+                std::to_string(disk.free_gb) + " / " + std::to_string(disk.total_gb) +
+                " GiB free" + (disk.rotational ? " (HDD)" : " (SSD)");
+            ImGui::BulletText("%s", text.c_str());
+        }
+    }
+
+    if (model.valid() && ImGui::CollapsingHeader("Model", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BulletText("Name: %s",
+                          model.name.empty() ? model.path.c_str() : model.name.c_str());
+        ImGui::BulletText("Architecture: %s",
+                          model.architecture.empty() ? "unknown" : model.architecture.c_str());
+        ImGui::BulletText("Layers: %d, experts: %d (used %d), heads: %d (KV %d)",
+                          model.n_layer, model.n_expert, model.n_expert_used,
+                          model.n_head, model.n_head_kv);
+        const std::string weights = "Weights: " +
+            std::to_string(model.tensor_bytes / (1024 * 1024)) + " MiB, experts " +
+            std::to_string(model.expert_bytes / (1024 * 1024)) + " MiB";
+        ImGui::BulletText("%s", weights.c_str());
+    }
+
+    if (ImGui::CollapsingHeader("Recommendation", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto diff =
+            llama_gui::core::diff_hardware_recommendation(recommendation, settings_);
+        int changes = 0;
+        for (const auto& entry : diff) {
+            if (entry.applies) {
+                ++changes;
+            }
+        }
+        ImGui::TextDisabled("%d change(s) suggested", changes);
+
+        if (ImGui::BeginTable("HardwareDiff", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                              ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("Setting");
+            ImGui::TableSetupColumn("Now");
+            ImGui::TableSetupColumn("Recommended");
+            ImGui::TableHeadersRow();
+
+            for (const auto& entry : diff) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(entry.label.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(entry.current.c_str());
+                ImGui::TableNextColumn();
+                if (entry.applies) {
+                    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "%s",
+                                       entry.recommended.c_str());
+                } else {
+                    ImGui::TextDisabled("%s", entry.recommended.c_str());
+                }
+            }
+            ImGui::EndTable();
+        }
+
+        ImGui::Spacing();
+        for (const auto& warning : recommendation.warnings) {
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "! %s", warning.c_str());
+        }
+        for (const auto& note : recommendation.notes) {
+            ImGui::TextDisabled("- %s", note.c_str());
+        }
+
+        ImGui::Spacing();
+        if (ImGui::Button("Apply recommendation")) {
+            llama_gui::core::apply_hardware_recommendation(recommendation, settings_);
+            settings_modified_ = true;
+            hardware_status_ = "Recommendation applied to the settings";
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Saved with the profile by Save/Apply.");
+    }
+
+    if (ImGui::CollapsingHeader("Autotune candidates")) {
+        const auto tune = llama_gui::core::make_autotune_plan(hardware_plan_);
+        ImGui::TextDisabled(
+            "Configurations to measure with llama-bench; the best one is applied "
+            "to the profile.");
+        for (const auto& candidate : tune.candidates) {
+            std::string moe = "GPU";
+            if (candidate.cpu_moe) {
+                moe = "all CPU";
+            } else if (candidate.n_cpu_moe > 0) {
+                moe = std::to_string(candidate.n_cpu_moe) + " layers CPU";
+            }
+            const std::string text = candidate.label + ": ngl=" +
+                std::to_string(candidate.n_gpu_layers) + ", threads=" +
+                std::to_string(candidate.threads) + "/" +
+                std::to_string(candidate.threads_batch) + ", MoE=" + moe +
+                ", mlock=" + (candidate.mlock ? "on" : "off") + ", KV=" +
+                candidate.cache_type_k;
+            ImGui::BulletText("%s", text.c_str());
+        }
+    }
 }
 
 void AdvancedSettingsDialog::render_sampling_basic_tab() {
