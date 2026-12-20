@@ -20,6 +20,12 @@ struct ServerCommandTestAccess {
     static std::string cache(const ServerManager& m) { return m.build_cache_args(); }
     static std::string server(const ServerManager& m) { return m.build_server_args(); }
     static std::string advanced(const ServerManager& m) { return m.build_advanced_args(); }
+
+    // Подменить набор возможностей без запуска сервера.
+    static void set_capabilities(ServerManager& m, const ServerCapabilities& caps) {
+        m.capabilities_ = caps;
+        m.capabilities_detected_ = true;
+    }
 };
 
 } // namespace core
@@ -197,6 +203,39 @@ void test_cache_falls_back_to_server_runtime() {
     TEST_ASSERT_TRUE(contains(cache, " --slot-save-path /tmp/runtime-kv"));
 }
 
+// Неизвестный флаг серверу не передаётся: иначе он не стартует.
+void test_unsupported_flags_are_omitted() {
+    Settings s;
+    s.gpu().n_cpu_moe = 4;
+    s.gpu().flash_attn = GPUSettings::FlashAttention::Enabled;
+    s.batch().threads = 8;
+
+    ServerManager m(s);
+    // Помощь знает только потоки и flash-attn как простой флаг.
+    ServerCommandTestAccess::set_capabilities(
+        m, ServerCapabilities::parse_help("--threads N\n-fa, --flash-attn\n"));
+
+    const std::string gpu = ServerCommandTestAccess::gpu(m);
+    TEST_ASSERT_FALSE(contains(gpu, " --n-cpu-moe"));
+    TEST_ASSERT_TRUE(contains(gpu, " --flash-attn"));
+    TEST_ASSERT_FALSE(contains(gpu, " --flash-attn on"));
+
+    const std::string batch = ServerCommandTestAccess::batch(m);
+    TEST_ASSERT_TRUE(contains(batch, " --threads 8"));
+}
+
+// Новая сборка принимает у -fa значение on|off, старая — нет.
+void test_flash_attn_value_semantics() {
+    Settings s;
+    s.gpu().flash_attn = GPUSettings::FlashAttention::Disabled;
+    ServerManager m(s);
+    ServerCommandTestAccess::set_capabilities(
+        m, ServerCapabilities::parse_help("--flash-attn [on|off|auto]\n"));
+
+    TEST_ASSERT_TRUE(contains(ServerCommandTestAccess::gpu(m),
+                              " --flash-attn off"));
+}
+
 // mlock/mmap остаются в advanced-группе.
 void test_mlock_and_mmap_are_passed() {
     Settings s;
@@ -250,6 +289,8 @@ int main() {
     REGISTER_TEST(test_tensor_override_is_passed);
     REGISTER_TEST(test_cache_settings_are_passed_once);
     REGISTER_TEST(test_cache_falls_back_to_server_runtime);
+    REGISTER_TEST(test_unsupported_flags_are_omitted);
+    REGISTER_TEST(test_flash_attn_value_semantics);
     REGISTER_TEST(test_mlock_and_mmap_are_passed);
     REGISTER_TEST(test_server_runtime_flags_are_passed);
     REGISTER_TEST(test_model_device_and_mmproj_offload);

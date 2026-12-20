@@ -3,6 +3,7 @@
 #include "../../include/core/chat_template_manager.h"
 #include <iostream>
 #include <sstream>
+#include <cstdio>
 #include <thread>
 #include <chrono>
 #include <csignal>
@@ -70,6 +71,9 @@ bool ServerManager::start_server() {
         return false;
     }
 
+    // Набор флагов узнаём до сборки команды: версия сервера живёт отдельно.
+    detect_server_capabilities();
+
     shutting_down_ = false;
     server_running_ = true;
 
@@ -119,6 +123,34 @@ bool ServerManager::restart_server() {
 
 bool ServerManager::is_server_running() const {
     return server_running_;
+}
+
+void ServerManager::detect_server_capabilities() {
+    if (capabilities_detected_) {
+        return;
+    }
+    capabilities_detected_ = true;
+    // По умолчанию не отнимаем настройки: помощь может быть недоступна.
+    capabilities_ = ServerCapabilities::all();
+
+    const std::string command = "'" + server_binary_path_ + "' --help 2>&1";
+    FILE* pipe = popen(command.c_str(), "r");
+    if (!pipe) {
+        return;
+    }
+    std::string help;
+    char buffer[512];
+    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        help += buffer;
+    }
+    pclose(pipe);
+    if (!help.empty()) {
+        capabilities_ = ServerCapabilities::parse_help(help);
+    }
+}
+
+bool ServerManager::supports(const std::string& flag) const {
+    return capabilities_.supports(flag);
 }
 
 bool ServerManager::is_server_ready() const {
@@ -374,7 +406,8 @@ std::string ServerManager::build_model_args() const {
     if (!settings_.model_loading().mmproj.empty()) {
         args << " --mmproj " << settings_.model_loading().mmproj;
     }
-    if (settings_.model_loading().no_mmproj_offload) {
+    if (settings_.model_loading().no_mmproj_offload &&
+        supports("--no-mmproj-offload")) {
         args << " --no-mmproj-offload";
     }
     if (!settings_.model_loading().device.empty()) {
@@ -396,34 +429,40 @@ std::string ServerManager::build_gpu_args() const {
     }
     // Дефолт llama-server совпадает с дефолтом настроек, поэтому явно
     // передаём только отличие.
-    if (gpu.split_mode != GPUSettings::SplitMode::Layer) {
+    if (gpu.split_mode != GPUSettings::SplitMode::Layer &&
+        supports("--split-mode")) {
         args << " --split-mode " << gpu.get_split_mode_string();
     }
-    if (gpu.main_gpu != 0) {
+    if (gpu.main_gpu != 0 && supports("--main-gpu")) {
         args << " --main-gpu " << gpu.main_gpu;
     }
-    if (gpu.no_kv_offload) {
+    if (gpu.no_kv_offload && supports("--no-kv-offload")) {
         args << " --no-kv-offload";
     }
     // Взаимоисключающие флаги: --cpu-moe уже означает «все эксперты на CPU».
-    if (gpu.cpu_moe) {
+    if (gpu.cpu_moe && supports("--cpu-moe")) {
         args << " --cpu-moe";
-    } else if (gpu.n_cpu_moe > 0) {
+    } else if (gpu.n_cpu_moe > 0 && supports("--n-cpu-moe")) {
         args << " --n-cpu-moe " << gpu.n_cpu_moe;
     }
-    if (gpu.no_op_offload) {
+    if (gpu.no_op_offload && supports("--no-op-offload")) {
         args << " --no-op-offload";
     }
-    if (gpu.no_warmup) {
+    if (gpu.no_warmup && supports("--no-warmup")) {
         args << " --no-warmup";
     }
-    // Значение -fa зависит от версии llama-server: в b7472 это on|off|auto.
-    if (gpu.flash_attn == GPUSettings::FlashAttention::Enabled) {
-        args << " --flash-attn on";
-    } else if (gpu.flash_attn == GPUSettings::FlashAttention::Disabled) {
-        args << " --flash-attn off";
+    // Значение -fa зависит от версии llama-server: в b7472 это on|off|auto,
+    // в старых сборках это просто флаг.
+    if (supports("--flash-attn")) {
+        const bool takes_value = capabilities_.flash_attn_takes_value();
+        if (gpu.flash_attn == GPUSettings::FlashAttention::Enabled) {
+            args << (takes_value ? " --flash-attn on" : " --flash-attn");
+        } else if (gpu.flash_attn == GPUSettings::FlashAttention::Disabled &&
+                   takes_value) {
+            args << " --flash-attn off";
+        }
     }
-    if (gpu.defrag_thold != 0.1f) {
+    if (gpu.defrag_thold != 0.1f && supports("--defrag-thold")) {
         args << " --defrag-thold " << gpu.defrag_thold;
     }
 
@@ -445,50 +484,50 @@ std::string ServerManager::build_batch_args() const {
     }
 
     // Потоки CPU: -1 = пусть решает llama.cpp, флаг тогда не нужен.
-    if (batch.threads != -1) {
+    if (batch.threads != -1 && supports("--threads")) {
         args << " --threads " << batch.threads;
     }
-    if (batch.threads_batch != -1) {
+    if (batch.threads_batch != -1 && supports("--threads-batch")) {
         args << " --threads-batch " << batch.threads_batch;
     }
 
-    if (!batch.cpu_mask.empty()) {
+    if (!batch.cpu_mask.empty() && supports("--cpu-mask")) {
         args << " --cpu-mask " << batch.cpu_mask;
     }
-    if (!batch.cpu_range.empty()) {
+    if (!batch.cpu_range.empty() && supports("--cpu-range")) {
         args << " --cpu-range " << batch.cpu_range;
     }
-    if (batch.cpu_strict) {
+    if (batch.cpu_strict && supports("--cpu-strict")) {
         args << " --cpu-strict 1";
     }
-    if (batch.priority != 0) {
+    if (batch.priority != 0 && supports("--prio")) {
         args << " --prio " << batch.priority;
     }
-    if (batch.poll_level != 50) {
+    if (batch.poll_level != 50 && supports("--poll")) {
         args << " --poll " << batch.poll_level;
     }
 
-    if (!batch.cpu_mask_batch.empty()) {
+    if (!batch.cpu_mask_batch.empty() && supports("--cpu-mask-batch")) {
         args << " --cpu-mask-batch " << batch.cpu_mask_batch;
     }
-    if (!batch.cpu_range_batch.empty()) {
+    if (!batch.cpu_range_batch.empty() && supports("--cpu-range-batch")) {
         args << " --cpu-range-batch " << batch.cpu_range_batch;
     }
-    if (batch.cpu_strict_batch) {
+    if (batch.cpu_strict_batch && supports("--cpu-strict-batch")) {
         args << " --cpu-strict-batch 1";
     }
-    if (batch.priority_batch != 0) {
+    if (batch.priority_batch != 0 && supports("--prio-batch")) {
         args << " --prio-batch " << batch.priority_batch;
     }
-    if (batch.poll_batch != 50) {
+    if (batch.poll_batch != 50 && supports("--poll-batch")) {
         args << " --poll-batch " << batch.poll_batch;
     }
 
     // Непрерывный батчинг у сервера включён по умолчанию.
-    if (!batch.cont_batching) {
+    if (!batch.cont_batching && supports("--no-cont-batching")) {
         args << " --no-cont-batching";
     }
-    if (batch.no_perf) {
+    if (batch.no_perf && supports("--no-perf")) {
         args << " --no-perf";
     }
 
@@ -534,32 +573,33 @@ std::string ServerManager::build_cache_args() const {
     if (cache.cache_type_v != CacheSettings::CacheType::F16) {
         args << " --cache-type-v " << format_cache_type(cache.cache_type_v);
     }
-    if (!cache.cache_prompt) {
+    if (!cache.cache_prompt && supports("--no-cache-prompt")) {
         args << " --no-cache-prompt";
     }
 
     // [cache] и [server_runtime] исторически дублируют эти поля. Пока дубли
     // не убраны, отдаём серверу ровно один флаг: приоритет у [cache].
     int cache_reuse = cache.cache_reuse != 0 ? cache.cache_reuse : runtime.cache_reuse;
-    if (cache_reuse != 0) {
+    if (cache_reuse != 0 && supports("--cache-reuse")) {
         args << " --cache-reuse " << cache_reuse;
     }
     std::string slot_save_path = !cache.slot_save_path.empty()
         ? cache.slot_save_path : runtime.slot_save_path;
-    if (!slot_save_path.empty()) {
+    if (!slot_save_path.empty() && supports("--slot-save-path")) {
         args << " --slot-save-path " << slot_save_path;
     }
 
-    if (cache.swa_full) {
+    if (cache.swa_full && supports("--swa-full")) {
         args << " --swa-full";
     }
-    if (cache.no_context_shift) {
+    if (cache.no_context_shift && supports("--no-context-shift")) {
         args << " --no-context-shift";
     }
-    if (!cache.slots_endpoint_enabled) {
+    if (!cache.slots_endpoint_enabled && supports("--no-slots")) {
         args << " --no-slots";
     }
-    if (cache.slot_prompt_similarity != 0.5f) {
+    if (cache.slot_prompt_similarity != 0.5f &&
+        supports("--slot-prompt-similarity")) {
         args << " --slot-prompt-similarity " << cache.slot_prompt_similarity;
     }
 
@@ -583,19 +623,19 @@ std::string ServerManager::build_server_args() const {
     // Host and port already in build_server_command
     // Потоки HTTP-обработчика: это НЕ --threads (потоки генерации, они в
     // build_batch_args).
-    if (runtime.threads_http != -1) {
+    if (runtime.threads_http != -1 && supports("--threads-http")) {
         args << " --threads-http " << runtime.threads_http;
     }
-    if (runtime.n_parallel != -1) {
+    if (runtime.n_parallel != -1 && supports("--parallel")) {
         args << " --parallel " << runtime.n_parallel;
     }
-    if (runtime.metrics_enabled) {
+    if (runtime.metrics_enabled && supports("--metrics")) {
         args << " --metrics";
     }
-    if (runtime.embeddings_mode) {
+    if (runtime.embeddings_mode && supports("--embeddings")) {
         args << " --embeddings";
     }
-    if (runtime.reranking_mode) {
+    if (runtime.reranking_mode && supports("--reranking")) {
         args << " --reranking";
     }
 
@@ -631,8 +671,10 @@ std::string ServerManager::build_advanced_args() const {
     }
     // -ot повторяется на каждое переопределение, формат "шаблон=буфер".
     // Пробелы в шаблоне недопустимы: команда режется по пробелам перед execvp.
-    for (const auto& ov : settings_.tensor_override().overrides) {
-        args << " -ot " << ov.pattern << "=" << ov.buffer_type;
+    if (supports("--override-tensor")) {
+        for (const auto& ov : settings_.tensor_override().overrides) {
+            args << " -ot " << ov.pattern << "=" << ov.buffer_type;
+        }
     }
 
     return args.str();

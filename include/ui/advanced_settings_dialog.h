@@ -1,10 +1,14 @@
 #pragma once
 
-#include <string>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
 #include <vector>
 #include "core/settings.h"
 #include "core/hardware_profile.h"
+#include "core/autotuner.h"
 
 namespace llama_gui {
 namespace ui {
@@ -126,6 +130,13 @@ private:
     void render_gpu_tab();
     void render_cache_tab();
     void render_hardware_tab();
+    void render_autotune_section();
+
+    // Автоподбор: llama-bench крутится в фоновом потоке, UI читает
+    // результаты под мьютексом.
+    void start_autotune();
+    void stop_autotune();
+    void join_autotune_thread();
     void render_sampling_basic_tab();
     void render_sampling_advanced_tab();
     void render_context_tab();
@@ -171,6 +182,13 @@ private:
     llama_gui::core::HardwarePlan hardware_plan_;
     bool hardware_plan_ready_ = false;
     std::string hardware_status_;
+
+    // Автоподбор в фоне.
+    std::thread autotune_thread_;
+    std::atomic<bool> autotune_running_{false};
+    std::atomic<bool> autotune_cancel_{false};
+    std::mutex autotune_mutex_;
+    std::vector<llama_gui::core::AutotuneResult> autotune_results_;
 };
 
 } // namespace ui

@@ -102,6 +102,7 @@ set(CORE_SOURCES
     cloud_proxy.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../src/bench/profile_adapter.cpp
     server_manager.cpp
+    server_capabilities.cpp
     model_manager.cpp
     rag_manager_core.cpp
     rag_manager_cache.cpp

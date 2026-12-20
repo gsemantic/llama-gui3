@@ -322,19 +322,36 @@ std::string LlamaBenchRunner::buildCommandLine(const BenchTestParams& params, in
 
     // Дополнительные опции
     if (params.flash_attn) {
-        cmd << " -fa " << 1;
+        cmd << " -fa on";
     }
     if (params.embeddings) {
-        cmd << " -embd " << 1;
+        cmd << " -embd 1";
     }
-    if (!params.mmap) {
-        cmd << " -mmp " << 0;
+    // В новых сборках -mmp заменён на режим загрузки -lm.
+    if (params.mlock && params.mmap) {
+        cmd << " -lm mmap+mlock";
+    } else if (params.mlock) {
+        cmd << " -lm mlock";
+    } else if (!params.mmap) {
+        cmd << " -lm none";
     }
     if (params.main_gpu != 0) {
         cmd << " -mg " << params.main_gpu;
     }
     if (params.split_mode != 1) {
         cmd << " -sm " << params.split_mode;
+    }
+    if (params.cpu_moe) {
+        cmd << " --cpu-moe";
+    }
+    if (params.n_cpu_moe > 0) {
+        cmd << " -ncmoe " << params.n_cpu_moe;
+    }
+    if (params.no_kv_offload) {
+        cmd << " -nkvo 1";
+    }
+    if (!params.override_tensor.empty()) {
+        cmd << " -ot " << params.override_tensor;
     }
 
     // Формат вывода

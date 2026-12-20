@@ -15,7 +15,15 @@
 #include <thread>
 #include <utility>
 
-#if defined(__linux__) || defined(__unix__)
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+#elif defined(__linux__) || defined(__unix__)
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -52,8 +60,25 @@ std::string read_file(const std::string& path) {
     return content.str();
 }
 
+// popen/pclose различаются между Unix и Windows (_popen/_pclose).
+FILE* open_pipe(const std::string& command) {
+#if defined(_WIN32)
+    return _popen(command.c_str(), "r");
+#else
+    return popen(command.c_str(), "r");
+#endif
+}
+
+void close_pipe(FILE* pipe) {
+#if defined(_WIN32)
+    _pclose(pipe);
+#else
+    pclose(pipe);
+#endif
+}
+
 std::string run_command(const std::string& command) {
-    FILE* pipe = popen(command.c_str(), "r");
+    FILE* pipe = open_pipe(command);
     if (!pipe) {
         return "";
     }
@@ -62,7 +87,7 @@ std::string run_command(const std::string& command) {
     while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
         output += buffer;
     }
-    pclose(pipe);
+    close_pipe(pipe);
     return output;
 }
 
@@ -124,12 +149,21 @@ bool is_rotational(const std::string& path) {
 DiskInfo probe_disk(const std::string& path) {
     DiskInfo disk;
     disk.path = path;
+    const uint64_t gb = 1024ull * 1024ull * 1024ull;
 
-#if defined(__linux__) || defined(__unix__)
+#if defined(_WIN32)
+    ULARGE_INTEGER free_bytes;
+    ULARGE_INTEGER total_bytes;
+    ULARGE_INTEGER total_free;
+    if (GetDiskFreeSpaceExA(path.c_str(), &free_bytes, &total_bytes,
+                            &total_free)) {
+        disk.total_gb = total_bytes.QuadPart / gb;
+        disk.free_gb = free_bytes.QuadPart / gb;
+    }
+#elif defined(__linux__) || defined(__unix__)
     struct statvfs vfs;
     if (statvfs(path.c_str(), &vfs) == 0) {
         const uint64_t block = vfs.f_frsize > 0 ? vfs.f_frsize : vfs.f_bsize;
-        const uint64_t gb = 1024ull * 1024ull * 1024ull;
         disk.total_gb = static_cast<uint64_t>(vfs.f_blocks) * block / gb;
         disk.free_gb = static_cast<uint64_t>(vfs.f_bavail) * block / gb;
     }
@@ -139,6 +173,163 @@ DiskInfo probe_disk(const std::string& path) {
 #endif
 
     return disk;
+}
+
+// ============================================================================
+// Платформенные источники CPU и памяти
+// ============================================================================
+
+#if defined(_WIN32)
+
+CpuInfo probe_cpu_platform() {
+    CpuInfo cpu;
+    SYSTEM_INFO info;
+    GetNativeSystemInfo(&info);
+    cpu.logical_cores = static_cast<int>(info.dwNumberOfProcessors);
+
+    // Физические ядра: по одной записи RelationProcessorCore на ядро.
+    DWORD length = 0;
+    GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &length);
+    if (length > 0) {
+        std::vector<char> buffer(length);
+        if (GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(
+                    buffer.data()),
+                &length)) {
+            DWORD offset = 0;
+            while (offset < length) {
+                auto* entry =
+                    reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(
+                        buffer.data() + offset);
+                if (entry->Relationship == RelationProcessorCore) {
+                    ++cpu.physical_cores;
+                }
+                offset += entry->Size;
+            }
+        }
+    }
+    if (cpu.physical_cores <= 0) {
+        cpu.physical_cores = cpu.logical_cores;
+    }
+
+    ULONG highest = 0;
+    cpu.numa_nodes = GetNumaHighestNodeNumber(&highest)
+        ? static_cast<int>(highest) + 1 : 1;
+    return cpu;
+}
+
+MemoryInfo probe_memory_platform() {
+    MemoryInfo memory;
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) {
+        const uint64_t mb = 1024ull * 1024ull;
+        memory.total_mb = status.ullTotalPhys / mb;
+        memory.available_mb = status.ullAvailPhys / mb;
+        if (status.ullTotalPageFile > status.ullTotalPhys) {
+            memory.swap_total_mb =
+                (status.ullTotalPageFile - status.ullTotalPhys) / mb;
+        }
+        if (status.ullAvailPageFile > status.ullAvailPhys) {
+            memory.swap_free_mb =
+                (status.ullAvailPageFile - status.ullAvailPhys) / mb;
+        }
+    }
+    return memory;
+}
+
+#elif defined(__APPLE__)
+
+CpuInfo probe_cpu_platform() {
+    CpuInfo cpu;
+    int value = 0;
+    size_t size = sizeof(value);
+    if (sysctlbyname("hw.physicalcpu", &value, &size, nullptr, 0) == 0) {
+        cpu.physical_cores = value;
+    }
+    size = sizeof(value);
+    if (sysctlbyname("hw.logicalcpu", &value, &size, nullptr, 0) == 0) {
+        cpu.logical_cores = value;
+    }
+    char brand[256] = {0};
+    size = sizeof(brand);
+    if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0) {
+        cpu.model = brand;
+    }
+    cpu.numa_nodes = 1;
+    return cpu;
+}
+
+MemoryInfo probe_memory_platform() {
+    MemoryInfo memory;
+    uint64_t bytes = 0;
+    size_t size = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0) {
+        memory.total_mb = bytes / (1024 * 1024);
+    }
+    // Доступную RAM и swap у macOS берём через vm.swapusage для swap;
+    // available оставляем 0: планировщик тогда использует total.
+    struct xsw_usage swap;
+    size = sizeof(swap);
+    if (sysctlbyname("vm.swapusage", &swap, &size, nullptr, 0) == 0) {
+        memory.swap_total_mb = swap.xsu_total / (1024 * 1024);
+        memory.swap_free_mb = swap.xsu_avail / (1024 * 1024);
+    }
+    return memory;
+}
+
+#else // Linux и прочие Unix
+
+CpuInfo probe_cpu_platform() {
+    CpuInfo cpu = SystemProbe::parse_cpuinfo(read_file("/proc/cpuinfo"));
+#if defined(__linux__)
+    cpu.numa_nodes = count_numa_nodes();
+#endif
+    return cpu;
+}
+
+MemoryInfo probe_memory_platform() {
+    const std::string meminfo = read_file("/proc/meminfo");
+    if (!meminfo.empty()) {
+        return SystemProbe::parse_meminfo(meminfo);
+    }
+    // Фолбэк для Unix без /proc: объём физической памяти из sysconf.
+    MemoryInfo memory;
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size > 0) {
+        const long pages = sysconf(_SC_PHYS_PAGES);
+        if (pages > 0) {
+            memory.total_mb =
+                static_cast<uint64_t>(pages) * page_size / (1024 * 1024);
+        }
+        const long available = sysconf(_SC_AVPHYS_PAGES);
+        if (available > 0) {
+            memory.available_mb =
+                static_cast<uint64_t>(available) * page_size / (1024 * 1024);
+        }
+    }
+    return memory;
+}
+
+#endif
+
+MemoryInfo apply_memlock_limit(MemoryInfo memory) {
+#if defined(_WIN32)
+    // rlimit нет: VirtualLock ограничен рабочим набором процесса.
+    memory.memlock_unlimited = true;
+#else
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_MEMLOCK, &limit) == 0) {
+        if (limit.rlim_cur == RLIM_INFINITY) {
+            memory.memlock_unlimited = true;
+        } else {
+            memory.memlock_limit_kb =
+                static_cast<uint64_t>(limit.rlim_cur) / 1024;
+        }
+    }
+#endif
+    return memory;
 }
 
 std::vector<GpuInfo> probe_gpus(const std::string& llama_server_path) {
@@ -413,10 +604,7 @@ SystemProfile SystemProbe::probe(const std::string& model_path,
     SystemProfile profile;
 
     // --- CPU ---
-    profile.cpu = parse_cpuinfo(read_file("/proc/cpuinfo"));
-#if defined(__linux__)
-    profile.cpu.numa_nodes = count_numa_nodes();
-#endif
+    profile.cpu = probe_cpu_platform();
     if (profile.cpu.logical_cores <= 0) {
         profile.cpu.logical_cores =
             static_cast<int>(std::thread::hardware_concurrency());
@@ -429,19 +617,7 @@ SystemProfile SystemProbe::probe(const std::string& model_path,
     }
 
     // --- Память ---
-    profile.memory = parse_meminfo(read_file("/proc/meminfo"));
-
-#if defined(__linux__) || defined(__unix__)
-    struct rlimit limit;
-    if (getrlimit(RLIMIT_MEMLOCK, &limit) == 0) {
-        if (limit.rlim_cur == RLIM_INFINITY) {
-            profile.memory.memlock_unlimited = true;
-        } else {
-            profile.memory.memlock_limit_kb =
-                static_cast<uint64_t>(limit.rlim_cur) / 1024;
-        }
-    }
-#endif
+    profile.memory = apply_memlock_limit(probe_memory_platform());
 
     // --- GPU ---
     profile.gpus = probe_gpus(llama_server_path);

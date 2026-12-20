@@ -5,6 +5,7 @@
 #include <sstream>
 #include <iomanip>
 #include <algorithm>
+#include <cstdlib>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <fstream>
@@ -226,6 +227,37 @@ inline std::string extractFileNameWithoutExt(const std::string& path) {
 inline bool fileExists(const std::string& path) {
     std::ifstream file(path);
     return file.good();
+}
+
+/**
+ * @brief Найти llama-bench: сначала PATH, затем типовые места.
+ */
+inline std::string findLlamaBenchExecutable() {
+    const char* path_env = std::getenv("PATH");
+    if (path_env) {
+        std::istringstream iss(path_env);
+        std::string dir;
+        while (std::getline(iss, dir, ':')) {
+            const std::string candidate = dir + "/llama-bench";
+            if (fileExists(candidate)) {
+                return candidate;
+            }
+        }
+    }
+
+    const char* candidates[] = {
+        "./llama-bench",
+        "../llama-bench",
+        "../llama-b7472/llama-bench",
+        "/usr/local/bin/llama-bench",
+        "/usr/bin/llama-bench",
+    };
+    for (const char* candidate : candidates) {
+        if (fileExists(candidate)) {
+            return candidate;
+        }
+    }
+    return "";
 }
 
 /**

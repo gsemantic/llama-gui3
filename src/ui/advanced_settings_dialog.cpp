@@ -1,7 +1,12 @@
 #include "../include/ui/advanced_settings_dialog.h"
 #include "../include/core/autotuner.h"
+#include "../include/core/system_probe.h"
+#include "../include/bench/bench_common.h"
+#include "../include/bench/llama_bench_runner.h"
 #include "../include/ui/localization_manager.h"
 #include "../external/imgui/imgui.h"
+#include <chrono>
+#include <filesystem>
 #include <iostream>
 #include "../include/ui/input_text_context_menu.h"
 
@@ -11,7 +16,12 @@ namespace ui {
 AdvancedSettingsDialog::AdvancedSettingsDialog(Settings& settings)
     : settings_(settings) {}
 
-AdvancedSettingsDialog::~AdvancedSettingsDialog() = default;
+AdvancedSettingsDialog::~AdvancedSettingsDialog() {
+    autotune_cancel_ = true;
+    if (autotune_thread_.joinable()) {
+        autotune_thread_.join();
+    }
+}
 
 void AdvancedSettingsDialog::HelpMarker(const std::string& desc) {
     ImGui::TextDisabled("(?)");
@@ -443,6 +453,201 @@ void AdvancedSettingsDialog::render_hardware_tab() {
                 candidate.cache_type_k;
             ImGui::BulletText("%s", text.c_str());
         }
+    }
+
+    render_autotune_section();
+}
+
+void AdvancedSettingsDialog::render_autotune_section() {
+    join_autotune_thread();
+
+    if (!ImGui::CollapsingHeader("Autotune run")) {
+        return;
+    }
+
+    if (!autotune_running_) {
+        if (ImGui::Button("Run autotune")) {
+            start_autotune();
+        }
+    } else {
+        if (ImGui::Button("Cancel autotune")) {
+            stop_autotune();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("llama-bench is running in the background...");
+    }
+
+    std::lock_guard<std::mutex> lock(autotune_mutex_);
+    if (autotune_results_.empty()) {
+        return;
+    }
+
+    const int best = llama_gui::core::best_autotune_result(autotune_results_);
+    if (ImGui::BeginTable("AutotuneResults", 5,
+                          ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Candidate");
+        ImGui::TableSetupColumn("Gen TPS");
+        ImGui::TableSetupColumn("Prompt TPS");
+        ImGui::TableSetupColumn("TTFT, ms");
+        ImGui::TableSetupColumn("Score");
+        ImGui::TableHeadersRow();
+
+        for (size_t i = 0; i < autotune_results_.size(); ++i) {
+            const auto& result = autotune_results_[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (static_cast<int>(i) == best) {
+                ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "%s (best)",
+                                   result.candidate.label.c_str());
+            } else if (!result.measurement.success) {
+                ImGui::TextDisabled("%s (failed)", result.candidate.label.c_str());
+            } else {
+                ImGui::TextUnformatted(result.candidate.label.c_str());
+            }
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", result.measurement.gen_tps);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", result.measurement.prompt_tps);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.0f", result.measurement.ttft_ms);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", result.score);
+        }
+        ImGui::EndTable();
+    }
+
+    if (best >= 0 && !autotune_running_) {
+        if (ImGui::Button("Apply best candidate")) {
+            llama_gui::core::apply_autotune_candidate(
+                autotune_results_[best].candidate, settings_);
+            settings_modified_ = true;
+            hardware_status_ = "Best autotune candidate applied";
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Saved with the profile by Save/Apply.");
+    }
+}
+
+void AdvancedSettingsDialog::start_autotune() {
+    if (autotune_running_) {
+        return;
+    }
+
+    if (!hardware_plan_ready_) {
+        hardware_plan_ = llama_gui::core::build_hardware_plan(settings_);
+        hardware_plan_ready_ = true;
+    }
+
+    const std::string model_path = settings_.get_model_path();
+    if (model_path.empty()) {
+        hardware_status_ = "Set a model path before autotuning";
+        return;
+    }
+    const std::string bench_path =
+        llama_gui::bench::BenchCommon::findLlamaBenchExecutable();
+    if (bench_path.empty()) {
+        hardware_status_ = "llama-bench not found";
+        return;
+    }
+
+    join_autotune_thread();
+    {
+        std::lock_guard<std::mutex> lock(autotune_mutex_);
+        autotune_results_.clear();
+    }
+    autotune_cancel_ = false;
+    autotune_running_ = true;
+
+    const llama_gui::core::AutotunePlan plan =
+        llama_gui::core::make_autotune_plan(hardware_plan_);
+    const int batch_size = settings_.batch().batch_size;
+    const std::string history_path =
+        (std::filesystem::path(llama_gui::core::SystemProbe::default_cache_dir()) /
+         "autotune_history.jsonl").string();
+
+    autotune_thread_ = std::thread(
+        [this, plan, bench_path, model_path, batch_size, history_path]() {
+            llama_gui::bench::LlamaBenchRunner runner(bench_path);
+
+            for (const auto& candidate : plan.candidates) {
+                if (autotune_cancel_) {
+                    break;
+                }
+
+                // Короткий прогон: важно соотношение кандидатов, а не абсолют.
+                llama_gui::bench::BenchTestParams params;
+                params.model_path = model_path;
+                params.n_prompt = 128;
+                params.n_gen = 32;
+                params.batch_size = batch_size;
+                params.ubatch_size = 256;
+                params.threads = candidate.threads;
+                params.n_gpu_layers = candidate.n_gpu_layers;
+                params.cache_type_k = candidate.cache_type_k;
+                params.cache_type_v = candidate.cache_type_v;
+                params.repetitions = 1;
+                params.mlock = candidate.mlock;
+                params.cpu_moe = candidate.cpu_moe;
+                params.n_cpu_moe = candidate.n_cpu_moe;
+
+                llama_gui::core::AutotuneResult result;
+                result.candidate = candidate;
+
+                if (!runner.startTest(params)) {
+                    result.measurement.error = "failed to start llama-bench";
+                } else {
+                    while (runner.isRunning() && !autotune_cancel_) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    }
+                    if (autotune_cancel_) {
+                        runner.cancel();
+                        break;
+                    }
+                    const auto bench_result = runner.getResult();
+                    result.measurement.success =
+                        bench_result.status == llama_gui::bench::BenchStatus::Completed;
+                    result.measurement.gen_tps = bench_result.gen_tokens_per_sec;
+                    result.measurement.prompt_tps = bench_result.prompt_tokens_per_sec;
+                    result.measurement.ttft_ms = bench_result.ttft_ms;
+                    result.measurement.tokens_generated = params.n_gen;
+                    result.measurement.duration_ms =
+                        bench_result.duration_seconds * 1000.0;
+                    result.measurement.error = bench_result.error_message;
+                }
+                result.score =
+                    llama_gui::core::score_autotune_measurement(result.measurement);
+
+                {
+                    std::lock_guard<std::mutex> lock(autotune_mutex_);
+                    autotune_results_.push_back(result);
+                }
+                llama_gui::core::append_autotune_history(history_path, result, false);
+            }
+
+            // Лучший кандидат помечается в истории отдельной строкой.
+            std::vector<llama_gui::core::AutotuneResult> snapshot;
+            {
+                std::lock_guard<std::mutex> lock(autotune_mutex_);
+                snapshot = autotune_results_;
+            }
+            const int best = llama_gui::core::best_autotune_result(snapshot);
+            if (best >= 0) {
+                llama_gui::core::append_autotune_history(
+                    history_path, snapshot[best], true);
+            }
+
+            autotune_running_ = false;
+        });
+}
+
+void AdvancedSettingsDialog::stop_autotune() {
+    autotune_cancel_ = true;
+}
+
+void AdvancedSettingsDialog::join_autotune_thread() {
+    if (autotune_thread_.joinable() && !autotune_running_) {
+        autotune_thread_.join();
     }
 }
 

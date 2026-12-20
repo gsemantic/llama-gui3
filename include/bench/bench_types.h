@@ -90,11 +90,18 @@ struct BenchTestParams {
     float delay_seconds = 0.0f;  // задержка между тестами (--delay)
 
     // Дополнительные опции
-    bool flash_attn = false;   // Flash Attention (-fa)
+    bool flash_attn = false;   // Flash Attention (-fa on)
     bool embeddings = false;   // режим embeddings (-embd)
-    bool mmap = true;          // memory mapping (-mmp)
+    bool mmap = true;          // memory mapping (через -lm)
+    bool mlock = false;        // блокировать память (-lm ...+mlock)
     int main_gpu = 0;          // основной GPU (-mg)
     int split_mode = 1;        // режим разделения (-sm): 0=none, 1=layer, 2=row
+
+    // MoE-раскладка (те же флаги, что у llama-server)
+    bool cpu_moe = false;      // все эксперты на CPU (--cpu-moe)
+    int n_cpu_moe = 0;         // эксперты первых N слоёв на CPU (-ncmoe)
+    bool no_kv_offload = false; // KV-cache на CPU (-nkvo 1)
+    std::string override_tensor = "";  // -ot pattern=buffer
 
     // Конструктор по умолчанию
     BenchTestParams() = default;

@@ -11,6 +11,7 @@
 #include <sys/types.h>
 
 #include "core/settings.h"
+#include "core/server_capabilities.h"
 
 namespace llama_gui {
 namespace core {
@@ -46,7 +47,10 @@ public:
     void set_model_path(const std::string& model_path);
     void set_server_url(const std::string& url);
     void set_host_port(const std::string& host, int port);
-    void set_server_binary_path(const std::string& path) { server_binary_path_ = path; }
+    void set_server_binary_path(const std::string& path) {
+        server_binary_path_ = path;
+        capabilities_detected_ = false;
+    }
     std::string get_server_binary_path() const { return server_binary_path_; }
 
     // Callbacks
@@ -90,12 +94,20 @@ private:
     int server_port_;
     std::string server_binary_path_ = "llama-server";
 
+    // Возможности серверного бинарника: пустой набор = считаем, что умеет всё.
+    ServerCapabilities capabilities_;
+    bool capabilities_detected_ = false;
+
     // Pending settings for thread-safe updates
     mutable std::mutex settings_mutex_;
     std::optional<std::function<void(Settings&)>> pending_settings_;
     std::atomic<bool> settings_changed_{false};
 
     void server_thread_function();
+
+    /// Один раз прочитать `llama-server --help` и запомнить набор флагов.
+    void detect_server_capabilities();
+    bool supports(const std::string& flag) const;
 
     // =========================================================================
     // Categorized command builders (refactored from build_server_command)
