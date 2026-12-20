@@ -142,6 +142,28 @@ void test_parse_nvidia_smi() {
     TEST_ASSERT_EQUAL(gpus[1].vram_free_mb, static_cast<uint64_t>(11000));
 }
 
+// iGPU: отчёт о VRAM больше выделенного carve-out => память общая с RAM.
+void test_mark_shared_memory_apu() {
+    std::vector<GpuInfo> gpus = {{"Vulkan0", "AMD Radeon R5", 4211, 3927, false}};
+    SystemProbe::mark_shared_memory(gpus, 7398, 512);
+    TEST_ASSERT_TRUE(gpus[0].shared_memory);
+
+    // Дискретная карта: отчёт совпадает с выделенной VRAM.
+    std::vector<GpuInfo> dgpu = {{"CUDA0", "RTX 4060", 8188, 7000, false}};
+    SystemProbe::mark_shared_memory(dgpu, 16384, 8188);
+    TEST_ASSERT_FALSE(dgpu[0].shared_memory);
+
+    // Apple Silicon: Metal всегда unified memory.
+    std::vector<GpuInfo> metal = {{"Metal0", "Apple M2", 8000, 6000, false}};
+    SystemProbe::mark_shared_memory(metal, 16384, 0);
+    TEST_ASSERT_TRUE(metal[0].shared_memory);
+
+    // Без sysfs остаётся эвристика «VRAM сопоставима с RAM».
+    std::vector<GpuInfo> guessed = {{"Vulkan0", "Unknown", 8192, 8192, false}};
+    SystemProbe::mark_shared_memory(guessed, 16384, 0);
+    TEST_ASSERT_TRUE(guessed[0].shared_memory);
+}
+
 // Сводные helpers: потоки и суммарная VRAM.
 void test_profile_helpers() {
     SystemProfile profile;
@@ -155,6 +177,9 @@ void test_profile_helpers() {
     TEST_ASSERT_EQUAL(profile.total_vram_mb(), static_cast<uint64_t>(12000));
     TEST_ASSERT_EQUAL(profile.free_vram_mb(), static_cast<uint64_t>(7000));
     TEST_ASSERT_TRUE(profile.has_gpu());
+    TEST_ASSERT_FALSE(profile.has_shared_gpu());
+    profile.gpus[0].shared_memory = true;
+    TEST_ASSERT_TRUE(profile.has_shared_gpu());
 
     // Без физических ядер генерация идёт на логических.
     profile.cpu.physical_cores = 0;
@@ -170,7 +195,7 @@ void test_json_roundtrip() {
     SystemProfile profile;
     profile.cpu = {"Test CPU", 8, 16, 2, 3200};
     profile.memory = {16384, 8192, 4096, 2048, 64, false};
-    profile.gpus.push_back({"Vulkan0", "GPU (RADV)", 4211, 3899});
+    profile.gpus.push_back({"Vulkan0", "GPU (RADV)", 4211, 3899, true});
     profile.disks.push_back({"/home", 500, 200, true});
 
     SystemProfile loaded;
@@ -183,6 +208,7 @@ void test_json_roundtrip() {
     TEST_ASSERT_EQUAL(loaded.memory.memlock_limit_kb, static_cast<uint64_t>(64));
     TEST_ASSERT_EQUAL(loaded.gpus.size(), static_cast<size_t>(1));
     TEST_ASSERT_EQUAL(loaded.gpus[0].name, std::string("GPU (RADV)"));
+    TEST_ASSERT_TRUE(loaded.gpus[0].shared_memory);
     TEST_ASSERT_EQUAL(loaded.disks.size(), static_cast<size_t>(1));
     TEST_ASSERT_TRUE(loaded.disks[0].rotational);
 }
@@ -237,6 +263,7 @@ int main() {
     REGISTER_TEST(test_parse_meminfo_without_available);
     REGISTER_TEST(test_parse_list_devices);
     REGISTER_TEST(test_parse_nvidia_smi);
+    REGISTER_TEST(test_mark_shared_memory_apu);
     REGISTER_TEST(test_profile_helpers);
     REGISTER_TEST(test_json_roundtrip);
     REGISTER_TEST(test_invalid_json_is_rejected);

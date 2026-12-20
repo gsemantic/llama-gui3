@@ -43,6 +43,7 @@ struct GpuInfo {
     std::string name;           ///< Человеческое имя устройства
     uint64_t vram_total_mb = 0;  ///< Всего VRAM
     uint64_t vram_free_mb = 0;   ///< Свободно VRAM
+    bool shared_memory = false;  ///< VRAM берётся из системной RAM (iGPU/APU)
 };
 
 /**
@@ -66,6 +67,9 @@ struct SystemProfile {
     std::vector<DiskInfo> disks;
 
     bool has_gpu() const { return !gpus.empty(); }
+
+    /// Есть ли GPU с общей памятью: тогда VRAM и RAM нельзя суммировать.
+    bool has_shared_gpu() const;
 
     uint64_t total_vram_mb() const;
     uint64_t free_vram_mb() const;
@@ -104,6 +108,20 @@ public:
 
     /// Разбор вывода `nvidia-smi --query-gpu=name,memory.total,memory.free`.
     static std::vector<GpuInfo> parse_nvidia_smi(const std::string& output);
+
+    /**
+     * @brief Пометить GPU, чья «VRAM» на самом деле лежит в системной RAM.
+     *
+     * У iGPU/APU (и у Apple с unified memory) отчёт о VRAM не независим от
+     * RAM: планировщик обязан считать их одним бюджетом.
+     *
+     * @param gpus устройства из `--list-devices`/nvidia-smi
+     * @param system_ram_mb всего системной памяти
+     * @param dedicated_vram_mb выделенная VRAM из sysfs (0 = неизвестно)
+     */
+    static void mark_shared_memory(std::vector<GpuInfo>& gpus,
+                                   uint64_t system_ram_mb,
+                                   uint64_t dedicated_vram_mb = 0);
 
     // =========================================================================
     // Реальная проба

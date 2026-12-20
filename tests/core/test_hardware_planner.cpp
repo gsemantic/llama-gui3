@@ -219,6 +219,30 @@ void test_gpu_disabled_by_options() {
     TEST_ASSERT_EQUAL(rec.weights_ram_mb, static_cast<uint64_t>(4096));
 }
 
+// GPU с общей памятью (iGPU): VRAM и RAM — один пул. Бюджет VRAM не может
+// превышать остаток RAM, а mlock решается по всему footprint модели.
+void test_shared_gpu_memory_budget() {
+    SystemProfile system = make_system(8192, 4096, 0, true, 4096);
+    system.gpus[0].shared_memory = true;
+
+    const HardwareRecommendation rec =
+        plan_hardware(system, make_model(4, 0, 4096, 0));
+
+    // vram_budget = min(4096 - 512, 4096 - 1536) = 2560 MiB.
+    TEST_ASSERT_EQUAL(rec.n_gpu_layers, 2);
+    TEST_ASSERT_EQUAL(rec.weights_vram_mb, static_cast<uint64_t>(2048));
+    TEST_ASSERT_EQUAL(rec.weights_ram_mb, static_cast<uint64_t>(2048));
+    // Даже «VRAM»-часть живёт в RAM: 4096 MiB весов не влезают в 4096 доступных.
+    TEST_ASSERT_FALSE(rec.mlock);
+    TEST_ASSERT_TRUE(has_warning(rec, "общей памятью"));
+
+    // Для сравнения: та же машина с дискретной GPU mlock разрешает.
+    SystemProfile discrete = make_system(8192, 4096, 0, true, 4096);
+    const HardwareRecommendation drec =
+        plan_hardware(discrete, make_model(4, 0, 4096, 0));
+    TEST_ASSERT_TRUE(drec.mlock);
+}
+
 int main() {
     REGISTER_TEST(test_threads);
     REGISTER_TEST(test_dense_model_fits_vram);
@@ -232,5 +256,6 @@ int main() {
     REGISTER_TEST(test_kv_estimate);
     REGISTER_TEST(test_multi_gpu_split);
     REGISTER_TEST(test_gpu_disabled_by_options);
+    REGISTER_TEST(test_shared_gpu_memory_budget);
     return test::TestRunner::instance().run();
 }

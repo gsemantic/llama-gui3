@@ -1,8 +1,9 @@
 # Передача сессии: железо, MoE и профили
 
 **Дата:** 2026-12-20
-**Ветка:** `main`, последний коммит `1ba12b2` (hardware: probe, MoE-aware planner, autotuner and doctor agent)
-**Состояние:** H0–H8 плана выполнены; часть правок ещё не закоммичена.
+**Ветка:** `main`, последний коммит `24a77ea` (hardware: server capabilities, portable probe and autotune run)
+**Состояние:** H0–H8 плана выполнены; shared VRAM у iGPU учтён в текущей
+сессии (см. §3); правки этой сессии ещё не закоммичены.
 
 ---
 
@@ -31,14 +32,18 @@ ctest --test-dir build --output-on-failure -j4   # 53/53
 
 На момент передачи:
 
-- capability detection: `server_capabilities.*`, правки `server_manager.*`;
-- платформенный слой `system_probe.cpp` (Linux проверен; Win32/macOS ветки не собраны);
-- реальный прогон автоподбора: `bench_types.h`, `llama_bench_runner.cpp`,
-  `bench_common.h`, `advanced_settings_dialog.*`;
-- тест `tests/core/test_server_command.cpp`;
-- `docs/HARDWARE_PROFILE_PLAN.md`.
+- `system_probe.*`: `GpuInfo::shared_memory`, `SystemProfile::has_shared_gpu()`,
+  `SystemProbe::mark_shared_memory()`, проба выделенной VRAM из sysfs, поле в JSON;
+- `hardware_planner.cpp`: единый бюджет RAM+VRAM для iGPU, mlock по полному
+  footprint, предупреждение;
+- `hardware_profile.cpp`, `advanced_settings_dialog.cpp`: пометка
+  «shared with RAM» в отчёте и на вкладке Hardware;
+- тесты: `test_mark_shared_memory_apu`, `test_shared_gpu_memory_budget`,
+  проверка JSON-roundtrip;
+- `docs/HARDWARE_PROFILE_PLAN.md`, этот файл.
 
-Перед коммитом: визуально прогнать Hardware-вкладку и Run autotune.
+Ранее перечисленные правки (capability detection, платформенный слой,
+автоподбор, `test_server_command`) уже вошли в `24a77ea`.
 
 ## 3. Машина (факты)
 
@@ -49,9 +54,10 @@ ctest --test-dir build --output-on-failure -j4   # 53/53
 | GPU | Radeon R5 iGPU (Vulkan), ~4.2 GiB **shared** VRAM; дискретной GPU нет |
 | Диск | SSD 238 GB, свободно ~160 GB |
 
-Важно: у iGPU «VRAM» делит RAM с системой. Планировщик этого пока не
-знает и может одновременно рекомендовать GPU-оффлоад и `mlock`,
-переоценив доступную память. Это открытый дефект.
+Важно: у iGPU «VRAM» делит RAM с системой. `SystemProbe` помечает такие
+устройства (`shared_memory`), и планировщик считает VRAM и RAM одним
+бюджетом, а mlock решает по полному footprint модели. Дефект из прошлой
+передачи закрыт (см. §6).
 
 ## 4. Какие модели гонять
 
@@ -59,6 +65,9 @@ ctest --test-dir build --output-on-failure -j4   # 53/53
 
 - `/home/alex/projects/gguf/gemma-3-1b-it-UD-Q8_K_XL.gguf` — dense 1B,
   хороший baseline «обычная модель».
+- `/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf` —
+  MoE 3B total / 800M active, 40 экспертов top-8, 1.88 GiB, эксперты 90.7%
+  весов. Именно она гонялась в замерах (§5).
 - `granite-embedding-107m-multilingual-Q4_K_M.gguf` — эмбеддинги, не для
   генерации.
 
@@ -99,15 +108,23 @@ hf download bartowski/OLMoE-1B-7B-0924-GGUF \
 
 ## 5. Как прогнать
 
-Короткий прямой замер:
+Короткий прямой замер (уже сделан для Granite MoE):
 
 ```sh
-llama-bench -m /home/alex/projects/gguf/OLMoE-...gguf \
-  -p 128 -n 32 -t 2 -ngl 0 -r 1
+llama-bench -m /home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf \
+  -p 128 -n 32 -t 2 -ngl 0,99 -r 1
 ```
 
-Для iGPU можно сравнить `-ngl 0` и `-ngl 99` (Vulkan): на shared memory
-выигрыш неочевиден.
+Результат на этой машине:
+
+| ngl | pp128 t/s | tg32 t/s |
+|---|---|---|
+| 0 (CPU) | 28.27 | 6.02 |
+| 99 (Vulkan iGPU) | 33.53 | 11.07 |
+
+То есть даже на shared VRAM оффлоад на iGPU даёт ~1.8× по генерации;
+отсюда `prefer_gpu = true` по умолчанию осмыслен, но бюджеты памяти
+обязательно считаются одним пулом.
 
 Затем в GUI: **Settings → Advanced → GPU & Hardware → Hardware**:
 
@@ -121,10 +138,13 @@ MoE-specific: сравнить `n_cpu_moe = 0`, `n_cpu_moe = N`, `cpu_moe = true
 
 ## 6. Следующие шаги
 
-1. Закоммитить текущие правки после визуальной проверки UI.
-2. Учесть shared VRAM у iGPU в планировщике (не суммировать VRAM и RAM
-   как независимые бюджеты).
-3. Калибровка резервов по истории автоподбора после нескольких прогонов.
+1. ~~Закоммитить текущие правки~~ — сделано (`24a77ea`).
+2. ~~Учесть shared VRAM у iGPU в планировщике~~ — сделано:
+   `GpuInfo::shared_memory`, `SystemProfile::has_shared_gpu()`,
+   `SystemProbe::mark_shared_memory()`; планировщик ограничивает VRAM
+   остатком RAM и считает mlock по полному footprint.
+3. Калибровка резервов: первые замеры есть (§5), дальше нужна история
+   автоподбора из GUI после нескольких прогонов.
 4. Проверить Win32/macOS-ветки на реальной ОС или VM. Wine — только
    дымовой тест после кросс-сборки mingw-w64.
 

@@ -76,12 +76,23 @@ HardwareRecommendation plan_hardware(const SystemProfile& system,
     uint64_t kv_mb = estimate_kv_mb(model, ctx, "f16");
 
     // --- Бюджет VRAM ---
+    const bool shared_gpu = system.has_shared_gpu();
     uint64_t vram_budget = 0;
     if (options.prefer_gpu && system.has_gpu()) {
         const uint64_t free_vram = system.free_vram_mb();
         vram_budget = free_vram > options.reserve_vram_mb
             ? free_vram - options.reserve_vram_mb
             : 0;
+        if (shared_gpu) {
+            // У iGPU «VRAM» берётся из системной RAM: это один пул, а не
+            // два независимых бюджета.
+            const uint64_t ram_budget =
+                system.memory.usable_mb(options.reserve_ram_mb);
+            vram_budget = std::min(vram_budget, ram_budget);
+            rec.warnings.push_back(
+                "GPU с общей памятью (iGPU): VRAM входит в системную RAM, "
+                "бюджеты не суммируются.");
+        }
     }
 
     if (vram_budget == 0) {
@@ -197,7 +208,12 @@ HardwareRecommendation plan_hardware(const SystemProfile& system,
     }
 
     // --- mlock / mmap ---
-    const uint64_t footprint_mb = rec.weights_ram_mb + rec.kv_ram_mb;
+    uint64_t footprint_mb = rec.weights_ram_mb + rec.kv_ram_mb;
+    if (shared_gpu) {
+        // «VRAM» iGPU тоже живёт в системной RAM: для mlock важен весь
+        // footprint модели и KV, а не только часть, оставшаяся на CPU.
+        footprint_mb = weights_mb + kv_mb;
+    }
     const uint64_t usable_ram = system.memory.available_mb > 0
         ? system.memory.available_mb : system.memory.total_mb;
     const bool ram_known = usable_ram > 0;

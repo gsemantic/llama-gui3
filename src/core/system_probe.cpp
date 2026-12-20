@@ -354,11 +354,35 @@ std::vector<GpuInfo> probe_gpus(const std::string& llama_server_path) {
     return {};
 }
 
+// Выделенная VRAM из sysfs. У APU amdgpu она крошечная (carve-out),
+// а основная «видеопамять» приходит из GTT, то есть из системной RAM.
+uint64_t probe_dedicated_vram_mb() {
+#if defined(__linux__)
+    uint64_t best = 0;
+    for (int i = 0; i < 16; ++i) {
+        const std::string path = "/sys/class/drm/card" + std::to_string(i) +
+                                 "/device/mem_info_vram_total";
+        const std::string text = read_file(path);
+        if (!text.empty()) {
+            best = std::max(best, to_u64(trim(text)) / (1024 * 1024));
+        }
+    }
+    return best;
+#else
+    return 0;
+#endif
+}
+
 } // namespace
 
 // ============================================================================
 // SystemProfile
 // ============================================================================
+
+bool SystemProfile::has_shared_gpu() const {
+    return std::any_of(gpus.begin(), gpus.end(),
+                       [](const GpuInfo& gpu) { return gpu.shared_memory; });
+}
 
 uint64_t SystemProfile::total_vram_mb() const {
     uint64_t total = 0;
@@ -595,6 +619,30 @@ std::vector<GpuInfo> SystemProbe::parse_nvidia_smi(const std::string& output) {
     return gpus;
 }
 
+void SystemProbe::mark_shared_memory(std::vector<GpuInfo>& gpus,
+                                     uint64_t system_ram_mb,
+                                     uint64_t dedicated_vram_mb) {
+    for (auto& gpu : gpus) {
+        // Apple: Metal на unified memory, отдельной VRAM нет по определению.
+        if (gpu.backend.rfind("Metal", 0) == 0) {
+            gpu.shared_memory = true;
+            continue;
+        }
+        if (gpu.vram_total_mb == 0) {
+            continue;
+        }
+        if (dedicated_vram_mb > 0) {
+            // Отчёт заметно больше выделенной VRAM: остальное пришло из GTT,
+            // то есть из системной памяти.
+            gpu.shared_memory = gpu.vram_total_mb > dedicated_vram_mb + 256;
+            continue;
+        }
+        // Без sysfs: VRAM, сопоставимая с RAM, почти наверняка общая.
+        gpu.shared_memory =
+            system_ram_mb > 0 && gpu.vram_total_mb * 10 >= system_ram_mb * 4;
+    }
+}
+
 // ============================================================================
 // Реальная проба
 // ============================================================================
@@ -621,6 +669,8 @@ SystemProfile SystemProbe::probe(const std::string& model_path,
 
     // --- GPU ---
     profile.gpus = probe_gpus(llama_server_path);
+    SystemProbe::mark_shared_memory(profile.gpus, profile.memory.total_mb,
+                                    probe_dedicated_vram_mb());
 
     // --- Диск ---
     std::string disk_path = "/";
@@ -682,6 +732,7 @@ std::string SystemProbe::to_json(const SystemProfile& profile) {
             {"name", gpu.name},
             {"vram_total_mb", gpu.vram_total_mb},
             {"vram_free_mb", gpu.vram_free_mb},
+            {"shared_memory", gpu.shared_memory},
         });
     }
 
@@ -734,6 +785,7 @@ bool SystemProbe::from_json(const std::string& json_str, SystemProfile& profile)
                 gpu.name = g.value("name", std::string());
                 gpu.vram_total_mb = g.value("vram_total_mb", static_cast<uint64_t>(0));
                 gpu.vram_free_mb = g.value("vram_free_mb", static_cast<uint64_t>(0));
+                gpu.shared_memory = g.value("shared_memory", false);
                 parsed.gpus.push_back(gpu);
             }
         }

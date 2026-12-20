@@ -253,7 +253,8 @@ std::string hardware_plan_report(const HardwarePlan& plan, const Settings& setti
     for (const auto& gpu : system.gpus) {
         out << "- GPU " << gpu.backend << ": " << gpu.name << " ("
             << gpu.vram_free_mb << " / " << gpu.vram_total_mb
-            << " MiB free)\n";
+            << " MiB free"
+            << (gpu.shared_memory ? ", shared with RAM" : "") << ")\n";
     }
     if (system.gpus.empty()) {
         out << "- GPU: none\n";

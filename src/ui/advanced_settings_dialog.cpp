@@ -351,7 +351,8 @@ void AdvancedSettingsDialog::render_hardware_tab() {
         for (const auto& gpu : system.gpus) {
             const std::string text = "GPU " + gpu.backend + ": " + gpu.name + " (" +
                 std::to_string(gpu.vram_free_mb) + " / " +
-                std::to_string(gpu.vram_total_mb) + " MiB free)";
+                std::to_string(gpu.vram_total_mb) + " MiB free" +
+                (gpu.shared_memory ? ", shared with RAM" : "") + ")";
             ImGui::BulletText("%s", text.c_str());
         }
         if (system.gpus.empty()) {
