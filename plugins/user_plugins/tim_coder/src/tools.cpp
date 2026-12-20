@@ -1938,7 +1938,7 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{}})"},
           {"ask_user", "Ask the user a clarifying question (blocking). If you offer choices, put them one per line numbered 1., 2., ... - they become clickable buttons in the chat; the user can also type a free-form answer. Use only when the task is ambiguous and guessing would do the wrong thing; do not ask about facts you can check yourself.",
            R"({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})"},
-          {"terminal_log", "Read the tail of the llama-gui process terminal output (stdout/stderr captured since startup): startup logs, plugin messages, server errors. Optional max_chars (default 12000) and pattern (case-insensitive line filter).",
+          {"terminal_log", "Read the tail of the llama-gui process terminal output (stdout/stderr captured since startup): startup logs, plugin messages, server errors. This is the HOST terminal, not the analyzed project's terminal - for project output use bash (it runs in the project root) or read the project's own log file. Optional max_chars (default 12000) and pattern (case-insensitive line filter).",
            R"({"type":"object","properties":{"max_chars":{"type":"integer"},"pattern":{"type":"string"}}})"},
           {"todo", "Keep the plan of a multi-step task. Pass items (array of {text,status}, status: pending|in_progress|done) to set/update the whole checklist; omit items to read it; pass an empty array to clear it.",
            R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string"}},"required":["text"]}}}})"},
