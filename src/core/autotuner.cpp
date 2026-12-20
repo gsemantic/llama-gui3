@@ -91,7 +91,9 @@ AutotunePlan make_autotune_plan(const HardwarePlan& plan, int max_candidates) {
     }
 
     // 4) mlock наоборот: проверяем, не вредит ли блокировка страниц.
-    {
+    // Если RAM или RLIMIT_MEMLOCK не позволяют блокировку, кандидат
+    // бессмыслен, а его «победа» по шуму подтолкнула бы к опасному mlock.
+    if (baseline.mlock || plan.recommendation.mlock_feasible) {
         AutotuneCandidate candidate = baseline;
         candidate.label = baseline.mlock ? "mlock=off" : "mlock=on";
         candidate.mlock = !baseline.mlock;

@@ -32,18 +32,19 @@ ctest --test-dir build --output-on-failure -j4   # 53/53
 
 На момент передачи:
 
-- `system_probe.*`: `GpuInfo::shared_memory`, `SystemProfile::has_shared_gpu()`,
-  `SystemProbe::mark_shared_memory()`, проба выделенной VRAM из sysfs, поле в JSON;
-- `hardware_planner.cpp`: единый бюджет RAM+VRAM для iGPU, mlock по полному
-  footprint, предупреждение;
-- `hardware_profile.cpp`, `advanced_settings_dialog.cpp`: пометка
-  «shared with RAM» в отчёте и на вкладке Hardware;
-- тесты: `test_mark_shared_memory_apu`, `test_shared_gpu_memory_budget`,
-  проверка JSON-roundtrip;
+- `bench_types.h`, `llama_bench_runner.*`: `BenchCapabilities` по
+  `llama-bench --help` и адаптация флагов (`--cpu-moe` ↔ `-ncmoe`),
+  сохранение `start_time` при разборе результата;
+- `hardware_planner.*`: поле `mlock_feasible` (RAM и RLIMIT позволяют mlock);
+- `autotuner.cpp`: mlock-кандидат генерируется только при `mlock_feasible`;
+- `advanced_settings_dialog.cpp`: `-fa` из плана и 2 повторения автоподбора;
+- тесты: `test_bench_capabilities` (новый), mlock-кандидат,
+  `mlock_feasible` в планировщике;
 - `docs/HARDWARE_PROFILE_PLAN.md`, этот файл.
 
-Ранее перечисленные правки (capability detection, платформенный слой,
-автоподбор, `test_server_command`) уже вошли в `24a77ea`.
+Предыдущие шаги уже закоммичены: `24a77ea` (capability detection,
+платформенный слой, автоподбор, `test_server_command`) и `3c42302`
+(shared VRAM у iGPU).
 
 ## 3. Машина (факты)
 
@@ -136,15 +137,28 @@ llama-bench -m /home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.ggu
 MoE-specific: сравнить `n_cpu_moe = 0`, `n_cpu_moe = N`, `cpu_moe = true`
 (это и есть перебор «сколько экспертов на CPU»).
 
+Реальный прогон автоподбора на Granite MoE (`ngl=32`, `-p 128 -n 32`)
+подтвердил перебор и вскрыл два дефекта:
+
+- baseline 11.44 tg32 t/s, `moe=cpu` 5.34 (эксперты на CPU вдвое
+  медленнее), `kv=q8_0` 10.75 (экономит память, не время);
+- повторный прогон под фоновой нагрузкой (игра под Wine) дал
+  9.50 / 3.43 / 9.03 — разброс ±15%, поэтому сравнивать кандидатов можно
+  только на тихой машине; автоподбор теперь делает 2 повторения;
+- `--cpu-moe` в этой сборке llama-bench отсутствует, а `mlock=on`
+  «побеждал» шумом при `RLIMIT_MEMLOCK` 8 MiB. Исправлено
+  `BenchCapabilities` и гейтом `mlock_feasible`.
+
 ## 6. Следующие шаги
 
-1. ~~Закоммитить текущие правки~~ — сделано (`24a77ea`).
+1. ~~Закоммитить текущие правки~~ — сделано (`24a77ea`, `3c42302`).
 2. ~~Учесть shared VRAM у iGPU в планировщике~~ — сделано:
    `GpuInfo::shared_memory`, `SystemProfile::has_shared_gpu()`,
    `SystemProbe::mark_shared_memory()`; планировщик ограничивает VRAM
    остатком RAM и считает mlock по полному footprint.
-3. Калибровка резервов: первые замеры есть (§5), дальше нужна история
-   автоподбора из GUI после нескольких прогонов.
+3. Калибровка резервов: первые замеры есть (§5 и автоподбор выше).
+   Запас 1536 MiB при 1.88 GiB модели + 256 MiB KV оказался достаточным;
+   дальше уточнять по истории автоподбора на тихой машине.
 4. Проверить Win32/macOS-ветки на реальной ОС или VM. Wine — только
    дымовой тест после кросс-сборки mingw-w64.
 

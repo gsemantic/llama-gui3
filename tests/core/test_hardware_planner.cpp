@@ -112,6 +112,7 @@ void test_mlock_when_ram_fits() {
         plan_hardware(system, make_model(4, 0, 4096, 0));
 
     TEST_ASSERT_TRUE(rec.mlock);
+    TEST_ASSERT_TRUE(rec.mlock_feasible);
     TEST_ASSERT_FALSE(rec.no_mmap);
     TEST_ASSERT_TRUE(has_warning(rec, "GPU не найден"));
 }
@@ -124,6 +125,7 @@ void test_mlock_denied_by_rlimit() {
         plan_hardware(system, make_model(4, 0, 4096, 0));
 
     TEST_ASSERT_FALSE(rec.mlock);
+    TEST_ASSERT_FALSE(rec.mlock_feasible);
     TEST_ASSERT_TRUE(has_warning(rec, "RLIMIT_MEMLOCK"));
 }
 
@@ -234,6 +236,7 @@ void test_shared_gpu_memory_budget() {
     TEST_ASSERT_EQUAL(rec.weights_ram_mb, static_cast<uint64_t>(2048));
     // Даже «VRAM»-часть живёт в RAM: 4096 MiB весов не влезают в 4096 доступных.
     TEST_ASSERT_FALSE(rec.mlock);
+    TEST_ASSERT_FALSE(rec.mlock_feasible);
     TEST_ASSERT_TRUE(has_warning(rec, "общей памятью"));
 
     // Для сравнения: та же машина с дискретной GPU mlock разрешает.

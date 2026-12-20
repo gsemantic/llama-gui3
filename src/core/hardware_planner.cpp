@@ -223,6 +223,7 @@ HardwareRecommendation plan_hardware(const SystemProfile& system,
     const bool memlock_ok = system.memory.memlock_unlimited ||
         (rec.weights_ram_mb > 0 &&
          system.memory.memlock_limit_kb >= rec.weights_ram_mb * 1024);
+    rec.mlock_feasible = fits_ram && memlock_ok;
 
     if (options.allow_mlock && rec.weights_ram_mb > 0 && fits_ram && memlock_ok) {
         rec.mlock = true;

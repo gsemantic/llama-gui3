@@ -246,9 +246,20 @@ void test_record_best_in_stats() {
     TEST_ASSERT_TRUE(model.avg_tokens_per_second > 0.0);
 }
 
+// mlock невозможен (RAM/RLIMIT): не генерируем кандидата, который всё равно
+// не сможет заблокировать память, чтобы шум не выбрал его «лучшим».
+void test_no_mlock_candidate_when_infeasible() {
+    HardwarePlan plan = make_plan();
+    plan.recommendation.mlock = false;
+    plan.recommendation.mlock_feasible = false;
+    const AutotunePlan tune = make_autotune_plan(plan);
+    TEST_ASSERT_FALSE(has_candidate(tune, "mlock=on"));
+}
+
 int main() {
     REGISTER_TEST(test_candidates_from_plan);
     REGISTER_TEST(test_moe_candidate_when_partial);
+    REGISTER_TEST(test_no_mlock_candidate_when_infeasible);
     REGISTER_TEST(test_scoring_prefers_faster_generation);
     REGISTER_TEST(test_best_result);
     REGISTER_TEST(test_apply_candidate);

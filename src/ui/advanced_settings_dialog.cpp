@@ -562,14 +562,19 @@ void AdvancedSettingsDialog::start_autotune() {
 
     const llama_gui::core::AutotunePlan plan =
         llama_gui::core::make_autotune_plan(hardware_plan_);
+    const int n_layers = hardware_plan_.model.n_layer;
     const int batch_size = settings_.batch().batch_size;
     const std::string history_path =
         (std::filesystem::path(llama_gui::core::SystemProbe::default_cache_dir()) /
          "autotune_history.jsonl").string();
 
     autotune_thread_ = std::thread(
-        [this, plan, bench_path, model_path, batch_size, history_path]() {
+        [this, plan, bench_path, model_path, batch_size, n_layers, history_path]() {
             llama_gui::bench::LlamaBenchRunner runner(bench_path);
+            // Набор флагов у llama-bench зависит от сборки: неизвестный флаг
+            // завершает прогон ошибкой, поэтому кандидат деградирует.
+            const llama_gui::bench::BenchCapabilities caps =
+                runner.getCapabilities();
 
             for (const auto& candidate : plan.candidates) {
                 if (autotune_cancel_) {
@@ -577,6 +582,7 @@ void AdvancedSettingsDialog::start_autotune() {
                 }
 
                 // Короткий прогон: важно соотношение кандидатов, а не абсолют.
+                // 2 повторения: один прогон на этой машине шумит на ±15%.
                 llama_gui::bench::BenchTestParams params;
                 params.model_path = model_path;
                 params.n_prompt = 128;
@@ -587,10 +593,13 @@ void AdvancedSettingsDialog::start_autotune() {
                 params.n_gpu_layers = candidate.n_gpu_layers;
                 params.cache_type_k = candidate.cache_type_k;
                 params.cache_type_v = candidate.cache_type_v;
-                params.repetitions = 1;
+                params.repetitions = 2;
                 params.mlock = candidate.mlock;
                 params.cpu_moe = candidate.cpu_moe;
                 params.n_cpu_moe = candidate.n_cpu_moe;
+                // Неподдерживаемые этой сборкой флаги заменяются эквивалентом.
+                caps.adapt(params, n_layers);
+                params.flash_attn = plan.baseline.flash_attn;
 
                 llama_gui::core::AutotuneResult result;
                 result.candidate = candidate;

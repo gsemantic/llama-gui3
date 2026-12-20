@@ -188,6 +188,13 @@ public:
      */
     std::string getLlamaBenchPath() const;
 
+    /**
+     * @brief Флаги, которые понимает этот llama-bench (по `--help`).
+     *
+     * Опрашивается один раз и кэшируется в объекте.
+     */
+    BenchCapabilities getCapabilities();
+
 private:
     /**
      * @brief Внутренняя реализация (pimpl)

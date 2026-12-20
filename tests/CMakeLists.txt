@@ -121,6 +121,12 @@ target_link_libraries(test_autotuner PRIVATE core nlohmann_json::nlohmann_json)
 target_include_directories(test_autotuner PRIVATE ${CMAKE_SOURCE_DIR}/include)
 add_test(NAME Autotuner COMMAND test_autotuner)
 
+# Возможности llama-bench: разбор --help, чтобы не передавать чужие флаги.
+# Структура header-only, линковать нечего.
+add_executable(test_bench_capabilities core/test_bench_capabilities.cpp)
+target_include_directories(test_bench_capabilities PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME BenchCapabilities COMMAND test_bench_capabilities)
+
 # Сборка конфига изображений: роль image важнее [image], но каталог и лимит
 # остаются пользовательскими.
 add_executable(test_image_config core/test_image_config.cpp)
@@ -513,6 +519,6 @@ add_test(NAME SiteParser COMMAND test_site_parser)
 
 add_custom_target(check
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -j4
-    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_window_pinning test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser test_server_command test_system_probe test_gguf_inspector test_hardware_planner test_hardware_profile test_hardware_doctor_agent test_autotuner
+    DEPENDS test_openrouter_model_parser test_model_catalog test_rag_deep_analysis_utils test_rag_chunking test_document_parser test_dialog_manager test_context_monitor test_ast_parser test_menu_layout test_window_pinning test_llm_stream_bridge test_markdown_renderer test_plugin_loader test_plugin_messages_json test_menu_restore test_ui_auditor test_site_parser test_server_command test_system_probe test_gguf_inspector test_hardware_planner test_hardware_profile test_hardware_doctor_agent test_autotuner test_bench_capabilities
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
 )

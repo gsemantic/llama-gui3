@@ -5,9 +5,65 @@
 #include <cstdint>
 #include <chrono>
 #include <map>
+#include <set>
 
 namespace llama_gui {
 namespace bench {
+
+struct BenchTestParams;
+
+/**
+ * @brief Набор опций, которые реально понимает бинарник llama-bench.
+ *
+ * llama-bench обновляется отдельно от GUI, поэтому флаги MoE/кэша нельзя
+ * передавать вслепую: неизвестный флаг завершает прогон ошибкой.
+ * Набор определяется по выводу `llama-bench --help`; пустой набор значит
+ * «помощь недоступна», тогда поддерживается всё (прежнее поведение).
+ */
+struct BenchCapabilities {
+    std::set<std::string> flags;
+
+    /// Поддерживается ли опция (например, "--cpu-moe" или "-ncmoe").
+    bool supports(const std::string& flag) const {
+        if (flags.empty()) {
+            return true;
+        }
+        return flags.count(flag) > 0;
+    }
+
+    /**
+     * @brief Привести параметры прогона к возможностям этой сборки.
+     *
+     * Неподдерживаемый флаг заменяется эквивалентом (--cpu-moe <->
+     * -ncmoe = число слоёв), если эквивалент есть, иначе снимается.
+     */
+    void adapt(BenchTestParams& params, int n_layers) const;
+
+    /// Разбор вывода `llama-bench --help` (чистая функция, тестируется).
+    static BenchCapabilities parse_help(const std::string& help_text) {
+        BenchCapabilities caps;
+        size_t pos = 0;
+        while ((pos = help_text.find('-', pos)) != std::string::npos) {
+            size_t end = pos + 1;
+            while (end < help_text.size()) {
+                const char c = help_text[end];
+                const bool flag_char =
+                    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-';
+                if (!flag_char) {
+                    break;
+                }
+                ++end;
+            }
+            const std::string flag = help_text.substr(pos, end - pos);
+            if (flag.size() > 1) {
+                caps.flags.insert(flag);
+            }
+            pos = end > pos ? end : pos + 1;
+        }
+        return caps;
+    }
+};
 
 /**
  * @brief Статус выполнения теста
@@ -114,6 +170,31 @@ struct BenchTestParams {
         model_name = (pos != std::string::npos) ? model.substr(pos + 1) : model;
     }
 };
+
+inline void BenchCapabilities::adapt(BenchTestParams& params, int n_layers) const {
+    if (params.cpu_moe && !supports("--cpu-moe")) {
+        if (supports("--n-cpu-moe") && n_layers > 0) {
+            // -ncmoe для всех слоёв = --cpu-moe.
+            params.n_cpu_moe = n_layers;
+        }
+        params.cpu_moe = false;
+    } else if (params.n_cpu_moe > 0 && !supports("--n-cpu-moe")) {
+        if (supports("--cpu-moe")) {
+            params.cpu_moe = true;
+        }
+        params.n_cpu_moe = 0;
+    }
+    if (params.mlock && !supports("--load-mode")) {
+        params.mlock = false;
+    }
+    if (params.no_kv_offload && !supports("--no-kv-offload") &&
+        !supports("-nkvo")) {
+        params.no_kv_offload = false;
+    }
+    if (!params.override_tensor.empty() && !supports("--override-tensor")) {
+        params.override_tensor.clear();
+    }
+}
 
 /**
  * @brief Результат одного запуска теста

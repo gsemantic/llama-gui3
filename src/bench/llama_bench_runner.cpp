@@ -45,6 +45,10 @@ struct LlamaBenchRunner::Impl {
     
     int process_id = -1;
     bool cancelled = false;
+
+    // Кэш возможностей бинарника: опрашивается один раз.
+    bool capabilities_probed = false;
+    BenchCapabilities capabilities;
 };
 
 // ============================================================================
@@ -205,6 +209,20 @@ std::string LlamaBenchRunner::getLlamaBenchPath() const {
     return pimpl_->llama_bench_path;
 }
 
+BenchCapabilities LlamaBenchRunner::getCapabilities() {
+    if (!pimpl_->capabilities_probed) {
+        std::string output;
+        std::string error;
+        // --help печатает справку и сразу завершается: таймаут не страшен.
+        executeCommand("\"" + pimpl_->llama_bench_path + "\" --help",
+                       output, error);
+        pimpl_->capabilities = BenchCapabilities::parse_help(
+            output.empty() ? error : output);
+        pimpl_->capabilities_probed = true;
+    }
+    return pimpl_->capabilities;
+}
+
 // ============================================================================
 // Приватные методы
 // ============================================================================
@@ -236,7 +254,11 @@ void LlamaBenchRunner::runTestAsync(const BenchTestParams& params, int context_d
             }
             
             // Распарсить результат
+            // parseOutput создаёт новый результат: вернуть время старта,
+            // иначе duration_seconds считается от эпохи.
+            const auto start_time = pimpl_->result.start_time;
             pimpl_->result = parseOutput(output, error);
+            pimpl_->result.start_time = start_time;
             
             // Установить статус
             if (exit_code == 0 && pimpl_->result.status != BenchStatus::Failed) {

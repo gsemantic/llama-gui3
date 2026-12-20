@@ -38,6 +38,7 @@ struct HardwareRecommendation {
     bool flash_attn = false;
     bool mlock = false;
     bool no_mmap = false;
+    bool mlock_feasible = false; ///< RAM и RLIMIT_MEMLOCK позволяют mlock
 
     // CPU
     int threads = 1;
