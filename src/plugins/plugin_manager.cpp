@@ -106,6 +106,11 @@ public:
     std::string pending_re_dispatch_message;
     std::mutex re_dispatch_mutex;
 
+    /* D-abi: токен подтверждения для settings_model_set. Генерируется при
+     * каждом settings_model_get, сбрасывается после успешного set. */
+    std::string settings_confirm_token;
+    std::mutex settings_token_mutex;
+
     /* Генерация изображений: один сервис на процесс (стоимость сессии и
      * лимит бюджета живут в нём) и мьютекс, который сериализует вызовы.
      * Плагины видят только непрозрачные хендлы job'ов. */
@@ -2145,6 +2150,159 @@ int host_agent_mode_request_switch(LlamaPluginHost* host,
     return do_agent_mode_switch(pd->manager, *it, reason, nullptr);
 }
 
+/* D-abi: белый список секций настроек модели, доступных плагину. */
+static const char* const kModelSettingsSections[] = {
+    "model_loading", "gpu", "batch", "chat", "cache", "rope", "sampling",
+};
+static constexpr size_t kNumModelSettingsSections =
+    sizeof(kModelSettingsSections) / sizeof(kModelSettingsSections[0]);
+
+static bool is_valid_model_settings_section(const std::string& section) {
+    for (size_t i = 0; i < kNumModelSettingsSections; ++i) {
+        if (section == kModelSettingsSections[i]) return true;
+    }
+    return false;
+}
+
+static char* serialize_settings_section(
+    const llama_gui::core::Settings& settings, const std::string& section) {
+    nlohmann::json j;
+    if (section == "model_loading") settings.serializeModelLoadingSettings(j);
+    else if (section == "gpu") settings.serializeGpuSettings(j);
+    else if (section == "batch") settings.serializeBatchSettings(j);
+    else if (section == "chat") settings.serializeChatSettings(j);
+    else if (section == "cache") settings.serializeCacheSettings(j);
+    else if (section == "rope") settings.serializeRopeSettings(j);
+    else if (section == "sampling") settings.serializeSamplingSettings(j);
+    else return nullptr;
+    return strdup(j.dump().c_str());
+}
+
+static void deserialize_settings_section(
+    llama_gui::core::Settings& settings, const std::string& section,
+    const nlohmann::json& j) {
+    if (section == "model_loading") settings.deserializeModelLoadingSettings(j);
+    else if (section == "gpu") settings.deserializeGpuSettings(j);
+    else if (section == "batch") settings.deserializeBatchSettings(j);
+    else if (section == "chat") settings.deserializeChatSettings(j);
+    else if (section == "cache") settings.deserializeCacheSettings(j);
+    else if (section == "rope") settings.deserializeRopeSettings(j);
+    else if (section == "sampling") settings.deserializeSamplingSettings(j);
+}
+
+static std::string generate_confirm_token() {
+    static const char chars[] = "abcdef0123456789";
+    std::string token;
+    token.reserve(32);
+    for (int i = 0; i < 32; ++i) {
+        token += chars[rand() % (sizeof(chars) - 1)];
+    }
+    return token;
+}
+
+/* Получение секции настроек модели (D-abi). */
+char* host_settings_model_get(LlamaPluginHost* host, const char* section) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !section || !*section) {
+        return strdup(R"({"ok":0,"error":"invalid arguments"})");
+    }
+    const std::string sec(section);
+    if (!is_valid_model_settings_section(sec)) {
+        nlohmann::json err;
+        err["ok"] = false;
+        err["error"] = "unknown section: " + sec;
+        return strdup(err.dump().c_str());
+    }
+    auto* s = pd->manager->subsystems.settings;
+    if (!s) {
+        return strdup(R"({"ok":0,"error":"settings not available"})");
+    }
+
+    char* values = serialize_settings_section(*s, sec);
+    if (!values) {
+        return strdup(R"({"ok":0,"error":"serialization failed"})");
+    }
+
+    /* Генерируем токен подтверждения. */
+    {
+        std::lock_guard<std::mutex> lk(pd->manager->settings_token_mutex);
+        pd->manager->settings_confirm_token = generate_confirm_token();
+    }
+
+    nlohmann::json result;
+    result["ok"] = true;
+    result["section"] = sec;
+    result["values"] = nlohmann::json::parse(values);
+    free(values);
+    {
+        std::lock_guard<std::mutex> lk(pd->manager->settings_token_mutex);
+        result["confirm_token"] = pd->manager->settings_confirm_token;
+    }
+    return strdup(result.dump().c_str());
+}
+
+/* Применение изменений к секции настроек модели (D-abi). */
+int host_settings_model_set(LlamaPluginHost* host, const char* section,
+                             const char* json_patch,
+                             const char* confirm_token) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !section || !*section || !json_patch ||
+        !confirm_token || !*confirm_token) {
+        return 0;
+    }
+    const std::string sec(section);
+    if (!is_valid_model_settings_section(sec)) return 0;
+
+    auto* s = pd->manager->subsystems.settings;
+    if (!s) return 0;
+
+    /* Проверяем токен подтверждения. */
+    {
+        std::lock_guard<std::mutex> lk(pd->manager->settings_token_mutex);
+        if (pd->manager->settings_confirm_token.empty() ||
+            pd->manager->settings_confirm_token != confirm_token) {
+            return 0;
+        }
+        pd->manager->settings_confirm_token.clear();
+    }
+
+    nlohmann::json patch;
+    try {
+        patch = nlohmann::json::parse(json_patch);
+    } catch (...) {
+        return 0;
+    }
+    if (!patch.is_object() || patch.empty()) return 0;
+
+    /* Backup профиля. */
+    const std::string profile_path = s->get_ini_file_path();
+    if (!profile_path.empty()) {
+        std::error_code ec;
+        const std::string backup = profile_path + ".bak." +
+            std::to_string(std::time(nullptr));
+        std::filesystem::copy_file(profile_path, backup,
+                                    std::filesystem::copy_options::overwrite_existing,
+                                    ec);
+    }
+
+    /* Читаем, накладываем патч, пишем. */
+    char* current = serialize_settings_section(*s, sec);
+    if (!current) return 0;
+    nlohmann::json merged;
+    try {
+        merged = nlohmann::json::parse(current);
+    } catch (...) {
+        free(current);
+        return 0;
+    }
+    free(current);
+    merged.update(patch);
+    deserialize_settings_section(*s, sec, merged);
+
+    if (!profile_path.empty()) s->save_to_file(profile_path);
+    return 1;
+}
+
 /* Переключение с перенаправлением сообщения (C2.1). */
 int host_agent_mode_request_switch_ex(LlamaPluginHost* host,
                                       const char* mode_name,
@@ -2771,6 +2929,10 @@ const LlamaHostApi& host_api_table() {
 
         /* Переключение с перенаправлением сообщения (C2.1). */
         a.agent_mode_request_switch_ex = host_agent_mode_request_switch_ex;
+
+        /* Доступ к настройкам модели (D-abi). */
+        a.settings_model_get = host_settings_model_get;
+        a.settings_model_set = host_settings_model_set;
         return a;
     }();
     return api;

@@ -1974,6 +1974,65 @@ static ToolResult tool_switch_mode(const Json& a) {
     return {"declined by user", false};
 }
 
+// D-abi: прочитать секцию настроек модели. Возвращает JSON с текущими
+// значениями и confirm_token. Проверяет offsetof.
+static ToolResult tool_settings_get(const Json& a) {
+    const std::string section = json_string(a, "section");
+    if (section.empty()) return {"error: missing section", true};
+    if (!g_api || g_api->size <
+                      offsetof(LlamaHostApi, settings_model_get) +
+                          sizeof(g_api->settings_model_get) ||
+        !g_api->settings_model_get) {
+        return {"error: settings access is not available in this host version",
+                true};
+    }
+    char* raw = g_api->settings_model_get(g_host, section.c_str());
+    if (!raw) return {"error: host returned no response", true};
+    std::string result(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+    return {result, false};
+}
+
+// D-abi: применить изменения к секции настроек модели.
+// confirm_token — из ответа settings_get. Только с валидным токеном.
+static ToolResult tool_settings_set(const Json& a) {
+    const std::string section = json_string(a, "section");
+    const std::string patch = json_string(a, "patch");
+    const std::string token = json_string(a, "confirm_token");
+    if (section.empty() || patch.empty() || token.empty()) {
+        return {"error: missing section, patch or confirm_token", true};
+    }
+    if (!g_api || g_api->size <
+                      offsetof(LlamaHostApi, settings_model_set) +
+                          sizeof(g_api->settings_model_set) ||
+        !g_api->settings_model_set) {
+        return {"error: settings access is not available in this host version",
+                true};
+    }
+    const int ok =
+        g_api->settings_model_set(g_host, section.c_str(), patch.c_str(),
+                                   token.c_str());
+    if (ok) return {"settings updated (server restart may be needed)", false};
+    return {"error: settings update rejected (invalid token or section)", true};
+}
+
+// D-abi: показать diff между двумя JSON-значениями.
+// Принимает old и new (JSON-строки), возвращает текстовый diff.
+static ToolResult tool_settings_diff(const Json& a) {
+    const std::string old_str = a.get("old").as_string_or("");
+    const std::string new_str = a.get("new").as_string_or("");
+    if (old_str.empty() && new_str.empty()) {
+        return {"error: provide at least one of old or new", true};
+    }
+    if (old_str.empty()) return {"(new) " + new_str, false};
+    if (new_str.empty()) return {"(old) " + old_str, false};
+    // Простейший diff: показываем обе строки.
+    std::string out = "--- old\n+++ new\n";
+    out += "- " + old_str + "\n+ " + new_str + "\n";
+    if (old_str == new_str) out = "no changes";
+    return {out, false};
+}
+
 std::vector<ToolSpec> tool_specs() {
     std::vector<ToolSpec> specs = {
         {"bash", "Run a shell command in the project root. Returns stdout+stderr and exit code. Optional timeout_ms (default 120000, max 900000).",
@@ -2022,6 +2081,12 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
           {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
            R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
+          {"settings_get", "Read a model settings section. Returns JSON with current values and a confirm_token. Pass the token to settings_set to apply changes. Sections: model_loading, gpu, batch, chat, cache, rope, sampling.",\
+           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling"]}},"required":["section"]})"},\
+          {"settings_diff", "Show a diff between two JSON settings values. Pass old and/or new as JSON strings. Use it to show the user what changes before applying.",\
+           R"({"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}}})"},\
+          {"settings_set", "Apply changes to a model settings section. patch is a JSON object with the new values (flat keys). confirm_token comes from settings_get. The host validates the token, makes a backup, and applies the change. Server restart may be needed afterwards.",\
+           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling"]},"patch":{"type":"string"},"confirm_token":{"type":"string"}},"required":["section","patch","confirm_token"]})"},
     };
     // Группы возможностей: по ним режим решает, что объявлять модели.
     for (auto& s : specs) s.groups = base_tool_groups(s.name);
@@ -2129,6 +2194,9 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "browser") r = tool_browser(args);
     else if (name == "generate_image") r = tool_generate_image(args, root);
     else if (name == "switch_mode") r = tool_switch_mode(args);
+    else if (name == "settings_get") r = tool_settings_get(args);
+    else if (name == "settings_diff") r = tool_settings_diff(args);
+    else if (name == "settings_set") r = tool_settings_set(args);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);

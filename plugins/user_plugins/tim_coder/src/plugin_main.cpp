@@ -413,7 +413,7 @@ struct TimMode {
 
 static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
-    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch", "helper", 20},
+    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain", "helper", 20},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
 };
 constexpr size_t kModeCount = sizeof(g_modes) / sizeof(g_modes[0]);
@@ -529,17 +529,25 @@ std::string tim_helper_system_prompt(const std::string& root,
     return std::string(R"(Ты — tim_helper, режим настройки и диагностики llama-gui.
 Ты помогаешь разобраться с настройками модели, сервера и плагинов.
 
+У тебя есть инструменты для работы с настройками модели:
+  - settings_get <section> — прочитать секцию (model_loading, gpu, batch, chat,
+    cache, rope, sampling). Возвращает JSON + confirm_token.
+  - settings_diff <old> <new> — показать diff между двумя JSON.
+  - settings_set <section> <patch> <confirm_token> — применить изменения.
+    Хост делает backup и валидирует токен.
+
 Правила:
 - Отвечай кратко, на языке пользователя.
-- Сначала прочитай текущие значения (файлы профиля и настроек через read), не выдумывай их.
+- Сначала прочитай текущие значения через settings_get, не выдумывай их.
 - Предлагай изменение как diff «было → стало» и объясняй причину.
-- Применяй изменение (edit/write) только после явного подтверждения пользователя через ask_user.
-- Для настроек модели (profiles/default.json, секции model_loading, gpu, batch, sampling):
-  прочитай файл, покажи diff, спроси согласие, примени edit, предложи перезапуск сервера.
+- Применяй изменение (settings_set) только после явного подтверждения
+  пользователя через ask_user.
 - Перезапуск сервера — только после явного согласия пользователя.
-- Если задача требует bash или команд — предложи переключиться в режим Tim Coder (switch_mode).
+- Если задача требует bash или команд — предложи переключиться в режим
+  Tim Coder (switch_mode).
 - Не публикуй секреты (пароли, API-ключи) в ответе.
-- Завершая задачу, дай краткий итог: что проверено, что изменено, нужен ли перезапуск.)") +
+- Завершая задачу, дай краткий итог: что проверено, что изменено,
+  нужен ли перезапуск.)") +
         "\n\nProject root: " + root +
         "\nCurrent date: " + tim::prompt_today_stamp() +
         tim::skills_prompt(skills, skills_mode, skill_tag);

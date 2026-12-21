@@ -738,6 +738,40 @@ struct LlamaHostApi {
                                      const char* mode_name,
                                      const char* reason);
 
+    /* --- Доступ к настройкам модели (D-abi, append-only, проверка offsetof) ---
+     *
+     * Плагин не может читать/писать host-owned настройки (секции model_loading,
+     * gpu, batch, chat, cache, rope, sampling) через обычный settings_get/set —
+     * они возвращают только custom-ключи. Эти функции открывают типобезопасный
+     * доступ к указанным секциям.
+     *
+     * settings_model_get: возвращает malloc'd JSON с текущими значениями секции.
+     *   {"ok":1,"section":"gpu","values":{"gpu_layers":35,...}}
+     *   {"ok":0,"error":"unknown section"}
+     *   Освобождается free_string.
+     *
+     * settings_model_set: применяет JSON-patch к секции.
+     *   json_patch — плоский JSON-объект с новыми значениями:
+     *     {"gpu_layers":35,"main_gpu":0}
+     *   confirm_token — токен, полученный от хоста через settings_model_get
+     *     (поле "confirm_token"). Пустой токен = отказ. Хост генерирует новый
+     *     токен на каждый get, валидирует на set. Это гарантирует, что плагин
+     *     не может писать настройки без предварительного чтения (без согласия
+     *     пользователя на конкретные значения).
+     *   Возвращает 1 при успехе, 0 при отказе.
+     *   При успехе хост делает backup профиля, применяет изменения и
+     *   устанавливает флаг "нужен перезапуск сервера".
+     *
+     * Белый список секций: model_loading, gpu, batch, chat, cache, rope, sampling.
+     * Любая другая секция возвращает ok:0.
+     *
+     * Старый хост оставляет указатели нулевыми; новый плагин проверяет
+     * offsetof(LlamaHostApi, settings_model_get) + sizeof против api->size.
+     */
+    char* (*settings_model_get)(LlamaPluginHost* host, const char* section);
+    int   (*settings_model_set)(LlamaPluginHost* host, const char* section,
+                                const char* json_patch, const char* confirm_token);
+
     /* --- Переключение с перенаправлением сообщения (C2.1, append-only) ---
      *
      * То же, что agent_mode_request_switch, но после успешного переключения
