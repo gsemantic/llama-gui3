@@ -7,12 +7,14 @@
 //   <function=read><parameter=path>a.txt</parameter></function>  (без обёртки)
 #pragma once
 
+#include "agent_ns.h"
+
 #include "llm.h"
 
 #include <string>
 #include <vector>
 
-namespace tim {
+namespace AGENT_NS {
 
 // Извлечь вызовы из текста (пусто, если их нет).
 std::vector<ToolCall> parse_textual_tool_calls(const std::string& text);
@@ -21,4 +23,4 @@ std::vector<ToolCall> parse_textual_tool_calls(const std::string& text);
 // разметку пользователю). Прочий текст сохраняется.
 std::string strip_tool_call_blocks(const std::string& text);
 
-} // namespace tim
+} // namespace AGENT_NS

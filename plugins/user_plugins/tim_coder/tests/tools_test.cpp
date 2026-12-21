@@ -930,11 +930,25 @@ int main() {
               "index skills list the path but not the body");
         check(tim::skills_prompt(skills, "off").empty(),
               "off disables skills");
+
+        // Modes: навык чужого режима не попадает в промпт (B2).
+        std::ofstream(sd + "/two.md")
+            << "# two\nDescription: news only.\nModes: news, helper\n\nBODY-TWO\n";
+        const auto tagged = tim::load_skills(sd);
+        check(tim::skills_prompt(tagged, "index", "tim_coder")
+                      .find("news only.") == std::string::npos,
+              "mode filter drops skills with other Modes");
+        check(tim::skills_prompt(tagged, "index", "helper")
+                      .find("news only.") != std::string::npos,
+              "mode filter keeps matching skills");
+        check(tim::skills_prompt(tagged, "index").find("news only.") !=
+                  std::string::npos,
+              "no tag keeps all skills");
     }
 
     // tool specs / tools json
     {
-        check(tim::tool_specs().size() == 22, "twenty two tools");
+        check(tim::tool_specs().size() == 23, "twenty three tools");
         std::string tj = tim::build_tools_json();
         check(tj.find("\"function\"") != std::string::npos, "tools json has function");
         check(tj.find("\"bash\"") != std::string::npos, "tools json has bash");
@@ -972,6 +986,25 @@ int main() {
               "code tools json is filtered");
         check(tj_code.size() < tj.size(),
               "a narrower profile is a smaller tools json");
+
+        // Групповой профиль режима (B1): инструмент доступен, только если
+        // разрешены все его группы.
+        check(tim::tool_profile_allows("fs.read,ask_user", {"fs.read"}) &&
+                  !tim::tool_profile_allows("fs.read,ask_user",
+                                            {"fs.read", "web"}),
+              "explicit group profile requires all groups");
+        const std::string tj_helper = tim::build_tools_json("fs.read,ask_user");
+        check(tj_helper.find("\"read\"") != std::string::npos &&
+                  tj_helper.find("\"bash\"") == std::string::npos &&
+                  tj_helper.find("\"web_render\"") == std::string::npos,
+              "group profile keeps only allowed groups");
+        // switch_mode доступен в fs.read,mode.switch, но не в minimal.
+        check(tim::tool_profile_allows("fs.read,mode.switch", {"fs.read"}),
+              "switch_mode group profile");
+        check(tim::tool_profile_allows("fs.read,mode.switch", {"mode.switch"}),
+              "switch_mode group profile");
+        check(!tim::tool_profile_allows("minimal", {"mode.switch"}),
+              "minimal does not have switch_mode");
     }
 
     // browser: без хоста честно сообщает, что недоступен
@@ -1599,6 +1632,15 @@ doc_
               "original value is preserved as text");
         check(fixed.at(1).get("content").as_string_or("") == "hi",
               "string history content is untouched");
+    }
+
+    // switch_mode без хоста (без g_api) сообщает об ограничении.
+    {
+        const tim::ToolResult sw = tim::execute_tool(
+            "switch_mode", parse_args(R"({"mode":"tim_helper","reason":"test"})"), root);
+        check(sw.is_error &&
+                  sw.text.find("not available") != std::string::npos,
+              "switch_mode without host reports unsupported");
     }
 
     fs::remove_all(root, ec);

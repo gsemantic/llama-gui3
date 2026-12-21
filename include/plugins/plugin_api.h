@@ -720,6 +720,23 @@ struct LlamaHostApi {
      * offsetof(LlamaHostApi, terminal_log_read) + sizeof против api->size.
      */
     char* (*terminal_log_read)(LlamaPluginHost* host, int max_chars);
+
+    /* --- Переключение режима агента (append-only, проверка offsetof) ---
+     *
+     * Ищет зарегистрированный режим по mode_name, показывает пользователю
+     * диалог подтверждения с reason и, при согласии, переключает активный
+     * режим в чате.
+     *
+     * Возвращает 1, если пользователь согласился и режим включён, иначе 0.
+     * Блокирующий вызов из потока агента (как dialog_input/dialog_confirmation).
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, agent_mode_request_switch) + sizeof против
+     * api->size.
+     */
+    int (*agent_mode_request_switch)(LlamaPluginHost* host,
+                                     const char* mode_name,
+                                     const char* reason);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

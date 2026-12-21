@@ -6,16 +6,21 @@
 // ситуациях.
 #pragma once
 
+#include "agent_ns.h"
+
 #include <string>
 #include <vector>
 
-namespace tim {
+namespace AGENT_NS {
 
 struct Skill {
     std::string name;
     std::string description;
     std::string body;
     std::string path;  // файл навыка: по нему тело читается инструментом read
+    // Теги режимов из строки "Modes: news, helper". Пусто — навык доступен
+    // всем режимам.
+    std::vector<std::string> modes;
 };
 
 std::vector<Skill> load_skills(const std::string& dir);
@@ -23,7 +28,9 @@ std::vector<Skill> load_skills(const std::string& dir);
 // Блок для системного промпта (пустая строка, если навыков нет).
 // mode: full — тела в промпте; index — только имя/описание/путь (тело
 // читается по требованию); off — навыки не подмешиваются.
+// tag_filter: режим (helper/news/…); навыки с чужими Modes отбрасываются.
 std::string skills_prompt(const std::vector<Skill>& skills,
-                          const std::string& mode = "full");
+                          const std::string& mode = "full",
+                          const std::string& tag_filter = "");
 
-} // namespace tim
+} // namespace AGENT_NS

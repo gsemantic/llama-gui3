@@ -8,7 +8,7 @@
 #include <map>
 #include <mutex>
 
-namespace tim {
+namespace AGENT_NS {
 
 namespace {
 
@@ -156,4 +156,4 @@ bool Llm::run(const std::string& system_prompt,
     return out.ok;
 }
 
-} // namespace tim
+} // namespace AGENT_NS

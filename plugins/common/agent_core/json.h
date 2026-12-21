@@ -1,15 +1,17 @@
-// json.h — крошечный JSON (разбор + сериализация) для tim_coder.
+// json.h — крошечный JSON (разбор + сериализация) для общего ядра агента.
 //
 // Самодостаточный: без внешних зависимостей. Поддерживает ровно то, что
 // нужно агенту: объекты, массивы, строки (с \uXXXX → UTF-8), числа,
 // true/false/null. Строгий разбор: весь вход — одно значение.
 #pragma once
 
+#include "agent_ns.h"
+
 #include <string>
 #include <utility>
 #include <vector>
 
-namespace tim {
+namespace AGENT_NS {
 
 class Json {
 public:
@@ -94,4 +96,4 @@ std::string json_string(const Json& j, const std::string& path,
                         const std::string& def = "");
 long long json_int(const Json& j, const std::string& path, long long def = 0);
 
-} // namespace tim
+} // namespace AGENT_NS

@@ -6,6 +6,7 @@
 
 #include "json.h"
 #include "plugins/plugin_api.h"
+#include "tools_base.h"
 
 #include <functional>
 #include <string>
@@ -14,17 +15,6 @@
 #include <atomic>
 
 namespace tim {
-
-struct ToolSpec {
-    std::string name;
-    std::string description;
-    std::string parameters_json;  // JSON Schema (объект)
-};
-
-struct ToolResult {
-    std::string text;
-    bool is_error = false;
-};
 
 // Спецификации для отправки провайдеру (OpenAI-формат, массив tools).
 std::vector<ToolSpec> tool_specs();
@@ -75,6 +65,17 @@ extern std::function<void(void* handle)> browser_close;
 
 // Каталог данных хоста (заполняется plugin_main при init).
 extern std::string data_dir;
+
+// Активный режим: пусто или "tim_coder" — базовый каталог плагина,
+// иначе <data_dir>/tim_coder/<mode>. У каждого режима своя история,
+// сессии и план.
+extern std::string mode_name;
+
+// Каталог данных активного режима строкой (для UI плагина).
+std::string mode_data_dir();
+
+// Сбросить кэш проектов: при смене режима у него свой реестр проектов.
+void reset_project_state();
 
 // Текущая сессия (имя лог-файла без расширения). Нужна архиву, чтобы
 // локаторы и очистка были привязаны к сессии, а не ко всему плагину.

@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-namespace tim {
+namespace AGENT_NS {
 
 namespace {
 
@@ -384,4 +384,4 @@ long long json_int(const Json& j, const std::string& path, long long def) {
     return p ? p->as_int(def) : def;
 }
 
-} // namespace tim
+} // namespace AGENT_NS

@@ -42,6 +42,7 @@ std::function<std::string(void*, const std::string&, int)> browser_run;
 std::function<void(void*)> browser_close;
 
 std::string data_dir = ".";
+std::string mode_name;
 std::string session_id = "default";
 std::function<void()> request_new_session;
 std::function<void(const std::string&, const std::string&)> request_resume_session;
@@ -52,6 +53,21 @@ const char* kMemoryScope = "plugin:tim_coder:memory";
 
 LlamaPluginHost* g_host = nullptr;
 const LlamaHostApi* g_api = nullptr;
+
+namespace {
+
+// Каталог активного режима. Базовый режим исторически лежит прямо в
+// <data_dir>/tim_coder (совместимость с уже сохранёнными сессиями), остальные
+// режимы — в подкаталогах.
+fs::path mode_dir_path() {
+    fs::path base = fs::path(data_dir) / "tim_coder";
+    if (!mode_name.empty() && mode_name != "tim_coder") base /= mode_name;
+    return base;
+}
+
+} // namespace
+
+std::string mode_data_dir() { return mode_dir_path().string(); }
 
 Json g_history = Json::array();
 std::mutex g_history_mtx;
@@ -68,7 +84,7 @@ Json g_plan = Json::array();
 void save_history() {
     std::lock_guard<std::mutex> lk(g_history_mtx);
     std::error_code ec;
-    fs::path dir = fs::path(data_dir) / "tim_coder";
+    fs::path dir = mode_dir_path();
     fs::create_directories(dir, ec);
     fs::path p = dir / "session_state.json";
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
@@ -79,7 +95,7 @@ void save_history() {
 
 void load_history() {
     std::lock_guard<std::mutex> lk(g_history_mtx);
-    fs::path p = fs::path(data_dir) / "tim_coder" / "session_state.json";
+    fs::path p = mode_dir_path() / "session_state.json";
     std::error_code ec;
     if (!fs::exists(p, ec)) {
         g_history = Json::array();
@@ -128,7 +144,7 @@ namespace {
 
 void save_plan_locked() {
     std::error_code ec;
-    fs::path dir = fs::path(data_dir) / "tim_coder";
+    fs::path dir = mode_dir_path();
     fs::create_directories(dir, ec);
     std::ofstream f(dir / "plan.json", std::ios::binary | std::ios::trunc);
     if (f) f << g_plan.dump();
@@ -158,7 +174,7 @@ Json plan_snapshot() {
 
 void load_plan() {
     std::lock_guard<std::mutex> lk(g_plan_mtx);
-    fs::path p = fs::path(data_dir) / "tim_coder" / "plan.json";
+    fs::path p = mode_dir_path() / "plan.json";
     std::ifstream f(p, std::ios::binary);
     if (!f) {
         g_plan = Json::array();
@@ -203,7 +219,7 @@ std::string project_key(const std::string& root) {
     return std::string(buf);
 }
 
-fs::path tim_dir() { return fs::path(data_dir) / "tim_coder"; }
+fs::path tim_dir() { return mode_dir_path(); }
 fs::path projects_dir() { return tim_dir() / "projects"; }
 fs::path project_history_path(const std::string& root) {
     return projects_dir() / (project_key(root) + ".json");
@@ -331,6 +347,14 @@ void switch_project_history(const std::string& root) {
     std::lock_guard<std::mutex> lk(g_projects_mtx);
     load_projects_locked();
     switch_project_locked(root);
+}
+
+void reset_project_state() {
+    std::lock_guard<std::mutex> lk(g_projects_mtx);
+    g_projects_loaded = false;
+    g_projects_data_dir.clear();
+    g_active_project.clear();
+    g_projects = Json::object();
 }
 
 Json project_list() {
@@ -1044,7 +1068,7 @@ ToolResult tool_memory_index(const Json& a, const std::string& root) {
         return {"error: RAG index is not available in this host", true};
     }
     // Индексируем все логи сессий из каталога данных.
-    fs::path base = fs::path(data_dir) / "tim_coder" / "sessions";
+    fs::path base = mode_dir_path() / "sessions";
     std::error_code ec;
     if (!fs::is_directory(base, ec)) {
         return {"no session logs to index", false};
@@ -1276,7 +1300,7 @@ SessionLogInfo parse_session_log(const std::string& content) {
 ToolResult resume_session(const std::string& name, bool switch_project) {
     if (name.empty()) return {"error: missing session filename", true};
 
-    fs::path p = fs::path(data_dir) / "tim_coder" / "sessions" / name;
+    fs::path p = mode_dir_path() / "sessions" / name;
     std::error_code ec;
     if (!fs::exists(p, ec)) {
         // Попробуем как абсолютный путь.
@@ -1298,7 +1322,7 @@ ToolResult resume_session(const std::string& name, bool switch_project) {
     // реконструкции по логу: в нём уже есть сжатая история.
     Json restored = Json::array();
     const fs::path state_path =
-        fs::path(data_dir) / "tim_coder" /
+        mode_dir_path() /
         ("session_state." + file_component(stem) + ".json");
     if (fs::exists(state_path, ec)) {
         std::ifstream sf(state_path, std::ios::binary);
@@ -1330,7 +1354,7 @@ ToolResult resume_session(const std::string& name, bool switch_project) {
         // Текущую историю не теряем: кладём её в отдельный файл, из
         // которого её можно восстановить повторным resume.
         std::error_code wec;
-        fs::path dir = fs::path(data_dir) / "tim_coder";
+        fs::path dir = mode_dir_path();
         fs::create_directories(dir, wec);
         const std::string cur =
             (session_id.empty() || session_id == "default")
@@ -1366,7 +1390,7 @@ ToolResult resume_session(const std::string& name, bool switch_project) {
 
 ToolResult tool_session_list(const Json& a, const std::string& root) {
     (void)a; (void)root;
-    fs::path base = fs::path(data_dir) / "tim_coder" / "sessions";
+    fs::path base = mode_dir_path() / "sessions";
     std::error_code ec;
     if (!fs::is_directory(base, ec)) return {"no sessions found", false};
 
@@ -1457,7 +1481,7 @@ ToolResult tool_todo(const Json& a, const std::string& root) {
 int clear_saved_sessions(bool clear_memory) {
     std::error_code ec;
     int removed = 0;
-    const fs::path dir = fs::path(data_dir) / "tim_coder";
+    const fs::path dir = mode_dir_path();
 
     // Логи сессий: именно они наполняют список Sessions.
     const fs::path sessions = dir / "sessions";
@@ -1480,7 +1504,7 @@ int clear_saved_sessions(bool clear_memory) {
     }
 
     // Архив сжатого контекста (файлы по каталогам сессий).
-    removed += static_cast<int>(fs::remove_all(dir / "archive", ec));
+    removed += static_cast<int>(fs::remove_all(archive_root(), ec));
 
     // План задачи относится к текущей работе — сбрасываем вместе с сессиями.
     {
@@ -1531,7 +1555,7 @@ static bool read_archive_by_id(const std::string& archive_id, std::string* out) 
     const std::string stamp = rest.substr(0, dash);
     const std::string seq = rest.substr(dash + 1);
 
-    fs::path dir = fs::path(data_dir) / "tim_coder" / "archive" / sid;
+    fs::path dir = archive_session_dir(sid);
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
     const std::string suffix = "_" + stamp + "_" + seq + ".txt";
@@ -1589,7 +1613,7 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
         if (!sid.empty() && sid != "default") {
             // path_filter — подстрока пути; так поиск ограничивается
             // каталогом нужной сессии, а не всем архивом плагина.
-            path_filter = (fs::path("tim_coder") / "archive" / sid).string();
+            path_filter = archive_session_rel(sid);
         }
     }
 
@@ -1902,8 +1926,29 @@ ToolResult tool_generate_image(const Json& a, const std::string& root) {
     return {text, false};
 }
 
+// Переключение режима агента (C2). Вызывается через хост ABI; проверка
+// offsetof в плагине, а не в цикле: старый хост не падает.
+static ToolResult tool_switch_mode(const Json& a) {
+    const std::string mode = json_string(a, "mode");
+    const std::string reason = json_string(a, "reason");
+    if (mode.empty()) return {"error: missing mode", true};
+
+    // Проверяем наличие поля ABI.
+    if (!g_api || g_api->size < offsetof(LlamaHostApi, agent_mode_request_switch) +
+                          sizeof(g_api->agent_mode_request_switch) ||
+        !g_api->agent_mode_request_switch) {
+        return {"error: mode switching is not available in this host version",
+                true};
+    }
+
+    const int result =
+        g_api->agent_mode_request_switch(g_host, mode.c_str(), reason.c_str());
+    if (result == 1) return {"switched", false};
+    return {"declined by user", false};
+}
+
 std::vector<ToolSpec> tool_specs() {
-    return {
+    std::vector<ToolSpec> specs = {
         {"bash", "Run a shell command in the project root. Returns stdout+stderr and exit code. Optional timeout_ms (default 120000, max 900000).",
          R"({"type":"object","properties":{"command":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["command"]})"},
         {"read", "Read a file with line numbers. Optional offset/limit (0-based offset).",
@@ -1948,22 +1993,17 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"url":{"type":"string"},"actions":{"type":"array","items":{"type":"object"}},"timeout_ms":{"type":"integer"}}})"},
           {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
            R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
+          {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
+           R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
     };
+    // Группы возможностей: по ним режим решает, что объявлять модели.
+    for (auto& s : specs) s.groups = base_tool_groups(s.name);
+    return specs;
 }
 
 bool tool_profile_has(const std::string& profile, const std::string& tool) {
-    if (profile.empty() || profile == "full") return true;
-    if (profile == "minimal") {
-        static const std::set<std::string> core = {
-            "bash", "read", "write", "edit", "list", "glob", "grep",
-            "todo", "ask_user"};
-        return core.count(tool) > 0;
-    }
-    if (profile == "code") {
-        // Веб и генерация изображений не нужны правке кода.
-        static const std::set<std::string> non_code = {
-            "web_render", "browser", "generate_image"};
-        return non_code.count(tool) == 0;
+    for (const auto& s : tool_specs()) {
+        if (s.name == tool) return tool_profile_allows(profile, s.groups);
     }
     return true;
 }
@@ -1971,7 +2011,7 @@ bool tool_profile_has(const std::string& profile, const std::string& tool) {
 std::string build_tools_json(const std::string& profile) {
     Json arr = Json::array();
     for (const auto& s : tool_specs()) {
-        if (!tool_profile_has(profile, s.name)) continue;
+        if (!tool_profile_allows(profile, s.groups)) continue;
         Json fn = Json::object();
         fn.set("name", Json(s.name));
         fn.set("description", Json(s.description));
@@ -2061,6 +2101,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "web_render") r = tool_web_render(args);
     else if (name == "browser") r = tool_browser(args);
     else if (name == "generate_image") r = tool_generate_image(args, root);
+    else if (name == "switch_mode") r = tool_switch_mode(args);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);

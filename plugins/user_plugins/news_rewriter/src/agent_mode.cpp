@@ -1,8 +1,8 @@
 // agent_mode.cpp — News Rewriter как режим агента в основном чате.
 //
 // Каркас повторяет tim_coder (on_message/on_stop/is_busy/render_extras), но
-// ядро цикла берётся из скопированного src/agent_core, а предметные
-// инструменты — из news_tools.cpp. ImGui вызывается ТОЛЬКО в render_extras
+// ядро цикла берётся из общего plugins/common/agent_core (namespace news),
+// а предметные инструменты — из news_tools.cpp. ImGui вызывается ТОЛЬКО в render_extras
 // (UI-поток); on_message может выполняться в потоке отправки чата.
 #include "agent_mode.h"
 
@@ -120,17 +120,81 @@ void read_model_limits(long long* context, long long* max_output) {
     const std::string s(raw);
     if (api->free_string) api->free_string(host, raw);
 
-    tim::Json j;
+    news::Json j;
     std::string err;
-    if (!tim::Json::parse(s, j, &err)) return;
+    if (!news::Json::parse(s, j, &err)) return;
     long long c = j.get("context").as_int(0);
     if (c <= 0) c = j.get("context_window").as_int(0);
     if (context) *context = c;
     if (max_output) *max_output = j.get("max_output").as_int(0);
 }
 
-char* on_message(LlamaPluginHost* host, const char* user_message, void* user_data) {
-    (void)host;
+// Системный промпт режима news_rewriter. Это профиль режима (правила
+// предметной работы), а цикл LLM ↔ инструменты общий.
+std::string news_system_prompt(const std::string& root,
+                               const std::vector<news::Skill>& skills) {
+    return std::string(R"(Ты — News Rewriter, агент плагина новостного рерайта в llama-gui.
+Ты умеешь: менять настройки плагина, управлять источниками, запускать обход,
+разбирать структуру страниц-источников, подбирать схему извлечения текста
+и генерировать изображения моделью хоста (инструмент generate_image).
+
+Правила:
+- Отвечай кратко и по делу, на языке пользователя.
+- Не выдумывай текущие значения настроек: сначала вызови settings_get.
+- Меняй настройки через settings_set, источники — через sources.
+- Для разведки страницы: page_fetch → page_report → (page_search при
+  сомнении) → extraction_test → extraction_save. Не сохраняй схему,
+  пока extraction_test не дал приемлемый результат.
+- Жалоба словами («не та обложка», «рерайт слишком короткий», «тащит рекламу»):
+  1) diagnose по нужному источнику; 2) покажи пользователю найденные причины
+  и конкретные предложения; 3) ЖДИ явного согласия; 4) примени правки
+  (settings_set / extraction_save); 5) повтори diagnose или rewrite_preview и
+  покажи «было → стало».
+- Не меняй настройки «на глаз» без диагностики и согласия, если пользователь
+  не попросил прямо.
+- Обход запускай только по явной просьбе пользователя (crawl run).
+- Изображение генерируй инструментом generate_image (prompt ВСЕГДА на
+  английском, даже если пользователь пишет по-русски: image-модели лучше
+  понимают английские описания; переводи смысл, а не слова дословно; не
+  добавляй в кадр текст, которого не просили; size/caption по желанию).
+  Для правки существующего изображения
+  передавай его полем image (URL или локальный путь). При edit описывай ТОЛЬКО
+  текущее изменение: не переноси тему прошлых сообщений (птица, сезон, сюжет)
+  в промпт, если пользователь не просил. Ты не видишь референс, поэтому не
+  описывай и не достраивай «исходную сцену» и не утверждай, что на нём есть.
+  Если инструмент ответил, что редактирование не поддержано, скажи честно и
+  НЕ генерируй замену. Не подменяй generate_image скачиванием картинки через
+  page_fetch и не ищи сторонние API: модель изображения уже настроена в хосте.
+- Если пользователь дал адрес входа и/или выхода: сам настрой конфиг
+  (sources add/update, settings_set для sink/rewrite), но сначала прочитай
+  текущие значения settings_get. Тип входа определи через source_probe
+  (лента/список/статья), а не угадывай. Перед crawl run покажи план и дождись
+  согласия. Без явной просьбы публикуй только draft. Пароли и API-ключи не
+  проси в чате: они задаются в профиле или .env.
+- Готовую статью без источника (копирайт) отправляй через publish_article
+  только после подтверждения; иллюстрацию сгенерируй generate_image и передай
+  её путь в image.
+- Сомнительные действия (публикация, удаление источников) подтверждай
+  вопросом пользователю.
+- Не повторяй один и тот же вызов, если он уже дал ответ.
+- Завершая задачу, давай краткий итог: что изменено и что проверено.
+- Не останавливайся на фразе-плане: если нужен инструмент, вызывай его
+  в этом же ходе.)") +
+        "\n\nРабочий каталог агента: " + root +
+        "\n\nДолговременная память: у тебя есть инструменты memory_search и "
+        "memory_index. Используй memory_search, когда пользователь ссылается "
+        "на предыдущие задачи/решения/файлы из прошлых сессий, чтобы "
+        "подгрузить только релевантные фрагменты, а не всю историю. "
+        "memory_index переиндексирует логи сессий. "
+        "Когда контекст сжимается, старая часть диалога и большие выводы "
+        "инструментов уходят в архив; используй archive_search, если нужны "
+        "детали, которых нет в сводке. " +
+        std::string("session_new начнёт новую сессию (очистит историю). История диалога ") +
+        "сохраняется между запусками приложения в session_state.json." +
+        news::skills_prompt(skills);
+}
+
+char* on_message(LlamaPluginHost* host, const char* user_message, void* user_data) {    (void)host;
     (void)user_data;
     LlamaPluginHost* h = agent_bridge::host();
     const LlamaHostApi* api = agent_bridge::api();
@@ -141,14 +205,14 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
     g_cancel.store(false);
     // Долгие инструменты (генерация изображения ждёт хост кусками по 250 мс)
     // видят кнопку Стоп: без этого ожидание нельзя прервать.
-    tim::is_cancelled = []() { return g_cancel.load(); };
+    news::is_cancelled = []() { return g_cancel.load(); };
     // Сброс busy при любом выходе, включая исключение (иначе кнопка «Стоп»
     // и признак занятости остались бы навсегда).
     struct BusyGuard {
         ~BusyGuard() { g_busy.store(false); }
     } busy_guard;
 
-    tim::AgentConfig cfg;
+    news::AgentConfig cfg;
     cfg.root = resolve_work_dir();
     cfg.skills_dir = resolve_skills_dir();
     cfg.max_steps = host_setting_int("news_rewriter.agent.max_steps", 24);
@@ -166,9 +230,28 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
 
     const std::string msg = user_message ? user_message : "";
 
-    cfg.history = tim::g_history;
-    tim::Json working_history = tim::Json::array();
+    cfg.history = news::g_history;
+    news::Json working_history = news::Json::array();
     cfg.history_out = &working_history;
+
+    // Хуки режима: промпт и инструменты news_rewriter. Цикл общий
+    // (plugins/common/agent_core), предметное приходит отсюда.
+    cfg.hooks.build_system_prompt =
+        [](const std::string& root, const std::vector<news::Skill>& skills) {
+            return news_system_prompt(root, skills);
+        };
+    cfg.hooks.build_tools_request = [](const std::string&, bool required) {
+        return std::string("{\"tools\":") + news::build_tools_json() +
+               ",\"tool_choice\":\"" + (required ? "required" : "auto") + "\"}";
+    };
+    cfg.hooks.execute_tool =
+        [](const std::string& name, const news::Json& args,
+           const std::string& root) {
+            return news::execute_tool(name, args, root);
+        };
+    cfg.hooks.is_session_tool = [](const std::string& name) {
+        return name == "session_resume" || name == "session_new";
+    };
 
     cfg.log = [](const std::string& m) {
         LlamaPluginHost* hh = agent_bridge::host();
@@ -183,27 +266,27 @@ char* on_message(LlamaPluginHost* host, const char* user_message, void* user_dat
             aa->agent_mode_push_event(hh, m.c_str());
     };
 
-    tim::Agent agent(h, api, cfg);
+    news::Agent agent(h, api, cfg);
     std::string result = agent.run(msg, g_cancel);
 
     {
-        std::lock_guard<std::mutex> hist_lk(tim::g_history_mtx);
-        if (working_history.is_array()) tim::g_history = working_history;
+        std::lock_guard<std::mutex> hist_lk(news::g_history_mtx);
+        if (working_history.is_array()) news::g_history = working_history;
         bool already_saved = false;
-        if (tim::g_history.size() > 0) {
-            const tim::Json& last = tim::g_history.at(tim::g_history.size() - 1);
+        if (news::g_history.size() > 0) {
+            const news::Json& last = news::g_history.at(news::g_history.size() - 1);
             already_saved =
                 last.get("role").as_string_or("") == "assistant" &&
                 last.get("content").as_string_or("") == result;
         }
         if (!already_saved) {
-            tim::Json a = tim::Json::object();
-            a.set("role", tim::Json(std::string("assistant")));
-            a.set("content", tim::Json(result));
-            tim::g_history.push_back(a);
+            news::Json a = news::Json::object();
+            a.set("role", news::Json(std::string("assistant")));
+            a.set("content", news::Json(result));
+            news::g_history.push_back(a);
         }
     }
-    tim::save_history();
+    news::save_history();
 
     return strdup(result.c_str());
 }

@@ -1,4 +1,4 @@
-// compaction.h — сжатие истории агента tim_coder.
+// compaction.h — сжатие истории агента (общее ядро).
 //
 // Зачем отдельный модуль: до него «сжатием» был один порог по символам
 // (kMaxMessageChars), который молча вычищал старые результаты инструментов.
@@ -16,21 +16,39 @@
 // означает «потеряно».
 #pragma once
 
+#include "agent_ns.h"
+
 #include "json.h"
 
 #include <string>
 
-namespace tim {
+// Архив агента: подкаталог data_dir и RAG-скоуп. У каждого плагина свой архив,
+// поэтому значения задаются при сборке (CMake), как AGENT_NS: код один, данные
+// разные. Значения по умолчанию нужны самостоятельным сборкам (тесты).
+#ifndef AGENT_ARCHIVE_DIR
+#define AGENT_ARCHIVE_DIR "agent/archive"
+#endif
+#ifndef AGENT_ARCHIVE_SCOPE
+#define AGENT_ARCHIVE_SCOPE "plugin:agent:archive"
+#endif
+
+namespace AGENT_NS {
 
 struct CompactConfig {
     // Размер окна модели (0 — хост не сообщил).
     long long context_tokens = 0;
     // Резерв под ответ модели (0 — неизвестен).
     long long max_output_tokens = 0;
+    // Токены на служебную часть запроса, которой нет в messages: JSON
+    // инструментов, обёртки провайдера. Без них бюджет окна занижается,
+    // и сжатие срабатывает позже реального предела.
+    long long overhead_tokens = 0;
     // Порог срабатывания относительно доступного места (0.5…0.95).
     double threshold = 0.75;
     // Сколько последних пользовательских ходов оставить как есть.
     int keep_recent_turns = 4;
+    // Сжать даже ниже порога (например, перед жёстким лимитом сообщений).
+    bool force = false;
     // Выключено — сжатие не выполняется вообще.
     bool enabled = true;
     // Писать ли архив (если RAG/каталог данных недоступны, файл всё равно
@@ -83,4 +101,13 @@ std::string archive_text(const std::string& text, const std::string& kind,
 // инструмент archive_search).
 extern const char* kArchiveScope;
 
-} // namespace tim
+// Корень архива: data_dir/<AGENT_ARCHIVE_DIR>. Нужен очистке сессий.
+std::string archive_root();
+
+// Каталог архива сессии (абсолютный путь).
+std::string archive_session_dir(const std::string& session_id);
+
+// Относительный путь сессии для path_filter RAG-поиска.
+std::string archive_session_rel(const std::string& session_id);
+
+} // namespace AGENT_NS

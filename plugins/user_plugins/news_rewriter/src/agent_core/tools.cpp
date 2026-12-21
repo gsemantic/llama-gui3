@@ -30,7 +30,7 @@
 
 namespace fs = std::filesystem;
 
-namespace tim {
+namespace AGENT_NS {
 
 std::function<std::string(const std::string&, const std::string&, int,
                          const std::string&)>
@@ -552,9 +552,9 @@ ToolResult tool_rag_index(const Json& a, const std::string& root) {
         bool file_ok = false;
         if (rag_index_document_ex) {
             std::string resp = rag_index_document_ex(scope, abs, "");
-            tim::Json j;
+            news::Json j;
             std::string perr;
-            if (tim::Json::parse(resp, j, &perr)) {
+            if (news::Json::parse(resp, j, &perr)) {
                 file_ok = j.get("ok").as_bool(false);
                 if (j.get("truncated").as_bool(false)) {
                     truncated = true;
@@ -598,9 +598,9 @@ ToolResult tool_rag_query(const Json& a, const std::string& root) {
     const std::string scope = "plugin:news_rewriter";
     std::string resp = rag_search_ex(scope, query, k, path_filter);
 
-    tim::Json j;
+    news::Json j;
     std::string perr;
-    if (!tim::Json::parse(resp, j, &perr)) {
+    if (!news::Json::parse(resp, j, &perr)) {
         return {"error: bad RAG response: " + perr, true};
     }
     if (!j.get("ok").as_bool(false)) {
@@ -611,15 +611,15 @@ ToolResult tool_rag_query(const Json& a, const std::string& root) {
         // Подсказка по статусу скоупа, если доступно.
         if (rag_scope_info) {
             std::string info = rag_scope_info(scope);
-            tim::Json ij;
-            if (tim::Json::parse(info, ij, &perr)) {
+            news::Json ij;
+            if (news::Json::parse(info, ij, &perr)) {
                 msg += "\nscope_info: " + info;
             }
         }
         return {msg, true};
     }
 
-    const tim::Json& chunks = j.get("chunks");
+    const news::Json& chunks = j.get("chunks");
     if (!chunks.is_array() || chunks.size() == 0) {
         std::string msg = "no RAG results";
         if (rag_scope_info) {
@@ -630,7 +630,7 @@ ToolResult tool_rag_query(const Json& a, const std::string& root) {
 
     std::ostringstream os;
     for (size_t i = 0; i < chunks.size(); ++i) {
-        const tim::Json& c = chunks.at(i);
+        const news::Json& c = chunks.at(i);
         if (i > 0) os << "\n---\n";
         std::string fp = c.get("file_path").as_string();
         int line = c.get("start_line").as_int(0);
@@ -655,9 +655,9 @@ ToolResult tool_memory_search(const Json& a, const std::string& root) {
     if (k > 20) k = 20;
 
     std::string resp = rag_search_ex(MEMORY_SCOPE, query, k, "");
-    tim::Json j;
+    news::Json j;
     std::string perr;
-    if (!tim::Json::parse(resp, j, &perr)) {
+    if (!news::Json::parse(resp, j, &perr)) {
         return {"error: bad RAG response: " + perr, true};
     }
     if (!j.get("ok").as_bool(false)) {
@@ -667,14 +667,14 @@ ToolResult tool_memory_search(const Json& a, const std::string& root) {
         if (!code.empty()) msg += " (" + code + ")";
         return {msg, true};
     }
-    const tim::Json& chunks = j.get("chunks");
+    const news::Json& chunks = j.get("chunks");
     if (!chunks.is_array() || chunks.size() == 0) {
         return {"no relevant past-session snippets", false};
     }
     std::ostringstream os;
     os << "[memory hits: " << chunks.size() << "]";
     for (size_t i = 0; i < chunks.size(); ++i) {
-        const tim::Json& c = chunks.at(i);
+        const news::Json& c = chunks.at(i);
         os << "\n---\n";
         std::string fp = c.get("file_path").as_string();
         int line = c.get("start_line").as_int(0);
@@ -706,10 +706,10 @@ ToolResult tool_memory_index(const Json& a, const std::string& root) {
         std::string abs = fs::weakly_canonical(e.path(), ec).string();
         if (ec || abs.empty()) abs = fs::absolute(e.path()).string();
         std::string resp = rag_index_document_ex(MEMORY_SCOPE, abs, "");
-        tim::Json j;
+        news::Json j;
         std::string perr;
         bool file_ok = false;
-        if (tim::Json::parse(resp, j, &perr)) {
+        if (news::Json::parse(resp, j, &perr)) {
             file_ok = j.get("ok").as_bool(false);
         }
         if (file_ok) ++ok;
@@ -1070,7 +1070,7 @@ static bool read_archive_by_id(const std::string& archive_id, std::string* out) 
     const std::string stamp = rest.substr(0, dash);
     const std::string seq = rest.substr(dash + 1);
 
-    fs::path dir = fs::path(data_dir) / "news_rewriter" / "agent" / "archive" / sid;
+    fs::path dir = archive_session_dir(sid);
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
     const std::string suffix = "_" + stamp + "_" + seq + ".txt";
@@ -1128,7 +1128,7 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
         if (!sid.empty() && sid != "default") {
             // path_filter — подстрока пути; так поиск ограничивается
             // каталогом нужной сессии, а не всем архивом плагина.
-            path_filter = (fs::path("news_rewriter") / "agent" / "archive" / sid).string();
+            path_filter = archive_session_rel(sid);
         }
     }
 
@@ -1308,6 +1308,24 @@ ToolResult tool_generate_image(const Json& a, const std::string& root) {
     return {text, false};
 }
 
+// Переключение режима агента (C2).
+static ToolResult tool_switch_mode(const Json& a) {
+    const std::string mode = json_string(a, "mode");
+    const std::string reason = json_string(a, "reason");
+    if (mode.empty()) return {"error: missing mode", true};
+    if (!g_api || g_api->size <
+                      offsetof(LlamaHostApi, agent_mode_request_switch) +
+                          sizeof(g_api->agent_mode_request_switch) ||
+        !g_api->agent_mode_request_switch) {
+        return {"error: mode switching is not available in this host version",
+                true};
+    }
+    const int result =
+        g_api->agent_mode_request_switch(g_host, mode.c_str(), reason.c_str());
+    if (result == 1) return {"switched", false};
+    return {"declined by user", false};
+}
+
 std::vector<ToolSpec> tool_specs() {
     std::vector<ToolSpec> specs = {
         {"read", "Read a file with line numbers. Optional offset/limit (0-based offset).",
@@ -1336,7 +1354,13 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{}})"},
           {"generate_image", "Generate an image from a text prompt using the host's configured image model. Always write the prompt in English, regardless of the language the user speaks: image models understand English descriptions best; translate the meaning, not the words. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
            R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
+          {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
+           R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
     };
+
+    // Группы базовых инструментов (fs.read, rag, memory, image, …): по ним
+    // режим решает, что объявлять модели.
+    for (auto& s : specs) s.groups = base_tool_groups(s.name);
 
     // Предметные инструменты news_rewriter (настройки, источники, обход,
     // разведка страниц). Их описания живут в news_tools.cpp, чтобы копия
@@ -1351,15 +1375,17 @@ std::vector<ToolSpec> tool_specs() {
             if (name.empty()) continue;
             specs.push_back({name,
                              e.get("description").as_string_or(""),
-                             e.get("parameters").dump()});
+                             e.get("parameters").dump(),
+                             {"news.domain"}});
         }
     }
     return specs;
 }
 
-std::string build_tools_json() {
+std::string build_tools_json(const std::string& profile) {
     Json arr = Json::array();
     for (const auto& s : tool_specs()) {
+        if (!tool_profile_allows(profile, s.groups)) continue;
         Json fn = Json::object();
         fn.set("name", Json(s.name));
         fn.set("description", Json(s.description));
@@ -1454,10 +1480,11 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
     else if (name == "generate_image") r = tool_generate_image(args, root);
+    else if (name == "switch_mode") r = tool_switch_mode(args);
     else return {"error: unknown tool: " + name, true};
 
     r.text = sanitize_utf8(r.text);
     return r;
 }
 
-} // namespace tim
+} // namespace AGENT_NS

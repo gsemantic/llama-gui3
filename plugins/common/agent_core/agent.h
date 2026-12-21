@@ -1,15 +1,44 @@
-// agent.h — агент-цикл tim_coder: LLM ↔ инструменты до финального ответа.
+// agent.h — общий цикл агента: LLM ↔ инструменты до финального ответа.
+//
+// Один исходник на все плагины (namespace AGENT_NS). Всё, что зависит от
+// плагина или режима, приходит через AgentHooks: промпт, набор инструментов,
+// их выполнение и права. Сам цикл ничего не знает о tim_coder или news.
 #pragma once
 
 #include "compaction.h"
 #include "json.h"
 #include "llm.h"
+#include "skills.h"
+#include "tools_base.h"
 
 #include <atomic>
 #include <functional>
 #include <string>
 
-namespace tim {
+namespace AGENT_NS {
+
+// Хуки режима. Пустой хук означает «в этом режиме возможности нет»:
+// цикл деградирует (нет инструментов, нет промпта), а не падает.
+struct AgentHooks {
+    // Полный системный промпт режима. skills уже загружены из skills_dir.
+    std::function<std::string(const std::string& root,
+                              const std::vector<Skill>& skills)>
+        build_system_prompt;
+    // JSON запроса инструментов: {"tools":[...],"tool_choice":...}.
+    // profile — из AgentConfig::tool_profile; required — требовать вызов.
+    std::function<std::string(const std::string& profile, bool required)>
+        build_tools_request;
+    // Выполнить инструмент режима. root — корень проекта агента.
+    std::function<ToolResult(const std::string& name, const Json& args,
+                             const std::string& root)>
+        execute_tool;
+    // Безопасно ли выполнять инструмент параллельно с другими (только чтение).
+    std::function<bool(const std::string& name)> is_read_only;
+    // Инструмент переключил сессию/проект: цикл завершает текущий ход.
+    std::function<bool(const std::string& name)> is_session_tool;
+    // Пользователь нажал Стоп. По умолчанию — cancel, переданный в run().
+    std::function<bool()> is_cancelled;
+};
 
 struct AgentConfig {
     std::string root;       // корень проекта
@@ -40,11 +69,12 @@ struct AgentConfig {
     double compact_threshold = 0.75;
     int compact_keep_turns = 4;
     // Разбирать ТЕКСТОВЫЕ вызовы инструментов (fallback для моделей без
-    // нативных tool_calls). По умолчанию ВЫКЛ — нативный путь основной.
+    // нативных tool_calls). По умолчанию ВКЛ.
     bool textual_tool_calls = true;
-    // Политика RAG: free|paid|off (см. rag_policy.h). Влияет только на
-    // подсказку агенту, не на сам индекс. Неизвестность = paid.
-    std::string rag_policy = "paid";
+
+    // Всё плагинное: промпт, инструменты, их выполнение и права.
+    AgentHooks hooks;
+
     // Диагностический лог (через api->log хоста). Пусто — не логировать.
     std::function<void(const std::string&)> log;
     // Отправка события в чат (строка с управляющим байтом в начале:
@@ -74,4 +104,10 @@ private:
     AgentConfig cfg_;
 };
 
-} // namespace tim
+// Общие куски системного промпта: текущая дата и инструкции проекта
+// (AGENTS.md или CLAUDE.md из корня). Режим составляет свой текст сам, но
+// эти два куска одинаковы для всех и живут в ядре.
+std::string prompt_today_stamp();
+std::string prompt_project_instructions(const std::string& root);
+
+} // namespace AGENT_NS

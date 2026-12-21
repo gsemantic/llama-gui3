@@ -444,6 +444,11 @@ if(BUILD_PLUGINS)
     endif()
     add_test(NAME PluginLoader COMMAND test_plugin_loader)
 
+    # A4: ядро агента живёт в одном месте (plugins/common/agent_core);
+    # копия в плагине ломает единый источник и расходится с оригиналом.
+    add_test(NAME AgentCoreCopies
+        COMMAND ${CMAKE_SOURCE_DIR}/scripts/check_agent_core_copies.sh)
+
     # tim_coder через РЕАЛЬНЫЙ хост: PluginManager + Settings + OpenRouterClient.
     # Проверяет, что tools доходят до провайдера и приходят нативные tool_calls.
     add_executable(test_tim_coder_host core/test_tim_coder_host.cpp)

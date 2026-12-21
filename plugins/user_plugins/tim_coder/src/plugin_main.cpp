@@ -6,6 +6,7 @@
 
 #include "agent.h"
 #include "compaction.h"
+#include "mode_profile.h"
 #include "rag_policy.h"
 #include "tools.h"
 
@@ -22,6 +23,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -91,7 +93,7 @@ struct SessionLogger {
     bool start(const std::string& user_message, const std::string& root,
                const std::string& skills_dir, int max_steps) {
         std::lock_guard<std::mutex> lk(mtx);
-        dir = data_dir() + "/tim_coder/sessions";
+        dir = tim::mode_data_dir() + "/sessions";
         std::error_code ec;
         fs::create_directories(dir, ec);
 
@@ -399,8 +401,182 @@ std::string resolve_skills_dir() {
 #endif
 }
 
+// Профили режимов, которые регистрирует этот .so. Настройки режима лежат в
+// tim_coder.mode.<name>.*, поэтому дефолты здесь, а не в коде профиля.
+struct TimMode {
+    const char* name;
+    const char* display_name;
+    const char* default_groups;
+    const char* default_skill_tag;
+    int default_max_steps;
+};
+
+static const TimMode g_modes[] = {
+    {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
+    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch", "helper", 20},
+    {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
+};
+constexpr size_t kModeCount = sizeof(g_modes) / sizeof(g_modes[0]);
+
+tim::ModeProfile load_mode_profile(const TimMode& m) {
+    const std::string prefix = std::string("tim_coder.mode.") + m.name + ".";
+    tim::ModeProfile p;
+    p.name = m.name;
+    p.display_name = m.display_name;
+    p.tool_groups = get_setting(prefix + "tool_groups", m.default_groups);
+    if (p.tool_groups.empty()) p.tool_groups = m.default_groups;
+    p.skill_tags = get_setting(prefix + "skill_tags", m.default_skill_tag);
+    p.model_role = get_setting(prefix + "model_role", "");
+    p.session_namespace = m.name;
+    p.max_steps = get_setting_int(prefix + "max_steps", m.default_max_steps);
+    if (p.max_steps <= 0) p.max_steps = m.default_max_steps;
+    p.compact = get_setting_bool(prefix + "compact", true);
+    if (std::string(m.name) == "tim_helper")
+        p.permissions_hint = "read-only";
+    else if (std::string(m.name) == "assistant")
+        p.permissions_hint = "router";
+    else
+        p.permissions_hint = "full";
+    return p;
+}
+
+// Переключить данные плагина на режим: история, сессии, проекты и план у
+// каждого режима свои (M4). Вызывается в начале хода, под g_busy_mutex.
+void enter_mode(const tim::ModeProfile& p) {
+    if (tim::mode_name == p.name) return;
+    // Запоминаем открытый лог режима, чтобы вернувшись продолжить ту же
+    // сессию, а не начинать новую.
+    static std::map<std::string, std::string> mode_logs;
+    {
+        const std::string cur = g_session_logger.log_path();
+        if (!cur.empty() && !tim::mode_name.empty()) mode_logs[tim::mode_name] = cur;
+    }
+    tim::save_history();
+    tim::mode_name = p.name;
+    g_session_logger.rotate();
+    {
+        auto it = mode_logs.find(p.name);
+        if (it != mode_logs.end() && !it->second.empty())
+            g_session_logger.set_next_log(it->second);
+    }
+    tim::session_id = "default";
+    g_session_pinned.store(false, std::memory_order_relaxed);
+    tim::reset_project_state();
+    tim::load_history();
+    tim::load_plan();
+    tim::g_history_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Системный промпт режима tim_coder. Живёт в плагине, а не в общем ядре:
+// это профиль режима (текст правил), а цикл один для всех.
+std::string tim_system_prompt(const std::string& root,
+                              const std::vector<tim::Skill>& skills,
+                              const std::string& skills_mode,
+                              const std::string& rag_policy,
+                              const std::string& skill_tag) {
+    const std::string base = R"(Ты — tim_coder, минимальный AI-кодер, работающий в терминале проекта.
+Ты решаешь задачи по коду: читаешь, правишь, запускаешь команды и ищешь по проекту.
+
+Правила:
+- Отвечай кратко и по делу.
+- Чтобы узнать факт о проекте — используй инструменты (read/grep/glob/list), а не догадки.
+- Для первого обзора проекта зови repo_map: это локальная карта (файлы + символы) из кэша, без сети; path/query сужают, max_chars ограничивает контекст. Она дешевле десятков grep/read: по карте видны номера строк, поэтому большие файлы читай диапазонами (offset/limit), а не целиком.
+- Правки вноси через edit/write; перед правкой прочитай файл.
+- Команды запускай через bash.
+- Если нужно увидеть, что печатает терминал процесса llama-gui (ошибки запуска, логи плагинов, падение сервера) — читай terminal_log (pattern сужает вывод). Это терминал ХОСТА, а не проекта: вывод приложения проекта смотри через bash (он работает в корне проекта), например с редиректом в лог-файл, или читай его собственный лог.
+- Не выдумывай содержимое файлов: сначала прочитай.
+- Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
+- Если команда упала: прочитай stderr и код выхода, исправь причину. Не повторяй тот же вызов с мелкими изменениями.
+- Для веб-страниц под логином, JS-рендеринга и консоли браузера (devtools) используй web_render (headless Chromium хоста), а не только curl.
+- Проверяй результат инструментами: не заявляй успех, не запустив проверку.
+- Не перекладывай проверку на пользователя: если можешь проверить сам (bash, web_render, логи) — проверь и покажи результат.
+- Если задача неоднозначна и без ответа можно сделать не то — спроси пользователя инструментом ask_user; не спрашивай о том, что можешь выяснить сам.
+- Для многошаговых задач веди план инструментом todo и отмечай прогресс (pending/in_progress/done).
+- Как только информации достаточно — внеси изменения через edit/write и запусти проверки, затем дай итоговый ответ БЕЗ вызова инструментов.
+- Завершая задачу, всегда давай краткий итог: что изменено, какие проверки запущены и что осталось сделать.
+- Не останавливайся на фразе-плане («Let me inspect…»): если нужно прочитать файл, вызови read в этом же ходе.
+- Для правки изображения передавай исходник в generate_image полем image (URL или локальный путь). При edit описывай ТОЛЬКО текущее изменение: не переноси тему прошлых сообщений (птица, сезон, сюжет) в промпт, если пользователь не просил. Ты не видишь референс, поэтому не описывай и не достраивай «исходную сцену» и не утверждай, что на нём есть. Если инструмент ответил, что редактирование не поддержано, скажи честно и НЕ генерируй замену.
+- Ответ должен быть законченным: не обрывай его на полуслове.)";
+
+    return base +
+        "\n\nProject root: " + root +
+        "\nCurrent date: " + tim::prompt_today_stamp() +
+        "\nbash already runs in the project root; do not cd to /workspace." +
+        tim::prompt_project_instructions(root) +
+        "\n" + tim::rag_policy_hint(rag_policy) +
+        "\n\nДолговременная память: у тебя есть инструменты memory_search и "
+        "memory_index. Используй memory_search, когда пользователь ссылается "
+        "на предыдущие задачи/решения/файлы из прошлых сессий, чтобы "
+        "подгрузить только релевантные фрагменты, а не всю историю. "
+        "memory_index переиндексирует логи сессий. "
+        "Когда контекст сжимается, старая часть диалога и большие выводы "
+        "инструментов уходят в архив; используй archive_search, если нужны "
+        "детали, которых нет в сводке. " +
+        std::string("session_list покажет сохранённые сессии, session_resume загрузит ") +
+        "выбранную в контекст для продолжения работы, session_new начнёт " +
+        "новую сессию (очистит историю). История диалога сохраняется " +
+        "между запусками приложения в session_state.json." +
+        tim::skills_prompt(skills, skills_mode, skill_tag);
+}
+
+// Системный промпт режима tim_helper: настройки и диагностика. У режима
+// только чтение и вопрос пользователю, поэтому правила про правки проекта
+// здесь не нужны.
+std::string tim_helper_system_prompt(const std::string& root,
+                                     const std::vector<tim::Skill>& skills,
+                                     const std::string& skills_mode,
+                                     const std::string& skill_tag) {
+    return std::string(R"(Ты — tim_helper, режим настройки и диагностики llama-gui.
+Ты помогаешь разобраться с настройками модели, сервера и плагинов.
+
+Правила:
+- Отвечай кратко, на языке пользователя.
+- Сначала прочитай текущие значения (файлы профиля и настроек через read), не выдумывай их.
+- Предлагай изменение как diff «было → стало» и объясняй причину.
+- Применяй изменение (edit/write) только после явного подтверждения пользователя через ask_user.
+- Для настроек модели (profiles/default.json, секции model_loading, gpu, batch, sampling):
+  прочитай файл, покажи diff, спроси согласие, примени edit, предложи перезапуск сервера.
+- Перезапуск сервера — только после явного согласия пользователя.
+- Если задача требует bash или команд — предложи переключиться в режим Tim Coder (switch_mode).
+- Не публикуй секреты (пароли, API-ключи) в ответе.
+- Завершая задачу, дай краткий итог: что проверено, что изменено, нужен ли перезапуск.)") +
+        "\n\nProject root: " + root +
+        "\nCurrent date: " + tim::prompt_today_stamp() +
+        tim::skills_prompt(skills, skills_mode, skill_tag);
+}
+
+// Системный промпт режима assistant: маршрутизатор (C3). Определяет задачу
+// и предлагает подходящий режим. Не решает задачу сам — только читает и
+// направляет.
+std::string assistant_system_prompt(const std::string& root,
+                                    const std::vector<tim::Skill>& skills,
+                                    const std::string& skills_mode,
+                                    const std::string& skill_tag) {
+    return std::string(R"(Ты — Assistant, маршрутизатор задач llama-gui.
+Ты помогаешь пользователю определить, какой режим лучше подходит для его задачи.
+
+У тебя есть три инструмента:
+  - read/list — чтобы узнать контекст задачи (файлы проекта, настройки).
+  - ask_user — чтобы уточнить, что именно нужно.
+  - switch_mode — чтобы переключиться в подходящий режим с согласия пользователя.
+
+Правила:
+- Определи задачу пользователя. Если она явно подходит под один из режимов
+  (Tim Coder — правка кода, Tim Helper — настройки, News Rewriter — новости),
+  предложи переключиться: сначала ask_user, потом switch_mode.
+- Если задача неоднозначна — уточни через ask_user.
+- Не пытайся выполнить задачу сам: у тебя нет bash, edit, write или web.
+- Если пользователь просто задаёт вопрос — ответь из своих знаний или прочитай
+  нужные файлы, не переключая режим.
+- Одна смена режима за сообщение. Не переключай режим без явного согласия
+  пользователя.)") +
+        "\n\nProject root: " + root +
+        "\nCurrent date: " + tim::prompt_today_stamp() +
+        tim::skills_prompt(skills, skills_mode, skill_tag);
+}
+
 char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
-                     const char* attachments_json) {
+                     const char* attachments_json, const TimMode& mode) {
     (void)host;
     if (!g_api || !g_host) return strdup("error: plugin not initialized");
 
@@ -410,6 +586,10 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
 
     const std::string project_root =
         get_setting("tim_coder.project_root", ".");
+    // Сначала переключаем данные режима (история/сессии/проекты), потом
+    // проект внутри него. Каталог режима выбирается по ModeProfile.
+    const tim::ModeProfile profile = load_mode_profile(mode);
+    enter_mode(profile);
     // У каждого проекта своя история: при смене корня текущая беседа
     // сохраняется, а из выбранного проекта загружается его. Делаем это ДО
     // снимка generation, иначе смена проекта в начале хода выглядела бы как
@@ -428,17 +608,17 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     if (cfg.skills_mode != "full" && cfg.skills_mode != "index" &&
         cfg.skills_mode != "off")
         cfg.skills_mode = "index";
-    // Профиль инструментов: на маленьких задачах не тащим схемы веба,
-    // картинок и RAG в каждый запрос.
-    cfg.tool_profile = get_setting("tim_coder.tool_profile", "full");
-    if (cfg.tool_profile != "full" && cfg.tool_profile != "code" &&
-        cfg.tool_profile != "minimal")
-        cfg.tool_profile = "full";
-    cfg.max_steps = get_setting_int("tim_coder.max_steps", 30);
+    // Профиль инструментов: у режима свой набор групп; full/code/minimal
+    // остаются алиасами для совместимости.
+    cfg.tool_profile = profile.tool_groups;
+    if (cfg.tool_profile.empty()) cfg.tool_profile = "full";
+    cfg.max_steps = profile.max_steps;
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
-    cfg.model_role = get_setting("tim_coder.model_role", "");
+    cfg.model_role = profile.model_role.empty()
+                         ? get_setting("tim_coder.model_role", "")
+                         : profile.model_role;
     cfg.escalation_role = get_setting("tim_coder.escalation_role", "");
-    cfg.rag_policy = tim::resolve_rag_policy(
+    const std::string rag_policy = tim::resolve_rag_policy(
         get_setting("tim_coder.rag_policy", "auto"),
         query_rag_embedding_local());
     // Текстовый fallback вызовов — по умолчанию ВЫКЛ. Быстро включить:
@@ -452,8 +632,62 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
         cfg.textual_tool_calls = (tv == "1" || tv == "true" || tv == "on");
     }
 
+    // Хуки режима: промпт и набор инструментов tim_coder. Сам цикл общий
+    // (plugins/common/agent_core), поэтому всё предметное приходит отсюда.
+    {
+        const std::string skills_mode = cfg.skills_mode;
+        const std::string skill_tag = profile.skill_tags;
+        const bool helper = profile.name == "tim_helper";
+        const bool assistant = profile.name == "assistant";
+        const std::string tool_profile = cfg.tool_profile;
+        cfg.hooks.build_system_prompt =
+            [skills_mode, rag_policy, skill_tag, helper, assistant](
+                const std::string& root,
+                const std::vector<tim::Skill>& skills) {
+                if (helper)
+                    return tim_helper_system_prompt(root, skills, skills_mode,
+                                                    skill_tag);
+                if (assistant)
+                    return assistant_system_prompt(root, skills, skills_mode,
+                                                   skill_tag);
+                return tim_system_prompt(root, skills, skills_mode, rag_policy,
+                                         skill_tag);
+            };
+        cfg.hooks.build_tools_request = [](const std::string& profile,
+                                           bool required) {
+            return std::string("{\"tools\":") + tim::build_tools_json(profile) +
+                   ",\"tool_choice\":\"" + (required ? "required" : "auto") +
+                   "\"}";
+        };
+        cfg.hooks.execute_tool =
+            [tool_profile](const std::string& name, const tim::Json& args,
+                           const std::string& root) {
+                // Группы профиля — это не только фильтр схем: модель может
+                // вызвать инструмент, которого ей не объявляли, поэтому
+                // проверяем и на исполнении.
+                for (const auto& s : tim::tool_specs()) {
+                    if (s.name != name) continue;
+                    if (!tim::tool_profile_allows(tool_profile, s.groups)) {
+                        return tim::ToolResult{
+                            "error: tool '" + name +
+                                "' is not available in this mode",
+                            true};
+                    }
+                    break;
+                }
+                return tim::execute_tool(name, args, root);
+            };
+        cfg.hooks.is_read_only = [](const std::string& name) {
+            return tim::tool_is_read_only(name);
+        };
+        cfg.hooks.is_session_tool = [](const std::string& name) {
+            return name == "session_resume" || name == "session_new";
+        };
+    }
+
     // Сжатие контекста: лимиты модели + пользовательские настройки.
-    cfg.compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
+    cfg.compact_enabled =
+        profile.compact && get_setting_bool("tim_coder.compact_enabled", true);
     cfg.compact_threshold = get_setting_double("tim_coder.compact_threshold", 0.75);
     cfg.compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
     long long ctx_window = 0, max_output = 0;
@@ -574,14 +808,16 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
 // Обычный вход без вложений и мультимодальный (on_message_ex) с ними.
 char* on_message(LlamaPluginHost* host, const char* user_message,
                  void* user_data) {
-    (void)user_data;
-    return run_agent_turn(host, user_message, nullptr);
+    const TimMode* mode = static_cast<const TimMode*>(user_data);
+    if (!mode) return strdup("error: agent mode without profile");
+    return run_agent_turn(host, user_message, nullptr, *mode);
 }
 
 char* on_message_ex(LlamaPluginHost* host, const char* user_message,
                     const char* attachments_json, void* user_data) {
-    (void)user_data;
-    return run_agent_turn(host, user_message, attachments_json);
+    const TimMode* mode = static_cast<const TimMode*>(user_data);
+    if (!mode) return strdup("error: agent mode without profile");
+    return run_agent_turn(host, user_message, attachments_json, *mode);
 }
 
 void on_stop(LlamaPluginHost* host, void* user_data) {
@@ -645,6 +881,8 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     } else {
         tim::data_dir = ".";
     }
+    // Базовый режим: остальные режимы живут в подкаталогах его данных.
+    tim::mode_name = "tim_coder";
 
     // Хост и API для dialog_input (sudo и т.п.).
     tim::g_host = host;
@@ -670,7 +908,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         tim::session_id = fs::path(session_name).stem().string();
         if (tim::session_id.empty()) tim::session_id = "default";
         g_session_logger.set_next_log(
-            (fs::path(tim::data_dir) / "tim_coder" / "sessions" / session_name)
+            (fs::path(tim::mode_data_dir()) / "sessions" / session_name)
                 .string());
         if (!root.empty() && g_api && g_host && g_api->settings_set) {
             if (g_api->settings_set(g_host, "tim_coder.project_root",
@@ -785,17 +1023,21 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         }
     }).detach();
 
-    static LlamaPluginAgentMode mode = {};
-    mode.name = "tim_coder";
-    mode.display_name = "Tim Coder";
-    mode.on_message = on_message;
-    mode.on_message_ex = on_message_ex;
-    mode.on_stop = on_stop;
-    mode.is_busy = is_busy;
-    mode.user_data = nullptr;
-
-    if (api->agent_mode_register) api->agent_mode_register(host, &mode);
-    if (api->log) api->log(host, LLAMA_LOG_INFO, "tim_coder: agent mode registered");
+    // Один .so регистрирует несколько режимов: селектор чата показывает их
+    // все, а профиль режима приходит в on_message через user_data.
+    for (const TimMode& m : g_modes) {
+        LlamaPluginAgentMode mode = {};
+        mode.name = m.name;
+        mode.display_name = m.display_name;
+        mode.on_message = on_message;
+        mode.on_message_ex = on_message_ex;
+        mode.on_stop = on_stop;
+        mode.is_busy = is_busy;
+        mode.user_data = const_cast<TimMode*>(&m);
+        if (api->agent_mode_register) api->agent_mode_register(host, &mode);
+    }
+    if (api->log)
+        api->log(host, LLAMA_LOG_INFO, "tim_coder: agent modes registered");
 
     return 0;
 }
@@ -816,6 +1058,12 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     static bool compact_enabled = true;
     static float compact_threshold = 0.75f;
     static int compact_keep_turns = 4;
+    // Поля профилей режимов (M4): у каждого режима свои группы инструментов,
+    // тег навыков, роль и лимит шагов.
+    static char buf_mode_groups[kModeCount][256];
+    static char buf_mode_tags[kModeCount][128];
+    static char buf_mode_role[kModeCount][128];
+    static int mode_max_steps[kModeCount] = {};
     static bool loaded = false;
 
     // Resume мог сменить project root в обход этой вкладки — перечитываем
@@ -854,6 +1102,19 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
         if (compact_keep_turns < 1) compact_keep_turns = 1;
         if (compact_keep_turns > 20) compact_keep_turns = 20;
+        for (size_t i = 0; i < kModeCount; ++i) {
+            const tim::ModeProfile mp = load_mode_profile(g_modes[i]);
+            std::strncpy(buf_mode_groups[i], mp.tool_groups.c_str(),
+                         sizeof(buf_mode_groups[i]) - 1);
+            buf_mode_groups[i][sizeof(buf_mode_groups[i]) - 1] = '\0';
+            std::strncpy(buf_mode_tags[i], mp.skill_tags.c_str(),
+                         sizeof(buf_mode_tags[i]) - 1);
+            buf_mode_tags[i][sizeof(buf_mode_tags[i]) - 1] = '\0';
+            std::strncpy(buf_mode_role[i], mp.model_role.c_str(),
+                         sizeof(buf_mode_role[i]) - 1);
+            buf_mode_role[i][sizeof(buf_mode_role[i]) - 1] = '\0';
+            mode_max_steps[i] = mp.max_steps;
+        }
         loaded = true;
     }
 
@@ -951,6 +1212,51 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                         g_api->settings_set(g_host, "tim_coder.compact_keep_turns",
                                             std::to_string(compact_keep_turns).c_str());
                     }
+                }
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("Modes")) {
+                ImGui::TextWrapped(
+                    "Один плагин регистрирует несколько режимов. У каждого "
+                    "свой набор инструментов, навыки и сессия; общие "
+                    "настройки — во вкладке Settings.");
+                for (size_t i = 0; i < kModeCount; ++i) {
+                    ImGui::PushID(static_cast<int>(i));
+                    if (i) ImGui::Separator();
+                    ImGui::TextUnformatted(g_modes[i].display_name);
+                    ImGui::InputText("Tool groups", buf_mode_groups[i],
+                                     sizeof(buf_mode_groups[i]));
+                    ImGui::TextWrapped(
+                        "full, code, minimal или список групп через запятую "
+                        "(fs.read, fs.write, exec, web, rag, image, memory, "
+                        "session, todo, ask_user, news.domain, settings.domain).");
+                    ImGui::InputText("Skill tag", buf_mode_tags[i],
+                                     sizeof(buf_mode_tags[i]));
+                    ImGui::TextWrapped(
+                        "Навыки с чужим Modes в этот режим не попадают.");
+                    ImGui::InputText("Model role", buf_mode_role[i],
+                                     sizeof(buf_mode_role[i]));
+                    ImGui::InputInt("Max steps", &mode_max_steps[i]);
+                    if (mode_max_steps[i] <= 0) mode_max_steps[i] = 1;
+                    if (ImGui::Button("Save")) {
+                        if (g_api->settings_set) {
+                            const std::string prefix =
+                                std::string("tim_coder.mode.") + g_modes[i].name + ".";
+                            g_api->settings_set(
+                                g_host, (prefix + "tool_groups").c_str(),
+                                buf_mode_groups[i]);
+                            g_api->settings_set(
+                                g_host, (prefix + "skill_tags").c_str(),
+                                buf_mode_tags[i]);
+                            g_api->settings_set(
+                                g_host, (prefix + "model_role").c_str(),
+                                buf_mode_role[i]);
+                            g_api->settings_set(
+                                g_host, (prefix + "max_steps").c_str(),
+                                std::to_string(mode_max_steps[i]).c_str());
+                        }
+                    }
+                    ImGui::PopID();
                 }
                 ImGui::EndTabItem();
             }
@@ -1232,7 +1538,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 
                 ImGui::Separator();
                 ImGui::TextUnformatted("Earlier sessions:");
-                fs::path sessions_dir = fs::path(tim::data_dir) / "tim_coder" / "sessions";
+                fs::path sessions_dir = fs::path(tim::mode_data_dir()) / "sessions";
                 std::error_code ec;
                 std::vector<std::string> files;
                 for (auto& e : fs::directory_iterator(sessions_dir, ec)) {

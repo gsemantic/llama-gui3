@@ -76,19 +76,22 @@ find_package(Threads REQUIRED)
 target_link_libraries(news_rewriter_core PUBLIC Threads::Threads ${CMAKE_DL_LIBS} headless_browser)
 target_compile_options(news_rewriter_core PRIVATE -Wall -Wextra)
 
-# --- Агент в чате (копия ядра tim_coder + предметные инструменты) ----------
-# Копия, а не линковка с tim_coder: каждый плагин самодостаточен, оригинал
-# tim_coder не трогается. См. docs/PLAN_AGENT.md.
+# --- Агент в чате (общее ядро + предметные инструменты) ---------------------
+# Ядро цикла живёт в plugins/common/agent_core и компилируется в этот .so со
+# своим AGENT_NS=news: каждый плагин самодостаточен, а одинаковые символы двух
+# плагинов не интерпонируются. См. docs/AGENT_MODES_REFACTOR_PLAN.md.
+set(AGENT_CORE_DIR "${PROJECT_ROOT}/plugins/common/agent_core")
+
 set(NEWS_REWRITER_AGENT_SOURCES
     src/agent_mode.cpp
     src/agent_bridge.cpp
     src/news_tools.cpp
-    src/agent_core/json.cpp
-    src/agent_core/llm.cpp
-    src/agent_core/skills.cpp
-    src/agent_core/toolcall_text.cpp
-    src/agent_core/compaction.cpp
-    src/agent_core/agent.cpp
+    ${AGENT_CORE_DIR}/json.cpp
+    ${AGENT_CORE_DIR}/llm.cpp
+    ${AGENT_CORE_DIR}/toolcall_text.cpp
+    ${AGENT_CORE_DIR}/skills.cpp
+    ${AGENT_CORE_DIR}/compaction.cpp
+    ${AGENT_CORE_DIR}/agent.cpp
     src/agent_core/tools.cpp
 )
 
@@ -98,14 +101,23 @@ add_library(news_rewriter SHARED
     src/ui.cpp
     ${NEWS_REWRITER_AGENT_SOURCES}
 )
-target_include_directories(news_rewriter PRIVATE ${NEWS_REWRITER_INCLUDES})
+target_include_directories(news_rewriter PRIVATE
+    ${PROJECT_ROOT}/plugins/common
+    ${AGENT_CORE_DIR}
+    # Временный мост A2: общая compaction.cpp ещё подключает tools.h, который
+    # переедет в общее ядро в A3.
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/agent_core
+    ${NEWS_REWRITER_INCLUDES})
 target_link_libraries(news_rewriter PRIVATE news_rewriter_core)
-# Скрываем внутренние символы: в плагине живёт КОПИЯ ядра tim_coder
-# (namespace tim), и с дефолтной видимостью одинаковые символы двух плагинов
-# интерпонировались бы через динамический линкер. Экспортируются только
-# ll_plugin_* (у них явный LLAMA_PLUGIN_EXPORT).
+# Скрываем внутренние символы: ядро агента компилируется в каждый плагин
+# (namespace AGENT_NS), и с дефолтной видимостью одинаковые символы двух
+# плагинов интерпонировались бы через динамический линкер. Экспортируются
+# только ll_plugin_* (у них явный LLAMA_PLUGIN_EXPORT).
 target_compile_options(news_rewriter PRIVATE -Wall -Wextra -fvisibility=hidden)
 target_compile_definitions(news_rewriter PRIVATE
+    AGENT_NS=news
+    AGENT_ARCHIVE_DIR="news_rewriter/agent/archive"
+    AGENT_ARCHIVE_SCOPE="plugin:news_rewriter:archive"
     NEWS_REWRITER_SKILLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skills"
 )
 

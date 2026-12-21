@@ -1,4 +1,4 @@
-// compaction.cpp — сжатие истории агента news_rewriter (копия tim_coder) с архивом в RAG.
+// compaction.cpp — сжатие истории агента (общее ядро) с архивом в RAG.
 #include "compaction.h"
 
 #include "tools.h"
@@ -14,9 +14,9 @@
 
 namespace fs = std::filesystem;
 
-namespace tim {
+namespace AGENT_NS {
 
-const char* kArchiveScope = "plugin:news_rewriter:archive";
+const char* kArchiveScope = AGENT_ARCHIVE_SCOPE;
 
 namespace {
 
@@ -126,6 +126,84 @@ std::string serialize_full(const Json& messages) {
     return os.str();
 }
 
+// Рабочее состояние, которое нельзя терять при сжатии: какие файлы
+// трогали, какие команды запускали и чем они кончались. Сводка-транскрипт
+// этого не передаёт, и агент после сжатия начинает заново «восстанавливать»
+// проект (в худшем случае — через git).
+std::string make_working_state(const Json& head) {
+    std::vector<std::string> files;
+    std::vector<std::string> commands;
+    std::vector<std::string> errors;
+    auto add_unique = [](std::vector<std::string>& v, const std::string& s,
+                         size_t limit) {
+        if (s.empty()) return;
+        for (const auto& x : v)
+            if (x == s) return;
+        v.push_back(s);
+        if (v.size() > limit) v.erase(v.begin());
+    };
+    auto arg = [](const std::string& args, const char* key) -> std::string {
+        Json a;
+        std::string err;
+        if (!Json::parse(args, a, &err) || !a.is_object()) return "";
+        return a.get(key).as_string_or("");
+    };
+
+    for (size_t i = 0; i < head.size(); ++i) {
+        const Json& m = head.at(i);
+        const std::string role = role_of(m);
+        if (role == "assistant") {
+            const Json& calls = m.get("tool_calls");
+            if (!calls.is_array()) continue;
+            for (size_t k = 0; k < calls.size(); ++k) {
+                const Json& call = calls.at(k);
+                const std::string name =
+                    call.get("function").get("name").as_string_or(
+                        call.get("name").as_string_or(""));
+                const std::string args =
+                    call.get("function").get("arguments").as_string_or(
+                        call.get("arguments").as_string_or(""));
+                if (name == "edit" || name == "write") {
+                    std::string p = arg(args, "path");
+                    if (p.empty()) p = arg(args, "file_path");
+                    add_unique(files, cut(one_line(p), 160), 12);
+                } else if (name == "bash") {
+                    std::string cmd = arg(args, "command");
+                    if (cmd.empty()) cmd = arg(args, "cmd");
+                    add_unique(commands, cut(one_line(cmd), 200), 6);
+                }
+            }
+        } else if (role == "tool") {
+            const std::string c = content_of(m);
+            if (c.rfind("error:", 0) == 0 ||
+                c.find("[exit code") != std::string::npos) {
+                add_unique(errors, cut(one_line(c), 240), 3);
+            }
+        }
+    }
+
+    if (files.empty() && commands.empty() && errors.empty()) return "";
+    std::ostringstream os;
+    os << "Working state (extracted from the compacted part; may be stale):\n";
+    if (!files.empty()) {
+        os << "- Files touched by edit/write: ";
+        for (size_t i = 0; i < files.size(); ++i) {
+            if (i) os << ", ";
+            os << files[i];
+        }
+        os << "\n";
+    }
+    if (!commands.empty()) {
+        os << "- Recent commands:\n";
+        for (const auto& c : commands) os << "  - " << c << "\n";
+    }
+    if (!errors.empty()) {
+        os << "- Recent errors:\n";
+        for (const auto& e : errors) os << "  - " << e << "\n";
+    }
+    return os.str();
+}
+
 // Короткая детерминированная сводка. Не заменяет LLM, но переживает
 // отсутствие сети и не тратит токены. Подробности — в архиве.
 std::string make_summary(const Json& head, const std::string& prior,
@@ -146,6 +224,9 @@ std::string make_summary(const Json& head, const std::string& prior,
     if (!prior.empty()) {
         os << "\n\nSummary from the previous compaction:\n" << cut(prior, 2000);
     }
+
+    const std::string state = make_working_state(head);
+    if (!state.empty()) os << "\n\n" << state;
 
     os << "\n\nConversation summary:\n";
     int users = 0, assistants = 0, tools = 0;
@@ -233,9 +314,12 @@ long long usable_budget(const CompactConfig& cfg, long long* trigger,
     return usable;
 }
 
-long long history_tokens(const Json& messages, const std::string& system_prompt) {
+long long history_tokens(const Json& messages, const std::string& system_prompt,
+                         const CompactConfig& cfg) {
     long long t = estimate_tokens(system_prompt) + estimate_tokens(messages);
     t += static_cast<long long>(messages.size()) * 4;
+    // Служебная часть запроса (JSON инструментов) тоже занимает окно.
+    t += std::max<long long>(0, cfg.overhead_tokens);
     return t;
 }
 
@@ -275,7 +359,21 @@ bool needs_compaction(const Json& messages, const std::string& system_prompt,
     long long trigger = 0;
     usable_budget(cfg, &trigger, nullptr);
     if (trigger <= 0) return false;
-    return history_tokens(messages, system_prompt) >= trigger;
+    return history_tokens(messages, system_prompt, cfg) >= trigger;
+}
+
+std::string archive_root() {
+    return (fs::path(data_dir) / AGENT_ARCHIVE_DIR).string();
+}
+
+std::string archive_session_dir(const std::string& sid_in) {
+    const std::string sid = sid_in.empty() ? "default" : sid_in;
+    return (fs::path(archive_root()) / safe_component(sid)).string();
+}
+
+std::string archive_session_rel(const std::string& sid_in) {
+    const std::string sid = sid_in.empty() ? "default" : sid_in;
+    return (fs::path(AGENT_ARCHIVE_DIR) / safe_component(sid)).string();
 }
 
 std::string archive_text(const std::string& text, const std::string& kind,
@@ -288,8 +386,7 @@ std::string archive_text(const std::string& text, const std::string& kind,
     const std::string archive_id =
         safe_component(sid) + ":" + stamp + "-" + std::to_string(seq);
 
-    fs::path dir = fs::path(data_dir) / "news_rewriter" / "agent" / "archive" /
-                   safe_component(sid);
+    fs::path dir = archive_session_dir(sid);
     std::error_code ec;
     fs::create_directories(dir, ec);
 
@@ -297,7 +394,7 @@ std::string archive_text(const std::string& text, const std::string& kind,
                            std::to_string(seq) + ".txt");
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (f) {
-        f << "# news_rewriter agent archive\n";
+        f << "# agent archive\n";
         f << "archive_id: " << archive_id << "\n";
         f << "session: " << sid << "\n";
         f << "kind: " << kind << "\n";
@@ -335,9 +432,11 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
     usable_budget(cfg, &trigger, &tail_budget);
     if (trigger <= 0) return stats;
 
-    long long used = history_tokens(messages, system_prompt);
+    long long used = history_tokens(messages, system_prompt, cfg);
     stats.tokens_before = used;
-    if (used < trigger) return stats;
+    // force нужен, когда сокращает не окно, а другой жёсткий лимит
+    // (например, число сообщений в сохранённой истории).
+    if (used < trigger && !cfg.force) return stats;
     stats.attempted = true;
 
     std::vector<size_t> starts;
@@ -407,7 +506,7 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
         }
     }
 
-    used = history_tokens(messages, system_prompt);
+    used = history_tokens(messages, system_prompt, cfg);
 
     // 2. Если после сводки всё ещё тесно (например, одна длинная задача с
     // десятками tool-результатов), архивируем старые результаты и оставляем
@@ -434,7 +533,7 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
             m.set("content", Json(repl));
             stats.pruned_tool_results = true;
             stats.changed = true;
-            used = history_tokens(messages, system_prompt);
+            used = history_tokens(messages, system_prompt, cfg);
         }
     }
 
@@ -449,4 +548,4 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
     return stats;
 }
 
-} // namespace tim
+} // namespace AGENT_NS

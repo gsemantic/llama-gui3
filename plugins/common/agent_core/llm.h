@@ -4,6 +4,8 @@
 // из дельт и отдаёт накопленный ход.
 #pragma once
 
+#include "agent_ns.h"
+
 #include "json.h"
 #include "plugins/plugin_api.h"
 
@@ -12,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace tim {
+namespace AGENT_NS {
 
 // Обрыв ответа по лимиту токенов: текст нужно продолжить, а не считать
 // итоговым. Провайдеры пишут по-разному ("length" у OpenAI-совместимых,
@@ -193,4 +195,4 @@ private:
     const LlamaHostApi* api_;
 };
 
-} // namespace tim
+} // namespace AGENT_NS

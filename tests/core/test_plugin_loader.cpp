@@ -53,7 +53,9 @@ int main() {
     std::string subject;          // первый плагин с манифестом: на нём проверяем lifecycle
     bool manifest_ok = false;
     bool foreign_manifest = false;
+    bool tim_coder_loaded = false;
     for (const auto& p : plugins) {
+        if (p.name == "tim_coder") tim_coder_loaded = true;
         std::printf("Loaded plugin: %s v%s (path: %s)\n",
                     p.name.c_str(), p.version.c_str(), p.path.c_str());
 
@@ -143,6 +145,27 @@ int main() {
             !api.image_generate_cancel || !api.agent_mode_push_image) {
             std::fprintf(stderr,
                          "FAIL: часть полей image_generate не заполнена хостом\n");
+            return 1;
+        }
+    }
+
+    /* M4: один .so регистрирует несколько режимов; селектор чата показывает
+     * их все. tim_coder обязан давать кодер и helper. */
+    if (tim_coder_loaded) {
+        bool has_coder = false, has_helper = false, has_assistant = false;
+        for (const auto& m : manager.get_agent_modes()) {
+            if (!m.mode || !m.mode->name) continue;
+            const std::string name = m.mode->name;
+            has_coder = has_coder || name == "tim_coder";
+            has_helper = has_helper || name == "tim_helper";
+            has_assistant = has_assistant || name == "assistant";
+        }
+        if (!has_coder || !has_helper || !has_assistant) {
+            std::fprintf(stderr,
+                         "FAIL: tim_coder регистрирует не три режима "
+                         "(tim_coder=%d, tim_helper=%d, assistant=%d)\n",
+                         has_coder ? 1 : 0, has_helper ? 1 : 0,
+                         has_assistant ? 1 : 0);
             return 1;
         }
     }

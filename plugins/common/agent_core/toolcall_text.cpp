@@ -3,7 +3,7 @@
 
 #include "json.h"
 
-namespace tim {
+namespace AGENT_NS {
 
 namespace {
 
@@ -206,4 +206,4 @@ std::string strip_tool_call_blocks(const std::string& text) {
     return trim_ws(out);
 }
 
-} // namespace tim
+} // namespace AGENT_NS

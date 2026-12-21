@@ -20,17 +20,20 @@ if(NOT TIM_CODER_VERSION)
 endif()
 message(STATUS "tim_coder: version ${TIM_CODER_VERSION} (plugin.json)")
 
+# Общее ядро агента: один исходник на все плагины (см. plugins/common/agent_core).
+set(AGENT_CORE_DIR "${PROJECT_ROOT}/plugins/common/agent_core")
+
 set(TIM_CODER_SOURCES
     src/plugin_main.cpp
-    src/json.cpp
-    src/llm.cpp
+    ${AGENT_CORE_DIR}/json.cpp
+    ${AGENT_CORE_DIR}/llm.cpp
     src/rag_policy.cpp
     src/repomap.cpp
     src/tools.cpp
-    src/skills.cpp
-    src/toolcall_text.cpp
-    src/compaction.cpp
-    src/agent.cpp
+    ${AGENT_CORE_DIR}/skills.cpp
+    ${AGENT_CORE_DIR}/toolcall_text.cpp
+    ${AGENT_CORE_DIR}/compaction.cpp
+    ${AGENT_CORE_DIR}/agent.cpp
 )
 
 add_library(tim_coder SHARED ${TIM_CODER_SOURCES})
@@ -38,6 +41,7 @@ add_library(tim_coder SHARED ${TIM_CODER_SOURCES})
 target_include_directories(tim_coder PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${AGENT_CORE_DIR}
     ${PROJECT_ROOT}/include
     ${PROJECT_ROOT}/external/imgui
     ${PROJECT_ROOT}/external/imgui/backends
@@ -47,6 +51,9 @@ find_package(Threads REQUIRED)
 target_link_libraries(tim_coder PRIVATE Threads::Threads)
 
 target_compile_definitions(tim_coder PRIVATE
+    AGENT_NS=tim
+    AGENT_ARCHIVE_DIR="tim_coder/archive"
+    AGENT_ARCHIVE_SCOPE="plugin:tim_coder:archive"
     TIM_CODER_VERSION="${TIM_CODER_VERSION}"
     TIM_CODER_SKILLS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skills"
 )
@@ -87,15 +94,17 @@ option(TIM_CODER_BUILD_LIVE_HARNESS "Build tim_coder live lookup harness" ON)
 if(TIM_CODER_BUILD_LIVE_HARNESS)
     add_executable(tim_coder_live_harness
         tests/live_harness.cpp
-        src/json.cpp
+        ${AGENT_CORE_DIR}/json.cpp
     )
     target_include_directories(tim_coder_live_harness PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${AGENT_CORE_DIR}
         ${PROJECT_ROOT}/include
         ${PROJECT_ROOT}/external/imgui
         ${PROJECT_ROOT}/external/imgui/backends
     )
+    target_compile_definitions(tim_coder_live_harness PRIVATE AGENT_NS=tim)
     target_link_libraries(tim_coder_live_harness PRIVATE Threads::Threads ${CMAKE_DL_LIBS} imgui_lib)
     find_package(CURL QUIET)
     if(CURL_FOUND)
@@ -119,18 +128,23 @@ option(TIM_CODER_BUILD_TESTS "Build tim_coder offline tool tests" ON)
 if(TIM_CODER_BUILD_TESTS)
     add_executable(tim_coder_tests
         tests/tools_test.cpp
-        src/json.cpp
+        ${AGENT_CORE_DIR}/json.cpp
         src/rag_policy.cpp
         src/repomap.cpp
-        src/skills.cpp
+        ${AGENT_CORE_DIR}/skills.cpp
         src/tools.cpp
-        src/toolcall_text.cpp
-        src/compaction.cpp
+        ${AGENT_CORE_DIR}/toolcall_text.cpp
+        ${AGENT_CORE_DIR}/compaction.cpp
     )
     target_include_directories(tim_coder_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${AGENT_CORE_DIR}
     )
+    target_compile_definitions(tim_coder_tests PRIVATE
+        AGENT_NS=tim
+        AGENT_ARCHIVE_DIR="tim_coder/archive"
+        AGENT_ARCHIVE_SCOPE="plugin:tim_coder:archive")
     target_link_libraries(tim_coder_tests PRIVATE Threads::Threads)
     set_target_properties(tim_coder_tests PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"

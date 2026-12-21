@@ -27,6 +27,7 @@
 #include "core/env_manager.h"
 #include "core/model_catalog.h"
 #include "core/model_router.h"
+#include "core/net_utils.h"
 #include "core/model_usage.h"
 #include "core/image_config.h"
 #include "core/image_service.h"
@@ -48,6 +49,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 #include <unordered_map>
 
@@ -756,6 +758,21 @@ std::string default_routing_role(core::Settings* settings) {
     return {};
 }
 
+/* Разрешён ли маршрут сейчас.
+ *
+ * Галочка «Enable cloud provider» выключена = ходим только на локальный
+ * сервер. Реестр ролей живёт в окне облачных сервисов и может указывать на
+ * удалённую модель; без этой проверки news_rewriter получал deepseek-flash
+ * при снятом чекбоксе. Loopback-endpoint'ы (локальный OpenAI-совместимый
+ * прокси) не считаются облаком и работают всегда. */
+bool route_is_allowed(const core::Settings* settings,
+                      const core::ModelRouteTarget& route) {
+    if (!route.found || !settings) return false;
+    if (settings->cloud_provider().enabled) return true;
+    return core::url_is_loopback(route.endpoint_url);
+}
+
+
 } // namespace
 
 int host_llm_is_connected(LlamaPluginHost* host) {
@@ -774,7 +791,8 @@ int host_llm_is_connected(LlamaPluginHost* host) {
         // умолчанию, и её ключ может лежать в отдельном слоте.
         const std::string role = default_routing_role(settings);
         if (!role.empty() &&
-            core::resolve_model_route(*settings, role).found) {
+            route_is_allowed(settings,
+                             core::resolve_model_route(*settings, role))) {
             return 1;
         }
 
@@ -1061,22 +1079,27 @@ EffectiveCloud effective_cloud(core::Settings* settings) {
     if (!settings) return out;
 
     const auto& cp = settings->cloud_provider();
-    out.endpoint = cp.endpoint_url;
-    out.model_id = cp.model_id;
-    out.timeout_ms = cp.timeout_ms;
-    out.max_output_tokens = cp.max_output_tokens;
-    out.temperature = cp.temperature;
-    out.top_p = cp.top_p;
-    out.api_key = core::EnvManager::read_key(
-        core::EnvManager::cloud_provider_api_key_name(cp.provider_name,
-                                                      cp.endpoint_url),
-        settings->get_profiles_directory());
+    /* Выключенный облачный провайдер не должен подставляться даже как
+     * fallback: иначе при недоступном локальном сервере запрос всё равно
+     * уходил бы в облако при снятой галочке. */
+    if (cp.enabled) {
+        out.endpoint = cp.endpoint_url;
+        out.model_id = cp.model_id;
+        out.timeout_ms = cp.timeout_ms;
+        out.max_output_tokens = cp.max_output_tokens;
+        out.temperature = cp.temperature;
+        out.top_p = cp.top_p;
+        out.api_key = core::EnvManager::read_key(
+            core::EnvManager::cloud_provider_api_key_name(cp.provider_name,
+                                                          cp.endpoint_url),
+            settings->get_profiles_directory());
+    }
 
     const std::string role = default_routing_role(settings);
     if (!role.empty()) {
         const core::ModelRouteTarget route =
             core::resolve_model_route(*settings, role);
-        if (route.found) {
+        if (route_is_allowed(settings, route)) {
             out.endpoint = route.endpoint_url;
             out.api_key = route.api_key;
             out.model_id = route.model_id;
@@ -1592,9 +1615,22 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
     if (requested_model.empty()) {
         requested_model = default_routing_role(settings);
     }
-    const core::ModelRouteTarget route =
+    core::ModelRouteTarget route =
         settings ? core::resolve_model_route(*settings, requested_model)
                  : core::ModelRouteTarget();
+    if (settings && !settings->cloud_provider().enabled &&
+        !(route.found && core::url_is_loopback(route.endpoint_url))) {
+        /* Облачный провайдер выключен галочкой. Реестр ролей применяем только
+         * к loopback-моделям; облачную (или битую) роль игнорируем, иначе
+         * снятый чекбокс ничего не менял для агентов, а ошибка чужого реестра
+         * блокировала бы локальный ход. */
+        if (route.found || !route.error.empty()) {
+            std::cerr << "[llm_chat_stream] ignoring role '" << requested_model
+                      << "' (cloud provider is disabled); using the local model"
+                      << std::endl;
+        }
+        route = core::ModelRouteTarget();
+    }
     if (!route.error.empty()) {
         /* Не подставляем модель сессии: плагин просил конкретную, и тихая
          * подмена была бы неотличима от исполнения просьбы. */
@@ -2031,6 +2067,67 @@ char* host_terminal_log_read(LlamaPluginHost* host, int max_chars)
     const size_t limit = max_chars > 0 ? static_cast<size_t>(max_chars)
                                       : 12000;
     return strdup(core::TerminalLog::instance().tail(limit).c_str());
+}
+
+/* Переключение режима агента с согласия пользователя (C1).
+ * Блокирующий вызов из потока агента: показывает диалог подтверждения и ждёт
+ * ответа через condition_variable. */
+int host_agent_mode_request_switch(LlamaPluginHost* host,
+                                   const char* mode_name,
+                                   const char* reason) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !mode_name || !*mode_name) return 0;
+
+    /* Ищем режим по имени. */
+    auto& modes = pd->manager->agent_modes;
+    auto it = std::find_if(modes.begin(), modes.end(),
+                           [mode_name](const PluginImpl::RegisteredAgentMode& m) {
+                               return m.mode.name &&
+                                      m.mode.name == std::string(mode_name);
+                           });
+    if (it == modes.end()) return 0;
+
+    auto* ci = pd->manager->subsystems.chat_interface;
+    if (!ci) return 0;
+
+    /* Показываем диалог подтверждения и блокируемся. */
+    std::mutex mtx;
+    std::condition_variable cv;
+    int result = 0;
+    bool answered = false;
+
+    const std::string display = it->mode.display_name
+                                    ? it->mode.display_name
+                                    : it->mode.name;
+    const std::string title = "Switch to " + display + "?";
+    const std::string msg = reason && *reason
+                                ? std::string(reason)
+                                : std::string("The agent requests switching to ")
+                                      + display + " mode.";
+
+    auto* dm = pd->manager->subsystems.dialog_manager;
+    if (!dm) return 0;
+    dm->showConfirmation(title, msg, [&](bool confirmed) {
+        if (confirmed) {
+            ci->set_active_agent_mode(it->mode.name);
+            result = 1;
+            /* Показываем событие переключения в ленте чата (C4). */
+            const std::string event = "\x01Режим: " + display +
+                " (по запросу агента, подтверждено)";
+            ci->enqueue_pending_response(event);
+        }
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            answered = true;
+        }
+        cv.notify_one();
+    });
+
+    {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&answered] { return answered; });
+    }
+    return result;
 }
 
 /*
@@ -2634,6 +2731,9 @@ const LlamaHostApi& host_api_table() {
         /* Лог терминала (append-only): stdout/stderr процесса, который
          * агент-плагин иначе не видит. */
         a.terminal_log_read = host_terminal_log_read;
+
+        /* Переключение режима агента с согласия пользователя (C1). */
+        a.agent_mode_request_switch = host_agent_mode_request_switch;
         return a;
     }();
     return api;

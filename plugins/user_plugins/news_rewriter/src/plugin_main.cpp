@@ -337,14 +337,14 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
     agent_bridge::set_worker(g_worker.get());
     agent_bridge::set_host(host, api);
 
-    // Глобалы скопированного ядра tim_coder (namespace tim): хост, каталог
-    // данных, RAG-мост. Пути внутри ядра переименованы в news_rewriter/agent,
-    // поэтому с настоящим tim_coder ничего не пересекается.
-    tim::g_host = host;
-    tim::g_api = api;
-    tim::data_dir =
+    // Глобалы общего ядра агента (namespace news): хост, каталог данных,
+    // RAG-мост. Ядро компилируется в этот .so со своим AGENT_NS, поэтому с
+    // tim_coder (AGENT_NS=tim) ничего не пересекается.
+    news::g_host = host;
+    news::g_api = api;
+    news::data_dir =
         g_profiles_data_dir.empty() ? std::string(".") : g_profiles_data_dir;
-    tim::session_id = "default";
+    news::session_id = "default";
     {
         auto take = [host, api](char* p) -> std::string {
             if (!p) return "";
@@ -353,7 +353,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
             return s;
         };
         if (api->rag_search_ex) {
-            tim::rag_search_ex = [take](const std::string& scope,
+            news::rag_search_ex = [take](const std::string& scope,
                                         const std::string& query, int k,
                                         const std::string& pf) -> std::string {
                 if (!g_api || !g_host) return "";
@@ -363,7 +363,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
             };
         }
         if (api->rag_index_document_ex) {
-            tim::rag_index_document_ex =
+            news::rag_index_document_ex =
                 [take](const std::string& scope, const std::string& path,
                        const std::string& opts) -> std::string {
                 if (!g_api || !g_host) return "";
@@ -372,25 +372,25 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host, const LlamaHostApi
             };
         }
         if (api->rag_scope_info) {
-            tim::rag_scope_info = [take](const std::string& scope) -> std::string {
+            news::rag_scope_info = [take](const std::string& scope) -> std::string {
                 if (!g_api || !g_host) return "";
                 return take(g_api->rag_scope_info(g_host, scope.c_str()));
             };
         }
         if (api->rag_scope_clear) {
-            tim::rag_scope_clear = [](const std::string& scope) -> int {
+            news::rag_scope_clear = [](const std::string& scope) -> int {
                 if (!g_api || !g_host) return 0;
                 return g_api->rag_scope_clear(g_host, scope.c_str());
             };
         }
         if (api->rag_process_document) {
-            tim::rag_process_document = [](const std::string& path) -> bool {
+            news::rag_process_document = [](const std::string& path) -> bool {
                 if (!g_api || !g_host) return false;
                 return g_api->rag_process_document(g_host, path.c_str()) == 1;
             };
         }
     }
-    tim::load_history();
+    news::load_history();
 
     register_agent_mode(host, api);
 
@@ -407,7 +407,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_shutdown(void) {
     // Сначала дождаться агентского хода: колбэки llm_chat_stream не должны
     // прийти в выгруженный код.
     shutdown_agent_mode();
-    tim::save_history();
+    news::save_history();
     if (g_worker) {
         g_worker->stop_and_join();
         g_worker.reset();

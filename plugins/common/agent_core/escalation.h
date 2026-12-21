@@ -8,7 +8,7 @@
 
 #include <string>
 
-namespace tim {
+namespace AGENT_NS {
 
 struct EscalationDecision {
     bool retry = false;
@@ -48,4 +48,4 @@ inline std::string with_model_role(const std::string& request_json,
     return request.dump();
 }
 
-} // namespace tim
+} // namespace AGENT_NS
