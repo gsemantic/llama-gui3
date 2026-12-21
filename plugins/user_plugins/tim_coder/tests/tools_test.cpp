@@ -1007,6 +1007,101 @@ int main() {
               "minimal does not have switch_mode");
     }
 
+    // Prompt budget: размер build_tools_json для каждого профиля режима (B1/B3).
+    // Лимиты — защита от случайного раздувания промпта. Если тест падает —
+    // либо добавился инструмент, либо профиль режима тащит лишнее.
+    {
+        // tim_coder (full): все 26 инструментов.
+        const std::string tj_full = tim::build_tools_json("full");
+        check(tj_full.size() > 8000 && tj_full.size() < 14000,
+              "full tools json budget: 8-14 KB, got " +
+                  std::to_string(tj_full.size()) + " bytes");
+
+        // code: без web и image.
+        const std::string tj_code = tim::build_tools_json("code");
+        check(tj_code.size() < tj_full.size() && tj_code.size() > 6000,
+              "code tools json smaller than full, got " +
+                  std::to_string(tj_code.size()) + " bytes");
+
+        // minimal: только fs.read, fs.write, exec, todo, ask_user.
+        const std::string tj_min = tim::build_tools_json("minimal");
+        check(tj_min.size() > 500 && tj_min.size() < 4000,
+              "minimal tools json budget: 0.5-4 KB, got " +
+                  std::to_string(tj_min.size()) + " bytes");
+
+        // assistant: fs.read, ask_user, mode.switch.
+        const std::string tj_asst = tim::build_tools_json("fs.read,ask_user,mode.switch");
+        check(tj_asst.size() > 200 && tj_asst.size() < 3000,
+              "assistant tools json budget: 0.2-3 KB, got " +
+                  std::to_string(tj_asst.size()) + " bytes");
+
+        // tim_helper: fs.read, fs.write, ask_user, mode.switch, settings.domain.
+        const std::string tj_hlp = tim::build_tools_json(
+            "fs.read,fs.write,ask_user,mode.switch,settings.domain");
+        check(tj_hlp.size() > 500 && tj_hlp.size() < 6000,
+              "helper tools json budget: 0.5-6 KB, got " +
+                  std::to_string(tj_hlp.size()) + " bytes");
+
+        // news_rewriter: базовые + news.domain.
+        const std::string tj_news = tim::build_tools_json("fs.read,rag,memory,image,news.domain");
+        check(tj_news.size() > 1000 && tj_news.size() < 10000,
+              "news tools json budget: 1-10 KB, got " +
+                  std::to_string(tj_news.size()) + " bytes");
+    }
+
+    // Prompt budget: размер skills_prompt с разными tag_filter (B2).
+    {
+        const std::string sd = root + "/budget_skills";
+        fs::create_directories(sd);
+        std::ofstream(sd + "/coding.md")
+            << "# Coding\nDescription: Code editing\nModes: tim_coder\n\n"
+            << std::string(500, 'A') << "\n";
+        std::ofstream(sd + "/helper.md")
+            << "# Helper\nDescription: Settings helper\nModes: helper\n\n"
+            << std::string(500, 'B') << "\n";
+        std::ofstream(sd + "/common.md")
+            << "# Common\nDescription: Available to all\n\n"
+            << std::string(500, 'C') << "\n";
+        const auto sk = tim::load_skills(sd);
+
+        // Без фильтра — все навыки.
+        const std::string all = tim::skills_prompt(sk, "full", "");
+        check(all.size() > 1000 && all.size() < 3000,
+              "all skills prompt budget: 1-3 KB, got " +
+                  std::to_string(all.size()) + " bytes");
+
+        // tim_coder — только coding.md + common.md.
+        const std::string coder = tim::skills_prompt(sk, "full", "tim_coder");
+        check(coder.size() > 500 && coder.size() < 2000,
+              "tim_coder skills prompt budget: 0.5-2 KB, got " +
+                  std::to_string(coder.size()) + " bytes");
+        check(coder.find("Coding") != std::string::npos &&
+                  coder.find("Helper") == std::string::npos,
+              "tim_coder gets coding but not helper skills");
+
+        // helper — только helper.md + common.md.
+        const std::string helper_sk = tim::skills_prompt(sk, "full", "helper");
+        check(helper_sk.size() > 500 && helper_sk.size() < 2000,
+              "helper skills prompt budget: 0.5-2 KB, got " +
+                  std::to_string(helper_sk.size()) + " bytes");
+        check(helper_sk.find("Helper") != std::string::npos &&
+                  helper_sk.find("Coding") == std::string::npos,
+              "helper gets helper but not coding skills");
+
+        // assistant (skill_tags="") — только common.md.
+        const std::string asst = tim::skills_prompt(sk, "full", "");
+        check(asst.find("Common") != std::string::npos,
+              "untagged skills always available");
+
+        // index mode — меньше full (только имена, не тела).
+        const std::string idx = tim::skills_prompt(sk, "index", "");
+        check(idx.size() < all.size() && idx.size() > 100,
+              "index skills prompt smaller than full, got " +
+                  std::to_string(idx.size()) + " bytes");
+
+        fs::remove_all(sd);
+    }
+
     // browser: без хоста честно сообщает, что недоступен
     {
         const tim::ToolResult br = tim::execute_tool(
