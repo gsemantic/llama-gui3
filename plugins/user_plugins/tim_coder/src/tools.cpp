@@ -1928,14 +1928,41 @@ ToolResult tool_generate_image(const Json& a, const std::string& root) {
 
 // Переключение режима агента (C2). Вызывается через хост ABI; проверка
 // offsetof в плагине, а не в цикле: старый хост не падает.
+// C2.1: используем agent_mode_request_switch_ex если доступен, чтобы
+// исходное сообщение пользователя было перенаправлено в новый режим.
 static ToolResult tool_switch_mode(const Json& a) {
     const std::string mode = json_string(a, "mode");
     const std::string reason = json_string(a, "reason");
     if (mode.empty()) return {"error: missing mode", true};
 
-    // Проверяем наличие поля ABI.
-    if (!g_api || g_api->size < offsetof(LlamaHostApi, agent_mode_request_switch) +
-                          sizeof(g_api->agent_mode_request_switch) ||
+    // C2.1: пробуем расширенную версию с перенаправлением сообщения.
+    if (g_api && g_api->size >= offsetof(LlamaHostApi,
+                                         agent_mode_request_switch_ex) +
+                                    sizeof(g_api->agent_mode_request_switch_ex) &&
+        g_api->agent_mode_request_switch_ex) {
+        // Ищем исходное сообщение пользователя в истории. Берём последнее
+        // user-сообщение, которое и было отправлено в этот ход.
+        std::string user_msg;
+        if (g_history.is_array() && g_history.size() > 0) {
+            for (size_t i = g_history.size(); i > 0; --i) {
+                const Json& m = g_history.at(i - 1);
+                if (m.get("role").as_string_or("") == "user") {
+                    user_msg = m.get("content").as_string_or("");
+                    break;
+                }
+            }
+        }
+        const int result = g_api->agent_mode_request_switch_ex(
+            g_host, mode.c_str(), reason.c_str(),
+            user_msg.empty() ? nullptr : user_msg.c_str());
+        if (result == 1) return {"switched and re-dispatched", false};
+        return {"declined by user", false};
+    }
+
+    // Падаем назад на обычную версию.
+    if (!g_api || g_api->size < offsetof(LlamaHostApi,
+                                         agent_mode_request_switch) +
+                                    sizeof(g_api->agent_mode_request_switch) ||
         !g_api->agent_mode_request_switch) {
         return {"error: mode switching is not available in this host version",
                 true};

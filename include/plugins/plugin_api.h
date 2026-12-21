@@ -737,6 +737,23 @@ struct LlamaHostApi {
     int (*agent_mode_request_switch)(LlamaPluginHost* host,
                                      const char* mode_name,
                                      const char* reason);
+
+    /* --- Переключение с перенаправлением сообщения (C2.1, append-only) ---
+     *
+     * То же, что agent_mode_request_switch, но после успешного переключения
+     * хост отправляет re_dispatch_message в on_message нового режима.
+     * re_dispatch_message может быть nullptr — поведение как у обычного
+     * switch. Плагин зовёт эту функцию вместо agent_mode_request_switch,
+     * передавая исходное сообщение пользователя.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, agent_mode_request_switch_ex) + sizeof
+     * против api->size.
+     */
+    int (*agent_mode_request_switch_ex)(LlamaPluginHost* host,
+                                        const char* mode_name,
+                                        const char* reason,
+                                        const char* re_dispatch_message);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

@@ -611,6 +611,41 @@ void ChatInterface::send_message_to_agent(const std::string& message) {
                 pending_responses_.push_back({resp_str, conv_id});
             }
         }
+
+        /* C2.1: после возврата из агента проверяем, не было ли
+         * переключения режима с запросом повторной диспетчеризации.
+         * Если есть — отправляем сообщение в новый режим. */
+        if (plugin_manager_) {
+            std::string re_msg = plugin_manager_->consume_re_dispatch_message();
+            if (!re_msg.empty()) {
+                auto new_modes = plugin_manager_->get_agent_modes();
+                const int idx = active_agent_mode_index_;
+                if (idx >= 0 && idx < (int)new_modes.size()) {
+                    const auto& nm = new_modes[idx];
+                    if (nm.mode->on_message) {
+                        std::function<char*(LlamaPluginHost*, const char*, void*)>
+                            new_on_msg = nm.mode->on_message;
+                        std::function<char*(LlamaPluginHost*, const char*,
+                                           const char*, void*)>
+                            new_on_msg_ex = nm.mode->on_message_ex;
+                        void* new_ud = nm.mode->user_data;
+                        char* new_resp = new_on_msg_ex
+                            ? new_on_msg_ex(host, re_msg.c_str(), "[]", new_ud)
+                            : new_on_msg(host, re_msg.c_str(), new_ud);
+                        if (new_resp) {
+                            std::string new_resp_str = new_resp;
+                            free_fn(new_resp);
+                            {
+                                std::lock_guard<std::mutex> lk(
+                                    pending_responses_mutex_);
+                                pending_responses_.push_back(
+                                    {new_resp_str, conv_id});
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }).detach();
 }
 

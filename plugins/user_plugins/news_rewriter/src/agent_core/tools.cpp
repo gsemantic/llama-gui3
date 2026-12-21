@@ -1308,11 +1308,33 @@ ToolResult tool_generate_image(const Json& a, const std::string& root) {
     return {text, false};
 }
 
-// Переключение режима агента (C2).
+// Переключение режима агента (C2). C2.1: используем _ex если доступен.
 static ToolResult tool_switch_mode(const Json& a) {
     const std::string mode = json_string(a, "mode");
     const std::string reason = json_string(a, "reason");
     if (mode.empty()) return {"error: missing mode", true};
+
+    if (g_api && g_api->size >=
+                     offsetof(LlamaHostApi, agent_mode_request_switch_ex) +
+                         sizeof(g_api->agent_mode_request_switch_ex) &&
+        g_api->agent_mode_request_switch_ex) {
+        std::string user_msg;
+        if (g_history.is_array() && g_history.size() > 0) {
+            for (size_t i = g_history.size(); i > 0; --i) {
+                const Json& m = g_history.at(i - 1);
+                if (m.get("role").as_string_or("") == "user") {
+                    user_msg = m.get("content").as_string_or("");
+                    break;
+                }
+            }
+        }
+        const int result = g_api->agent_mode_request_switch_ex(
+            g_host, mode.c_str(), reason.c_str(),
+            user_msg.empty() ? nullptr : user_msg.c_str());
+        if (result == 1) return {"switched and re-dispatched", false};
+        return {"declined by user", false};
+    }
+
     if (!g_api || g_api->size <
                       offsetof(LlamaHostApi, agent_mode_request_switch) +
                           sizeof(g_api->agent_mode_request_switch) ||

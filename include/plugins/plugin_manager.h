@@ -232,6 +232,12 @@ public:
     };
     std::vector<AgentModeInfo> get_agent_modes() const;
 
+    /* C2.1: проверить и забрать сообщение для повторной диспетчеризации
+     * после переключения режима. Вызывается хостом после возврата из
+     * on_message агента. Если сообщение есть — оно возвращается и
+     * очищается; иначе возвращается пустая строка. */
+    std::string consume_re_dispatch_message();
+
 private:
     bool load_plugin_file(const std::string& path);
 

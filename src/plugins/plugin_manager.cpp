@@ -100,6 +100,12 @@ public:
     };
     std::vector<RegisteredAgentMode> agent_modes;
 
+    /* Сообщение для повторной диспетчеризации после переключения режима (C2.1).
+     * Заполняется в agent_mode_request_switch_ex, читается и сбрасывается в
+     * ChatInterface после возврата из on_message. */
+    std::string pending_re_dispatch_message;
+    std::mutex re_dispatch_mutex;
+
     /* Генерация изображений: один сервис на процесс (стоимость сессии и
      * лимит бюджета живут в нём) и мьютекс, который сериализует вызовы.
      * Плагины видят только непрозрачные хендлы job'ов. */
@@ -2069,52 +2075,44 @@ char* host_terminal_log_read(LlamaPluginHost* host, int max_chars)
     return strdup(core::TerminalLog::instance().tail(limit).c_str());
 }
 
-/* Переключение режима агента с согласия пользователя (C1).
- * Блокирующий вызов из потока агента: показывает диалог подтверждения и ждёт
- * ответа через condition_variable. */
-int host_agent_mode_request_switch(LlamaPluginHost* host,
-                                   const char* mode_name,
-                                   const char* reason) {
-    auto* pd = to_pd(host);
-    if (!pd || !pd->manager || !mode_name || !*mode_name) return 0;
-
-    /* Ищем режим по имени. */
-    auto& modes = pd->manager->agent_modes;
-    auto it = std::find_if(modes.begin(), modes.end(),
-                           [mode_name](const PluginImpl::RegisteredAgentMode& m) {
-                               return m.mode.name &&
-                                      m.mode.name == std::string(mode_name);
-                           });
-    if (it == modes.end()) return 0;
-
-    auto* ci = pd->manager->subsystems.chat_interface;
+/* Внутренняя реализация переключения режима (C1). */
+static int do_agent_mode_switch(PluginImpl* manager,
+                                PluginImpl::RegisteredAgentMode& target,
+                                const char* reason,
+                                const char* re_dispatch_message) {
+    auto* ci = manager->subsystems.chat_interface;
     if (!ci) return 0;
 
-    /* Показываем диалог подтверждения и блокируемся. */
     std::mutex mtx;
     std::condition_variable cv;
     int result = 0;
     bool answered = false;
 
-    const std::string display = it->mode.display_name
-                                    ? it->mode.display_name
-                                    : it->mode.name;
+    const std::string display = target.mode.display_name
+                                    ? target.mode.display_name
+                                    : target.mode.name;
     const std::string title = "Switch to " + display + "?";
     const std::string msg = reason && *reason
                                 ? std::string(reason)
                                 : std::string("The agent requests switching to ")
                                       + display + " mode.";
 
-    auto* dm = pd->manager->subsystems.dialog_manager;
+    auto* dm = manager->subsystems.dialog_manager;
     if (!dm) return 0;
     dm->showConfirmation(title, msg, [&](bool confirmed) {
         if (confirmed) {
-            ci->set_active_agent_mode(it->mode.name);
+            ci->set_active_agent_mode(target.mode.name);
             result = 1;
             /* Показываем событие переключения в ленте чата (C4). */
             const std::string event = "\x01Режим: " + display +
                 " (по запросу агента, подтверждено)";
             ci->enqueue_pending_response(event);
+
+            /* C2.1: сохраняем сообщение для повторной диспетчеризации. */
+            if (re_dispatch_message && *re_dispatch_message) {
+                std::lock_guard<std::mutex> lk(manager->re_dispatch_mutex);
+                manager->pending_re_dispatch_message = re_dispatch_message;
+            }
         }
         {
             std::lock_guard<std::mutex> lk(mtx);
@@ -2128,6 +2126,42 @@ int host_agent_mode_request_switch(LlamaPluginHost* host,
         cv.wait(lk, [&answered] { return answered; });
     }
     return result;
+}
+
+int host_agent_mode_request_switch(LlamaPluginHost* host,
+                                   const char* mode_name,
+                                   const char* reason) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !mode_name || !*mode_name) return 0;
+
+    auto& modes = pd->manager->agent_modes;
+    auto it = std::find_if(modes.begin(), modes.end(),
+                           [mode_name](const PluginImpl::RegisteredAgentMode& m) {
+                               return m.mode.name &&
+                                      m.mode.name == std::string(mode_name);
+                           });
+    if (it == modes.end()) return 0;
+
+    return do_agent_mode_switch(pd->manager, *it, reason, nullptr);
+}
+
+/* Переключение с перенаправлением сообщения (C2.1). */
+int host_agent_mode_request_switch_ex(LlamaPluginHost* host,
+                                      const char* mode_name,
+                                      const char* reason,
+                                      const char* re_dispatch_message) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !mode_name || !*mode_name) return 0;
+
+    auto& modes = pd->manager->agent_modes;
+    auto it = std::find_if(modes.begin(), modes.end(),
+                           [mode_name](const PluginImpl::RegisteredAgentMode& m) {
+                               return m.mode.name &&
+                                      m.mode.name == std::string(mode_name);
+                           });
+    if (it == modes.end()) return 0;
+
+    return do_agent_mode_switch(pd->manager, *it, reason, re_dispatch_message);
 }
 
 /*
@@ -2734,6 +2768,9 @@ const LlamaHostApi& host_api_table() {
 
         /* Переключение режима агента с согласия пользователя (C1). */
         a.agent_mode_request_switch = host_agent_mode_request_switch;
+
+        /* Переключение с перенаправлением сообщения (C2.1). */
+        a.agent_mode_request_switch_ex = host_agent_mode_request_switch_ex;
         return a;
     }();
     return api;
@@ -3246,6 +3283,14 @@ std::vector<PluginManager::AgentModeInfo> PluginManager::get_agent_modes() const
         result.push_back({&am.mode, am.host});
     }
     return result;
+}
+
+std::string PluginManager::consume_re_dispatch_message() {
+    if (!impl_) return {};
+    std::lock_guard<std::mutex> lk(impl_->re_dispatch_mutex);
+    std::string msg = std::move(impl_->pending_re_dispatch_message);
+    impl_->pending_re_dispatch_message.clear();
+    return msg;
 }
 
 /* Публичная точка входа разбора messages_json (объявлена в
