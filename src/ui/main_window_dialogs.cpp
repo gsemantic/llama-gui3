@@ -120,11 +120,12 @@ void MainWindow::load_model_from_path(const std::string& model_path) {
     // Update settings with new model path
     settings_.set_model_path(model_path);
 
-    // Update server manager and restart with new model
+    // Единый путь загрузки: прогресс, перезапуск старого сервера и разбор
+    // ошибок llama-server живут в load_model_with_progress_dialog.
     if (server_manager_) {
-        server_manager_->set_model_path(model_path);
-        server_manager_->restart_server();
-        show_info("Model", "Модель переключена: " + model_path);
+        load_model_with_progress_dialog(model_path, "", false);
+    } else {
+        show_warning("Server", "Сервер не инициализирован");
     }
 }
 
@@ -134,11 +135,20 @@ void MainWindow::render_model_load_dialog() {
     }
 
     if (ImGui::Begin("Loading Model", &show_model_load_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Loading model...");
-        ImGui::ProgressBar(model_load_progress_, ImVec2(0, 0));
-        ImGui::Text("%s", model_load_status_.c_str());
+        if (model_load_failed_) {
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
+                               "Загрузка модели не удалась");
+        } else {
+            ImGui::Text("Loading model...");
+            ImGui::ProgressBar(model_load_progress_, ImVec2(280, 0));
+        }
+        ImGui::TextWrapped("%s", model_load_status_.c_str());
 
-        if (model_load_progress_ >= 1.0f) {
+        if (model_load_failed_) {
+            if (ImGui::Button("Закрыть")) {
+                show_model_load_dialog_ = false;
+            }
+        } else if (model_load_progress_ >= 1.0f) {
             show_model_load_dialog_ = false;
         }
     }

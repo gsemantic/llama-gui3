@@ -66,9 +66,9 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 0,
+        "context_length": 1048576,
         "enabled": true,
-        "endpoint_url": "https://api.yenisei.ru/v1",
+        "endpoint_url": "https://api.kilo.ai/api/gateway",
         "free_models_only": false,
         "hidden_presets": [
             "Pollinations",
@@ -81,23 +81,43 @@
             "agnes",
             "SubQ"
         ],
-        "max_output_tokens": 0,
-        "model_id": "deepseek-flash",
+        "max_output_tokens": 1024,
+        "model_id": "reflection/beam-contributor",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
-        "provider_name": "yenisei",
+        "provider_name": "kilo gateway",
         "reasoning_budget": 0,
         "reasoning_enabled": true,
         "recent_models": [
             {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "deepseek-flash",
-                "provider_name": "yenisei"
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "id": "reflection/beam-contributor",
+                "provider_name": "kilo gateway"
             },
             {
                 "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
                 "id": "@cf/qwen/qwen3.8-27b",
                 "provider_name": "cloudflare"
+            },
+            {
+                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "id": "deepseek-v4.1-flash-1214",
+                "provider_name": "Qwen (DashScope)"
+            },
+            {
+                "endpoint_url": "https://apihub.agnes-ai.com/v1",
+                "id": "agnes-2.5-flash",
+                "provider_name": "agnes"
+            },
+            {
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "id": "prime-intellect/intellect-4:free",
+                "provider_name": "kilo gateway"
+            },
+            {
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "deepseek-flash",
+                "provider_name": "yenisei"
             },
             {
                 "endpoint_url": "https://apihub.agnes-ai.com/v1",
@@ -115,29 +135,9 @@
                 "provider_name": "yenisei"
             },
             {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-2.5-flash",
-                "provider_name": "agnes"
-            },
-            {
                 "endpoint_url": "https://api.yenisei.ru/v1",
                 "id": "yenisei-max",
                 "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://api.subq.ai/v1",
-                "id": "subq-savant-latest",
-                "provider_name": "SubQ"
-            },
-            {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1/",
-                "id": "agnes-image-2.0-flash",
-                "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-                "id": "qwen4-35b-a3b",
-                "provider_name": "Qwen (DashScope)"
             }
         ],
         "saved_providers": [
@@ -210,7 +210,7 @@
         ],
         "socks5_proxy_host": "127.0.0.1:9050",
         "temperature": -1.0,
-        "timeout_ms": 300000,
+        "timeout_ms": 120000,
         "top_p": -1.0,
         "use_tor": false
     },
@@ -218,6 +218,7 @@
     "control_vector_layer_start": 0,
     "control_vectors": [],
     "custom": {
+        "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
         "news_rewriter.config": "{\"max_age_hours\":10,\"max_items_per_source\":3,\"max_retries\":3,\"network\":{\"extra_headers\":\"\",\"proxy\":\"\",\"timeout_seconds\":20,\"user_agent\":\"news_rewriter/1.0\"},\"rewrite\":{\"language\":\"ru\",\"max_input_chars\":12000,\"max_words\":0,\"prompt_template\":\"Тебе дана РОВНО ОДНА новость (один материал). Перепиши её своими словами, сохранив все факты. НЕ делай обзор, сводку или дайджест и НЕ объединяй с другими материалами. Язык: {language}. Тон: {tone}.\\n\\nПравила:\\n- На входе — одна статья, на выходе — тоже РОВНО ОДНА переписанная статья (число рерайтов всегда равно числу оригиналов).\\n- Сохрани относящиеся к ЭТОЙ новости заголовок, дату и фото: они передаются отдельно и не входят в текст.\\n- Формат ответа: первая строка — переписанный заголовок, затем пустая строка, затем переписанный текст новости.\\n\\nЗаголовок: {title}\\nТекст: {body}\",\"seo\":{\"combine_with_rewrite\":true,\"enabled\":true,\"prompt_template\":\"Ты — SEO-редактор. По переписанной новости верни ТОЛЬКО валидный JSON без пояснений и без markdown-разметки, в точности такого вида:\\n{\\\"focus_keyword\\\":\\\"...\\\",\\\"meta_description\\\":\\\"...\\\",\\\"seo_title\\\":\\\"...\\\"}\\nПравила:\\n- focus_keyword — ключевая фраза из текста, 2-4 слова, строго в нижнем регистре, на языке статьи;\\n- meta_description — одно предложение, 150-160 символов, без кавычек по краям, описывает суть новости;\\n- seo_title — до 60 символов, привлекательный, с ключевым словом в начале (может совпадать с заголовком).\\nОтвет строго JSON.\\n\\nЯзык: {language}\\nЗаголовок: {title}\\nТекст: {body}\"},\"tone\":\"нейтральный\"},\"schedule_minutes\":0,\"sink\":{\"output_dir\":\"/home/alex/Desktop/rerait/\",\"params\":{\"api_key\":\"\",\"app_password\":\"\",\"author\":0,\"categories\":[1],\"excerpt\":\"\",\"featured_image\":\"\",\"max_retries\":5,\"post_type\":\"posts\",\"retry_delay_ms\":1000,\"site_url\":\"https://gsemantic.ru/\",\"slug\":\"\",\"status\":\"draft\",\"tags\":[],\"timeout_seconds\":20,\"url\":\"\",\"username\":\"\",\"verify_site_state\":true},\"type\":\"wordpress\"},\"sources\":[{\"enabled\":true,\"extract\":{\"body_marker\":\"\",\"title_marker\":\"\"},\"preview\":true,\"type\":\"page\",\"url\":\"https://zebra-tv.ru/\"}]}",
         "tim_coder.compact_enabled": "1",
         "tim_coder.compact_keep_turns": "4",
@@ -245,7 +246,7 @@
         "min_window_width": 800,
         "screen_height": 768,
         "screen_width": 1366,
-        "theme": 0,
+        "theme": 2,
         "use_dark_theme": true,
         "width": 1280,
         "window_maximized": false,
@@ -259,9 +260,11 @@
         "default_save_path": ""
     },
     "gpu": {
+        "cpu_moe": false,
         "defrag_thold": 0.10000000149011612,
         "flash_attn": 0,
         "main_gpu": 0,
+        "n_cpu_moe": 0,
         "n_gpu_layers": 0,
         "n_gpu_layers_draft": -1,
         "no_kv_offload": false,
@@ -316,15 +319,28 @@
         "lora_init_without_apply": false,
         "mmproj": "",
         "mmproj_url": "",
-        "model_alias": "",
+        "model_alias": "granite-3.1-3b-a800m-instruct-Q4_K_M",
         "model_draft": "",
-        "model_path": "",
+        "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
         "model_url": "",
         "model_vocoder": "",
         "no_mmproj": false,
         "no_mmproj_offload": false
     },
-    "model_performance": {},
+    "model_performance": {
+        "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf": {
+            "avg_context_used": 40,
+            "avg_response_time_ms": 1364.24,
+            "avg_tokens_generated": 118,
+            "avg_tokens_per_second": 35.76,
+            "first_used": "Mon Dec 21 17:55:31 2026",
+            "last_used": "Mon Dec 21 18:29:55 2026",
+            "model_name": "granite-3.1-3b-a800m-instruct-Q4_K_M",
+            "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
+            "total_context": 4096,
+            "total_generations": 6
+        }
+    },
     "model_routing": {
         "default_role": "session",
         "enabled": true,
@@ -468,6 +484,76 @@
                 "reasoning": false,
                 "tools": false,
                 "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "deepseek-flash",
+                "name": "deepseek-flash-2",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "Zhipu (GLM)",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "prime-intellect/intellect-4:free",
+                "name": "prime-intellect/intellect-4:free",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "kilo gateway",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "agnes-2.5-flash",
+                "name": "agnes-2.5-flash-2",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "agnes",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "deepseek-v4.1-flash-1214",
+                "name": "deepseek-v4.1-flash-1214",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "Qwen (DashScope)",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "reflection/beam-contributor",
+                "name": "reflection/beam-contributor",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "kilo gateway",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
             }
         ],
         "providers": [
@@ -494,11 +580,29 @@
                 "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
                 "name": "cloudflare",
                 "timeout_ms": 300000
+            },
+            {
+                "api_key_env": "ZHIPU_GLM_API_KEY",
+                "endpoint_url": "https://open.bigmodel.cn/api/paas/v4",
+                "name": "Zhipu (GLM)",
+                "timeout_ms": 300000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_KILO_GATEWAY",
+                "endpoint_url": "https://api.kilo.ai/api/gateway",
+                "name": "kilo gateway",
+                "timeout_ms": 120000
+            },
+            {
+                "api_key_env": "QWEN_API_KEY",
+                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "name": "Qwen (DashScope)",
+                "timeout_ms": 120000
             }
         ],
         "roles": [
             {
-                "model": "deepseek-flash",
+                "model": "reflection/beam-contributor",
                 "name": "session"
             },
             {

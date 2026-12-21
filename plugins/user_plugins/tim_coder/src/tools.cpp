@@ -48,6 +48,11 @@ std::function<void()> request_new_session;
 std::function<void(const std::string&, const std::string&)> request_resume_session;
 std::function<bool()> is_cancelled;
 
+// Мост к предметным инструментам news (заполняется plugin_main при init).
+std::function<std::string()> news_tools_specs_provider;
+std::function<std::pair<std::string, bool>(const std::string&, const std::string&)>
+    news_tools_executor;
+
 // RAG-скоуп долговременной памяти (архивный скоуп объявлен в compaction.h).
 const char* kMemoryScope = "plugin:tim_coder:memory";
 
@@ -2089,6 +2094,24 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling"]},"patch":{"type":"string"},"confirm_token":{"type":"string"}},"required":["section","patch","confirm_token"]})"},
     };
     // Группы возможностей: по ним режим решает, что объявлять модели.
+
+    // Инструменты домена news (через function pointer — тесты его не ставят).
+    if (news_tools_specs_provider) {
+        Json extra;
+        std::string perr;
+        if (Json::parse(news_tools_specs_provider(), extra, &perr) &&
+            extra.is_array()) {
+            for (size_t i = 0; i < extra.size(); ++i) {
+                const Json& e = extra.at(i);
+                const std::string n = e.get("name").as_string_or("");
+                if (n.empty()) continue;
+                specs.push_back({n,
+                                 e.get("description").as_string_or(""),
+                                 e.get("parameters").dump(),
+                                 {"news.domain"}});
+            }
+        }
+    }
     for (auto& s : specs) s.groups = base_tool_groups(s.name);
     return specs;
 }
@@ -2197,7 +2220,20 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "settings_get") r = tool_settings_get(args);
     else if (name == "settings_diff") r = tool_settings_diff(args);
     else if (name == "settings_set") r = tool_settings_set(args);
-    else return {"error: unknown tool: " + name, true};
+    else {
+        // Предметные инструменты news (news.domain).
+        if (news_tools_executor) {
+            const auto news = news_tools_executor(name, args.dump());
+            if (news.second) {  // handled
+                r.text = sanitize_utf8(news.first);
+                r.is_error = news.first.rfind("error:", 0) == 0;
+            } else {
+                return {"error: unknown tool: " + name, true};
+            }
+        } else {
+            return {"error: unknown tool: " + name, true};
+        }
+    }
 
     r.text = sanitize_utf8(r.text);
     return r;

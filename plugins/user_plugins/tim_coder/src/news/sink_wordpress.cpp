@@ -13,7 +13,7 @@
 
 #include "dotenv.h"
 #include "http.h"
-#include "json.h"
+#include "nr_json.h"
 #include "translit.h"
 
 namespace news_rewriter {

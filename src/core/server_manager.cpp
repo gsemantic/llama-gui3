@@ -167,6 +167,11 @@ std::string ServerManager::get_server_output() const {
     return server_output_;
 }
 
+void ServerManager::clear_server_output() {
+    std::lock_guard<std::mutex> lock(settings_mutex_);
+    server_output_.clear();
+}
+
 void ServerManager::set_model_path(const std::string& model_path) {
     model_path_ = model_path;
 }
@@ -299,7 +304,12 @@ void ServerManager::server_thread_function() {
         if (n <= 0) break;
         buffer[n] = '\0';
         output += buffer;
-        server_output_ = output;
+        {
+            /* Читатель (UI) берёт server_output_ под тем же мьютексом:
+             * без блокировки здесь это гонка данных. */
+            std::lock_guard<std::mutex> lock(settings_mutex_);
+            server_output_ = output;
+        }
 
         if (status_callback_) {
             status_callback_(buffer, server_running_);

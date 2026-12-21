@@ -3,7 +3,7 @@
 #include <string>
 
 #include "common.h"
-#include "json.h"
+#include "nr_json.h"
 
 namespace news_rewriter {
 

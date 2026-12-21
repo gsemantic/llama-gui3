@@ -121,6 +121,13 @@ extern const LlamaHostApi* g_api;
 
 // История диалога (память между запросами) — общая для плагина.
 extern Json g_history;
+
+// Мост к предметным инструментам news (заполняется plugin_main при init).
+// Нужен, чтобы tools.cpp мог вызывать news-инструменты без жёсткой
+// линковки (тесты не тянут весь news-код).
+extern std::function<std::string()> news_tools_specs_provider;
+extern std::function<std::pair<std::string, bool>(const std::string&, const std::string&)>
+    news_tools_executor;
 extern std::mutex g_history_mtx;
 // Счётчик подмен истории вне агент-цикла (resume / new session / проект).
 extern std::atomic<unsigned long long> g_history_generation;

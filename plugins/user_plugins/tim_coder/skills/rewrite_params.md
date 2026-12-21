@@ -1,3 +1,4 @@
+Modes: news
 # rewrite_params
 Description: Как переводить просьбу пользователя в настройки рерайта news_rewriter
 

@@ -22,6 +22,9 @@ message(STATUS "tim_coder: version ${TIM_CODER_VERSION} (plugin.json)")
 
 # Общее ядро агента: один исходник на все плагины (см. plugins/common/agent_core).
 set(AGENT_CORE_DIR "${PROJECT_ROOT}/plugins/common/agent_core")
+set(NEWS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/news")
+
+file(GLOB NEWS_SOURCES ${NEWS_DIR}/*.cpp)
 
 set(TIM_CODER_SOURCES
     src/plugin_main.cpp
@@ -34,6 +37,7 @@ set(TIM_CODER_SOURCES
     ${AGENT_CORE_DIR}/toolcall_text.cpp
     ${AGENT_CORE_DIR}/compaction.cpp
     ${AGENT_CORE_DIR}/agent.cpp
+    ${NEWS_SOURCES}
 )
 
 add_library(tim_coder SHARED ${TIM_CODER_SOURCES})
@@ -42,13 +46,16 @@ target_include_directories(tim_coder PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${AGENT_CORE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/news
     ${PROJECT_ROOT}/include
     ${PROJECT_ROOT}/external/imgui
     ${PROJECT_ROOT}/external/imgui/backends
+    ${PROJECT_ROOT}/libs/headless_browser/include
 )
 
 find_package(Threads REQUIRED)
 target_link_libraries(tim_coder PRIVATE Threads::Threads)
+target_link_libraries(tim_coder PRIVATE headless_browser)
 
 target_compile_definitions(tim_coder PRIVATE
     AGENT_NS=tim

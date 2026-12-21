@@ -177,9 +177,11 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
         }
     });
 
-    // Callback to apply theme (rebuild ImGui style + fonts)
+    // Callback to apply theme (rebuild ImGui style + fonts).
+    // Откладываем до начала следующего кадра: перезагрузка шрифтов внутри
+    // кадра (кнопка Save/Apply в диалоге) ломает контекст ImGui.
     settings_dialog_->set_theme_applied_callback([this]() {
-        apply_theme();
+        pending_theme_apply_ = true;
     });
 
     // Set model browse callback for file dialog in settings
@@ -230,9 +232,10 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
         }
     });
 
-    // Callback to apply theme (rebuild ImGui style + fonts)
+    // Callback to apply theme (rebuild ImGui style + fonts).
+    // Как и у основного диалога настроек: только между кадрами.
     quick_settings_dialog_->setThemeAppliedCallback([this]() {
-        apply_theme();
+        pending_theme_apply_ = true;
     });
 
     // Initialize localization system (Russian is the default language)
@@ -496,9 +499,11 @@ bool MainWindow::initialize(int width, int height) {
     // Auto-load model from profile (skip if cloud provider is enabled)
     bool cloud_ready = settings_.cloud_provider().enabled &&
                        !settings_.cloud_provider().model_id.empty();
-    if (!cloud_ready) {
+    if (!cloud_ready && settings_.cloud_provider().enabled) {
         /* Реестр ролей — тоже облако: если роль по умолчанию разрешается,
-         * грузить локальную модель при старте незачем. */
+         * грузить локальную модель при старте незачем. При снятой галочке
+         * «Enable cloud provider» роли не учитываем: локальная модель должна
+         * загрузиться. */
         const auto& routing = settings_.model_routing();
         if (routing.enabled) {
             const std::string role = routing.default_role.empty()
@@ -766,6 +771,13 @@ void MainWindow::run() {
             pending_language_change_ = false;
         }
 
+        // Тема/шрифты, запрошенные из UI на прошлом кадре, применяем здесь:
+        // до ImGui::NewFrame() это безопасно, внутри кадра — падение.
+        if (pending_theme_apply_) {
+            pending_theme_apply_ = false;
+            apply_theme();
+        }
+
         // Check if font size changed and rebuild if needed
         checkAndRebuildFonts();
 
@@ -812,25 +824,88 @@ void MainWindow::run() {
         // Track model loading progress: poll server health and update progress
         if (is_model_loading_) {
             static uint32_t last_poll_time_ = 0;
-            uint32_t now = SDL_GetTicks();
-            if (now - last_poll_time_ > 3000) {  // Poll every 3 seconds to avoid blocking UI
+            const uint32_t now = SDL_GetTicks();
+            /* 500 мс вместо 3 с: ошибка загрузки видна почти сразу, а
+             * health-check к мёртвому localhost стоит доли миллисекунды. */
+            if (now - last_poll_time_ > 500) {
                 last_poll_time_ = now;
-                if (llama_interface_.is_server_healthy()) {
+                const uint32_t elapsed_ms = now - model_load_started_ms_;
+                const std::string output =
+                    server_manager_ ? server_manager_->get_server_output()
+                                    : std::string();
+                const bool healthy = llama_interface_.is_server_healthy();
+
+                /* Маркеры из реального вывода llama-server (0.8.0):
+                 *   E ... load_model: failed to load model, '...'
+                 *   E ... server_run: exiting due to model loading error
+                 *   E ... start: couldn't bind HTTP server socket
+                 *   E ... server_run: exiting due to HTTP server error
+                 * Раньше на этих путях UI просто замирал на 90% навсегда.
+                 * Проверка «процесс умер» нужна и для exec-ошибок, когда
+                 * сервер не успевает ничего напечатать; берём её только
+                 * спустя 15 с, чтобы не поймать гонку с детачем старого
+                 * потока при рестарте. */
+                const bool model_error =
+                    output.find("exiting due to model loading error") != std::string::npos ||
+                    output.find("failed to load model") != std::string::npos;
+                const bool http_error =
+                    output.find("exiting due to HTTP server error") != std::string::npos ||
+                    output.find("couldn't bind HTTP server socket") != std::string::npos;
+                const bool output_error = model_error || http_error;
+                const bool process_died =
+                    elapsed_ms > 15000 && !healthy && server_manager_ &&
+                    !server_manager_->is_server_running();
+
+                if (output_error || process_died) {
+                    model_load_failed_ = true;
+                    is_model_loading_ = false;
+                    model_load_progress_ = 0.0f;
+                    if (http_error) {
+                        model_load_status_ =
+                            "Не удалось запустить llama-server: порт занят или сервер "
+                            "завершился с ошибкой. Подробности в выводе сервера.";
+                    } else if (model_error) {
+                        model_load_status_ =
+                            "Ошибка загрузки модели: llama-server не смог загрузить "
+                            "файл. Подробности в выводе сервера.";
+                    } else {
+                        model_load_status_ =
+                            "Ошибка загрузки модели: процесс сервера завершился. "
+                            "Подробности в выводе сервера.";
+                    }
+                    /* При автозагрузке диалог не показывался: ошибку нужно
+                     * показать, иначе она останется только в консоли. */
+                    show_model_load_dialog_ = true;
+                    chat_interface_->set_server_ready(false);
+                    LOG_ERROR("MainWindow: загрузка модели не удалась ("
+                              + std::to_string(elapsed_ms / 1000) + " с)");
+                } else if (healthy) {
                     model_load_progress_ = 1.0f;
                     model_load_status_ = "Model loaded successfully";
+                    model_load_failed_ = false;
                     is_model_loading_ = false;
                     chat_interface_->set_server_ready(true);
                     // Reconnect LlamaInterface to the now-ready server
                     llama_interface_.initialize(settings_.get_server_url());
                     std::cout << "MainWindow: Server ready, model loaded" << std::endl;
+                } else if (elapsed_ms > 20u * 60u * 1000u) {
+                    model_load_failed_ = true;
+                    is_model_loading_ = false;
+                    model_load_progress_ = 0.0f;
+                    model_load_status_ =
+                        "Таймаут загрузки модели (20 минут). Проверьте вывод сервера.";
+                    show_model_load_dialog_ = true;
                 } else {
-                    // Increment progress gradually to show activity
-                    if (model_load_progress_ < 0.9f) {
-                        model_load_progress_ += 0.1f;
-                        model_load_status_ = "Loading model...";
-                    } else {
-                        model_load_status_ = "Waiting for server...";
-                    }
+                    /* Честный прогресс по стадиям из лога сервера вместо
+                     * выдуманных +10% каждые 3 с, упиравшихся в 90%. */
+                    float stage = 0.05f;
+                    if (output.find("loading model") != std::string::npos) stage = 0.2f;
+                    if (output.find("initializing, n_slots") != std::string::npos) stage = 0.55f;
+                    if (output.find("model loaded") != std::string::npos) stage = 0.85f;
+                    if (output.find("listening on") != std::string::npos) stage = 0.95f;
+                    if (stage > model_load_progress_) model_load_progress_ = stage;
+                    model_load_status_ = "Загрузка модели... " +
+                                         std::to_string(elapsed_ms / 1000) + " с";
                 }
             }
         }
@@ -1496,15 +1571,11 @@ void MainWindow::start_model_load_from_profile(const std::string& pending_query)
         show_warning("Profile", "Путь к модели не указан в профиле");
         return;
     }
-    
-    show_model_load_dialog_ = true;
-    model_load_progress_ = 0.0f;
-    model_load_status_ = "Initializing...";
-    is_model_loading_ = true;
-    
-    if (!pending_query.empty()) {
-        model_load_pending_query_ = pending_query;
-    }
+
+    /* Раньше здесь только выставлялись флаги прогресса, и сервер никто не
+     * запускал: полоса доходила до 90% и висела вечно. Загрузка из профиля
+     * обязана реально поднимать llama-server. */
+    load_model_with_progress_dialog(model_path, pending_query, false);
 }
 
 void MainWindow::process_pending_dialog_results() {
@@ -1650,6 +1721,8 @@ void MainWindow::load_model_with_progress_dialog(const std::string& model_path, 
     }
     model_load_progress_ = 0.0f;
     model_load_status_ = "Starting server...";
+    model_load_started_ms_ = SDL_GetTicks();
+    model_load_failed_ = false;
     is_model_loading_ = true;
 
     if (!pending_query.empty()) {
@@ -1660,7 +1733,20 @@ void MainWindow::load_model_with_progress_dialog(const std::string& model_path, 
     if (server_manager_) {
         server_manager_->set_model_path(model_path);
         server_manager_->set_server_url(settings_.get_server_url());
-        server_manager_->start_server();
+        /* Health-check должен смотреть туда же, куда поднимается сервер:
+         * LlamaInterface до этого мог жить с дефолтным localhost:8081. */
+        llama_interface_.initialize(settings_.get_server_url());
+        /* Старый лог не должен выглядеть логом новой загрузки: иначе старая
+         * ошибка мгновенно пометила бы новый запуск как неудачный. */
+        server_manager_->clear_server_output();
+        /* Если сервер уже поднят (смена модели в сессии), start_server()
+         * молча возвращал false, health-check старого сервера мгновенно
+         * рапортовал успех, а новая модель не загружалась вовсе. */
+        if (server_manager_->is_server_running()) {
+            server_manager_->restart_server();
+        } else {
+            server_manager_->start_server();
+        }
         model_load_status_ = "Loading model...";
     }
 }

@@ -17,7 +17,7 @@
 #include "dotenv.h"
 #include "extractor.h"
 #include "fetcher.h"
-#include "json.h"
+#include "nr_json.h"
 #include "recon.h"
 #include "rewriter.h"
 #include "sink.h"

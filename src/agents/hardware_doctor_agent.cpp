@@ -4,6 +4,7 @@
 
 #include "core/env_manager.h"
 #include "core/model_router.h"
+#include "core/net_utils.h"
 #include "core/openrouter_client.h"
 #include "core/system_probe.h"
 
@@ -249,9 +250,15 @@ std::string HardwareDoctorAgent::call_llm(const std::string& system_prompt,
                                           const std::string& user_prompt) {
     if (settings_) {
         // 1) Роль strong из реестра маршрутизации: мощная облачная модель.
+        //    При выключенной галочке «Enable cloud provider» удалённую роль
+        //    не применяем (loopback-endpoint'ы остаются рабочими).
         const auto route =
             llama_gui::core::resolve_model_route(*settings_, "strong");
-        if (route.found && route.error.empty() && !route.api_key.empty()) {
+        const bool route_allowed =
+            route.found && route.error.empty() &&
+            (settings_->cloud_provider().enabled ||
+             llama_gui::core::url_is_loopback(route.endpoint_url));
+        if (route_allowed && !route.api_key.empty()) {
             std::string answer = call_cloud(
                 route.endpoint_url, route.api_key, route.model_id,
                 route.timeout_ms, system_prompt, user_prompt);
@@ -262,7 +269,8 @@ std::string HardwareDoctorAgent::call_llm(const std::string& system_prompt,
 
         // 2) Основное облачное подключение из «Облачных сервисов».
         const auto& cloud = settings_->cloud_provider();
-        if (!cloud.model_id.empty() && !cloud.endpoint_url.empty()) {
+        if (cloud.enabled && !cloud.model_id.empty() &&
+            !cloud.endpoint_url.empty()) {
             const std::string key_name =
                 llama_gui::core::EnvManager::cloud_provider_api_key_name(
                     cloud.provider_name, cloud.endpoint_url);

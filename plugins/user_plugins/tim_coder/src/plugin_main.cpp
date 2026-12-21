@@ -10,6 +10,9 @@
 #include "rag_policy.h"
 #include "tools.h"
 
+#include "news/news_init.h"
+#include "news/news_tools.h"
+
 #include "imgui.h"
 
 #include <algorithm>
@@ -415,6 +418,7 @@ static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
     {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain", "helper", 20},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
+    {"news", "News Rewriter", "fs.read,rag,memory,image,news.domain", "news", 30},
 };
 constexpr size_t kModeCount = sizeof(g_modes) / sizeof(g_modes[0]);
 
@@ -435,6 +439,8 @@ tim::ModeProfile load_mode_profile(const TimMode& m) {
         p.permissions_hint = "read-only";
     else if (std::string(m.name) == "assistant")
         p.permissions_hint = "router";
+    else if (std::string(m.name) == "news")
+        p.permissions_hint = "news";
     else
         p.permissions_hint = "full";
     return p;
@@ -583,6 +589,57 @@ std::string assistant_system_prompt(const std::string& root,
         tim::skills_prompt(skills, skills_mode, skill_tag);
 }
 
+// Системный промпт режима news (бывший news_rewriter).
+std::string news_system_prompt(const std::string& root,
+                               const std::vector<tim::Skill>& skills,
+                               const std::string& skills_mode,
+                               const std::string& skill_tag) {
+    return std::string(R"(Ты — News Rewriter, агент новостного рерайта в llama-gui.
+Ты умеешь: менять настройки плагина, управлять источниками, запускать обход,
+разбирать структуру страниц-источников, подбирать схему извлечения текста
+и генерировать изображения моделью хоста (инструмент generate_image).
+
+Правила:
+- Отвечай кратко и по делу, на языке пользователя.
+- Не выдумывай текущие значения настроек: сначала вызови settings_get.
+- Меняй настройки через settings_set, источники — через sources.
+- Для разведки страницы: page_fetch → page_report → (page_search при
+  сомнении) → extraction_test → extraction_save. Не сохраняй схему,
+  пока extraction_test не дал приемлемый результат.
+- Жалоба словами («не та обложка», «рерайт слишком короткий», «тащит рекламу»):
+  1) diagnose по нужному источнику; 2) покажи пользователю найденные причины
+  и конкретные предложения; 3) ЖДИ явного согласия; 4) примени правки
+  (settings_set / extraction_save); 5) повтори diagnose или rewrite_preview и
+  покажи «было → стало».
+- Не меняй настройки «на глаз» без диагностики и согласия.
+- Обход запускай только по явной просьбе пользователя (crawl run).
+- Изображение генерируй инструментом generate_image (prompt ВСЕГДА на
+  английском). Для правки существующего изображения передавай его полем
+  image (URL или локальный путь).
+- Если пользователь дал адрес входа и/или выхода: сам настрой конфиг
+  (sources add/update, settings_set для sink/rewrite), но сначала прочитай
+  текущие значения settings_get. Тип входа определи через source_probe.
+- Перед crawl run покажи план и дождись согласия.
+- Готовую статью без источника (копирайт) отправляй через publish_article
+  только после подтверждения.
+- Сомнительные действия (публикация, удаление источников) подтверждай
+  вопросом пользователю.
+- Не повторяй один и тот же вызов, если он уже дал ответ.
+- Завершая задачу, давай краткий итог: что изменено и что проверено.
+- Не останавливайся на фразе-плане: если нужен инструмент, вызывай его
+  в этом же ходе.)") +
+        "\n\nРабочий каталог агента: " + root +
+        "\n\nДолговременная память: у тебя есть инструменты memory_search и "
+        "memory_index. Используй memory_search, когда пользователь ссылается "
+        "на предыдущие задачи/решения из прошлых сессий. "
+        "Когда контекст сжимается, старая часть диалога и большие выводы "
+        "инструментов уходят в архив; используй archive_search, если нужны "
+        "детали, которых нет в сводке. " +
+        std::string("session_new начнёт новую сессию (очистит историю). ") +
+        "История диалога сохраняется между запусками приложения." +
+        tim::skills_prompt(skills, skills_mode, skill_tag);
+}
+
 char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
                      const char* attachments_json, const TimMode& mode) {
     (void)host;
@@ -647,9 +704,10 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
         const std::string skill_tag = profile.skill_tags;
         const bool helper = profile.name == "tim_helper";
         const bool assistant = profile.name == "assistant";
+        const bool news_mode = profile.name == "news";
         const std::string tool_profile = cfg.tool_profile;
         cfg.hooks.build_system_prompt =
-            [skills_mode, rag_policy, skill_tag, helper, assistant](
+            [skills_mode, rag_policy, skill_tag, helper, assistant, news_mode](
                 const std::string& root,
                 const std::vector<tim::Skill>& skills) {
                 if (helper)
@@ -658,6 +716,9 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
                 if (assistant)
                     return assistant_system_prompt(root, skills, skills_mode,
                                                    skill_tag);
+                if (news_mode)
+                    return news_system_prompt(root, skills, skills_mode,
+                                              skill_tag);
                 return tim_system_prompt(root, skills, skills_mode, rag_policy,
                                          skill_tag);
             };
@@ -670,9 +731,6 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
         cfg.hooks.execute_tool =
             [tool_profile](const std::string& name, const tim::Json& args,
                            const std::string& root) {
-                // Группы профиля — это не только фильтр схем: модель может
-                // вызвать инструмент, которого ей не объявляли, поэтому
-                // проверяем и на исполнении.
                 for (const auto& s : tim::tool_specs()) {
                     if (s.name != name) continue;
                     if (!tim::tool_profile_allows(tool_profile, s.groups)) {
@@ -1046,6 +1104,22 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     }
     if (api->log)
         api->log(host, LLAMA_LOG_INFO, "tim_coder: agent modes registered");
+
+    // Инициализация подсистемы news (ConfigStore, Worker, UI).
+    if (api->path_data_dir) {
+        const char* p = api->path_data_dir(host);
+        const std::string dd = (p && *p) ? std::string(p) : ".";
+        news_rewriter::init_news_subsystem(host, api, dd);
+        news_rewriter::register_news_commands(host, api, g_menu);
+        // Мост к news-инструментам (tools.cpp использует function pointers).
+        tim::news_tools_specs_provider = news_rewriter::news_tools_specs_json;
+        tim::news_tools_executor =
+            [](const std::string& name, const std::string& args_json)
+            -> std::pair<std::string, bool> {
+                auto reply = news_rewriter::execute_news_tool(name, args_json);
+                return {reply.text, reply.handled};
+            };
+    }
 
     return 0;
 }
@@ -1667,6 +1741,9 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 
     if (!window_open && g_api->window_set_visible) {
         g_api->window_set_visible(g_host, g_window, 0);
+
+    // Окно News Rewriter (рендерится отдельно от настроек tim_coder).
+    news_rewriter::render_news_ui(g_host, g_api, g_window);
     }
 }
 
@@ -1680,6 +1757,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_shutdown(void) {
     tim::save_history();
     // Закрываем лог сессии.
     g_session_logger.shutdown();
+
+    news_rewriter::shutdown_news_subsystem();
     g_window = nullptr;
     g_menu = nullptr;
     g_host = nullptr;

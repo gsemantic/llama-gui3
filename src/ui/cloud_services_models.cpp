@@ -440,6 +440,62 @@ void CloudServicesDialog::render_registry_providers() {
                 connection_name.c_str());
         }
     }
+
+    /* Локальный llama-server в том же реестре. Без этого роль нельзя было
+     * назначить локальной модели — казалось, что роли существуют только
+     * для облака. Endpoint берётся из настроек сервера, поэтому повторный
+     * клик обновляет его, если порт поменяли. */
+    {
+        const std::string local_provider_name = "Local llama-server";
+        ImGui::SameLine();
+        if (ImGui::SmallButton("+ Локальная модель")) {
+            auto provider_it = std::find_if(
+                routing_edit_.providers.begin(), routing_edit_.providers.end(),
+                [&](const core::RoutingProvider& p) {
+                    return p.name == local_provider_name;
+                });
+            if (provider_it == routing_edit_.providers.end()) {
+                core::RoutingProvider provider;
+                provider.name = local_provider_name;
+                provider.endpoint_url = settings_.get_server_url() + "/v1";
+                provider.timeout_ms = 600000;
+                routing_edit_.providers.push_back(std::move(provider));
+            } else {
+                provider_it->endpoint_url = settings_.get_server_url() + "/v1";
+            }
+
+            bool has_local_model = false;
+            for (const auto& m : routing_edit_.models) {
+                if (m.provider == local_provider_name && m.model_id == "local") {
+                    has_local_model = true;
+                    break;
+                }
+            }
+            if (!has_local_model) {
+                core::RoutingModel model;
+                model.name = "local";
+                int n = 2;
+                while (model_name_exists(routing_edit_, model.name)) {
+                    model.name = "local-" + std::to_string(n++);
+                }
+                model.provider = local_provider_name;
+                /* llama-server отдаёт загруженную модель независимо от
+                 * поля model в запросе. */
+                model.model_id = "local";
+                model.kind = "text";
+                model.tools = true;
+                routing_edit_.models.push_back(std::move(model));
+            }
+            registry_provider_ = local_provider_name;
+            settings_modified_ = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip(
+                "Добавить в реестр текущий локальный llama-server (%s/v1)\n"
+                "и модель «local», чтобы назначить её роли.",
+                settings_.get_server_url().c_str());
+        }
+    }
     ImGui::Separator();
 
     if (routing_edit_.providers.empty()) {
@@ -728,6 +784,38 @@ void CloudServicesDialog::render_registry_roles() {
         }
         routing_edit_.roles.push_back(std::move(role));
         changed = true;
+    }
+
+    /* Какая роль обслуживает запросы без явной модели (default_role).
+     * Поле давно сериализуется и читается хостом, но выбрать его в UI
+     * было негде. */
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(220.0f);
+    const std::string default_role =
+        routing_edit_.default_role.empty() ? "session" : routing_edit_.default_role;
+    if (ImGui::BeginCombo("Роль по умолчанию##registry_default_role",
+                          default_role.c_str())) {
+        for (const auto& role : routing_edit_.roles) {
+            const bool selected = role.name == routing_edit_.default_role;
+            if (ImGui::Selectable(role.name.c_str(), selected)) {
+                routing_edit_.default_role = role.name;
+                changed = true;
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+
+    /* Роли применяются только к облачным моделям; при снятой галочке
+     * «Enable cloud provider» хост игнорирует роли с удалённым endpoint'ом
+     * и отвечает локальной моделью. Без этой подсказки выбор роли
+     * выглядит «не работающим». */
+    if (!settings_.cloud_provider().enabled) {
+        ImGui::TextColored(
+            ImVec4(1.0f, 0.8f, 0.2f, 1.0f),
+            "Облачный провайдер выключен («Enable cloud provider»): роли с "
+            "удалённым endpoint'ом\nне применяются, запросы идут на локальную "
+            "модель. Loopback (localhost) работает всегда.");
     }
 
     std::vector<std::string> names;

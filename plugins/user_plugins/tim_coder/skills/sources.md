@@ -1,3 +1,4 @@
+Modes: news
 # sources
 Description: Типы источников news_rewriter и как их настраивать
 
