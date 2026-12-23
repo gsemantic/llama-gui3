@@ -84,7 +84,8 @@ void ChatInterface::render_input_area() {
                                                 ImVec2(cx + 12.0f, gy), col, 1.0f);
         }
         if (split_hovered && !split_active) {
-            ImGui::SetTooltip("Потяните, чтобы изменить высоту поля ввода");
+            ImGui::SetTooltip("%s", TRF("headless.splitter_tooltip",
+                                        "Drag to change input area height"));
         }
         if (split_active) {
             const float min_messages = ImGui::GetTextLineHeight() * 3;
@@ -249,7 +250,7 @@ void ChatInterface::render_input_area() {
     bool model_loading = is_model_loading_ && is_model_loading_->load();
     if (model_loading && model_load_progress_) {
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(1.0f, 0.8f, 0.0f, 1.0f));
-        std::string status = model_load_status_ ? *model_load_status_ : "Загрузка...";
+        std::string status = model_load_status_ ? *model_load_status_ : TR("general.loading");
         ImGui::ProgressBar(*model_load_progress_, ImVec2(-1, 20), status.c_str());
         ImGui::PopStyleColor();
         ImGui::Spacing();
@@ -275,7 +276,7 @@ void ChatInterface::render_input_area() {
     if (model_loading) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Модель загружается, отправка заблокирована...");
+            ImGui::SetTooltip("%s", TR("chat.model_loading_tooltip"));
         }
     }
 
@@ -319,7 +320,8 @@ void ChatInterface::render_input_area() {
     if (!stop_active) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Остановить генерацию (активно во время ответа модели)");
+            ImGui::SetTooltip("%s", TRF("headless.stop_tooltip",
+                                        "Stop generation (active during model response)"));
         }
     }
 
@@ -332,10 +334,10 @@ void ChatInterface::render_input_area() {
             }
         };
         if (file_dialog_manager_) {
-            file_dialog_manager_->pick_file("Select File to Attach", std::move(on_attach));
+            file_dialog_manager_->pick_file(TRF("headless.attach_title", "Select File to Attach"), std::move(on_attach));
         } else {
             FileDialogHelper dialog_helper;
-            dialog_helper.open_file_dialog("Select File to Attach", std::move(on_attach));
+            dialog_helper.open_file_dialog(TRF("headless.attach_title", "Select File to Attach"), std::move(on_attach));
         }
     }
 
@@ -454,12 +456,12 @@ void ChatInterface::render_agent_mode_selector() {
     if (modes.empty()) return;
 
     ImGui::Separator();
-    ImGui::Text("Режим:");
+    ImGui::Text("%s", TRF("headless.mode_label", "Mode:"));
     ImGui::SameLine();
 
     // Строим список для Combo: "Normal\0WP Agent\0..."
     std::vector<std::string> names;
-    names.push_back("Normal");
+    names.push_back(TRF("headless.mode_normal", "Normal"));
     for (const auto& m : modes) {
         names.push_back(m.mode->display_name ? m.mode->display_name : m.mode->name);
     }
@@ -481,7 +483,8 @@ void ChatInterface::render_agent_mode_selector() {
         ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "%s",
             names[idx].c_str());
     } else {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Local LLM");
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s",
+            TRF("headless.mode_local_llm", "Local LLM"));
     }
 }
 
@@ -506,6 +509,10 @@ void ChatInterface::send_message_to_agent(const std::string& message) {
     if (!plugin_manager_ || active_agent_mode_index_ < 0) return;
     auto modes = plugin_manager_->get_agent_modes();
     if (active_agent_mode_index_ >= (int)modes.size()) return;
+
+    // Сбрасываем метрики: новая генерация агента начнётся с нуля,
+    // и строка состояния не будет показывать токены от прошлой сессии.
+    reset_performance_metrics();
 
     const auto& m = modes[active_agent_mode_index_];
     if (!m.mode->on_message) return;

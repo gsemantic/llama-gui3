@@ -1,4 +1,5 @@
 #include "../include/ui/settings_dialog_gpu.h"
+#include "../include/ui/localization_manager.h"
 #include "../external/imgui/imgui.h"
 #include <iostream>
 #include <sstream>
@@ -34,38 +35,38 @@ void GPUSettingsDialog::render() {
     // =========================================================================
     // GPU Offload Section
     // =========================================================================
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "GPU Offload");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("gpu.offload"));
     ImGui::Separator();
 
     // GPU layers slider
     {
         int n_gpu_layers = gpu.n_gpu_layers;
-        if (ImGui::SliderInt("GPU Layers##n_gpu_layers", &n_gpu_layers, 0, 256)) {
+        if (ImGui::SliderInt(TR("gpu.gpu_layers"), &n_gpu_layers, 0, 256)) {
             gpu.n_gpu_layers = n_gpu_layers;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Number of layers to offload to GPU (-ngl, --n-gpu-layers)");
+        HelpMarker(TR("gpu.n_gpu_layers.help"));
     }
 
     // GPU layers draft
     {
         int n_gpu_layers_draft = gpu.n_gpu_layers_draft;
-        if (ImGui::SliderInt("Draft GPU Layers##n_gpu_layers_draft", &n_gpu_layers_draft, -1, 256)) {
+        if (ImGui::SliderInt(TR("gpu.draft_gpu_layers"), &n_gpu_layers_draft, -1, 256)) {
             gpu.n_gpu_layers_draft = n_gpu_layers_draft;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("GPU layers for draft model (-1 = auto)");
+        HelpMarker(TR("gpu.draft_gpu_layers.help"));
     }
 
     ImGui::Separator();
 
     // Split mode selector
-    ImGui::Text("Split Mode:");
+    ImGui::Text(TR("gpu.split_mode"));
     ImGui::SameLine();
 
-    const char* split_modes[] = { "None", "Layer", "Row" };
+    const char* split_modes[] = { TR("gpu.split_mode.none"), TR("gpu.split_mode.layer"), TR("gpu.split_mode.row") };
     int current_split_mode = 0;
 
     switch (gpu.split_mode) {
@@ -83,59 +84,59 @@ void GPUSettingsDialog::render() {
         modified_ = true;
     }
     ImGui::SameLine();
-    HelpMarker("How to split tensors across GPUs (-sm, --split-mode)");
+    HelpMarker(TR("gpu.split_mode.help"));
 
     ImGui::Separator();
 
     // Main GPU
     {
         int main_gpu = gpu.main_gpu;
-        if (ImGui::SliderInt("Main GPU##main_gpu", &main_gpu, 0, 16)) {
+        if (ImGui::SliderInt(TR("gpu.main_gpu"), &main_gpu, 0, 16)) {
             gpu.main_gpu = main_gpu;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Main GPU index (-mg, --main-gpu)");
+        HelpMarker(TR("gpu.main_gpu.help"));
     }
 
     // Tensor split
     {
-        if (ImGui::InputText("Tensor Split##tensor_split", tensor_split_buf_, sizeof(tensor_split_buf_))) {
+        if (ImGui::InputText(TR("gpu.tensor_split"), tensor_split_buf_, sizeof(tensor_split_buf_))) {
             gpu.tensor_split = tensor_split_buf_;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Comma-separated ratios (e.g., \"3,2,1\") for each GPU");
+        HelpMarker(TR("gpu.tensor_split.help"));
     }
 
     // =========================================================================
     // Memory Section
     // =========================================================================
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Memory Options");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("gpu.memory_options"));
     ImGui::Separator();
 
     // Mlock (перемещено из chat_settings в gpu_settings)
     {
         bool mlock = gpu.mlock;
-        if (ImGui::Checkbox("Lock Memory (mlock)##mlock", &mlock)) {
+        if (ImGui::Checkbox(TR("gpu.lock_memory"), &mlock)) {
             gpu.mlock = mlock;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Lock model memory in RAM (--mlock)");
+        HelpMarker(TR("gpu.mlock.help"));
     }
 
     // No mmap
     {
         bool no_mmap = gpu.no_mmap;
-        if (ImGui::Checkbox("Disable mmap##no_mmap", &no_mmap)) {
+        if (ImGui::Checkbox(TR("gpu.disable_mmap"), &no_mmap)) {
             gpu.no_mmap = no_mmap;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Disable memory mapping (--no-mmap)");
+        HelpMarker(TR("gpu.no_mmap.help"));
     }
 
     ImGui::Separator();
@@ -143,48 +144,48 @@ void GPUSettingsDialog::render() {
     // No op offload
     {
         bool no_op_offload = gpu.no_op_offload;
-        if (ImGui::Checkbox("No Op Offload##no_op_offload", &no_op_offload)) {
+        if (ImGui::Checkbox(TR("gpu.no_op_offload"), &no_op_offload)) {
             gpu.no_op_offload = no_op_offload;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Do not offload operations to GPU");
+        HelpMarker(TR("gpu.no_op_offload.help"));
     }
 
     // No KV offload
     {
         bool no_kv_offload = gpu.no_kv_offload;
-        if (ImGui::Checkbox("No KV Offload##no_kv_offload", &no_kv_offload)) {
+        if (ImGui::Checkbox(TR("gpu.no_kv_offload"), &no_kv_offload)) {
             gpu.no_kv_offload = no_kv_offload;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Do not offload KV cache to GPU (-nkvo)");
+        HelpMarker(TR("gpu.no_kv_offload.help"));
     }
 
     // No warmup
     {
         bool no_warmup = gpu.no_warmup;
-        if (ImGui::Checkbox("No Warmup##no_warmup", &no_warmup)) {
+        if (ImGui::Checkbox(TR("gpu.no_warmup"), &no_warmup)) {
             gpu.no_warmup = no_warmup;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Skip GPU memory warmup");
+        HelpMarker(TR("gpu.no_warmup.help"));
     }
 
     // =========================================================================
     // Optimization Section
     // =========================================================================
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Optimization");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("gpu.optimization"));
     ImGui::Separator();
 
     // Flash Attention
-    ImGui::Text("Flash Attention:");
+    ImGui::Text(TR("gpu.flash_attn"));
     ImGui::SameLine();
 
-    const char* fa_modes[] = { "Auto", "Enabled", "Disabled" };
+    const char* fa_modes[] = { TR("gpu.flash_attn_auto"), TR("gpu.flash_attn_enabled"), TR("gpu.flash_attn_disabled") };
     int current_fa = static_cast<int>(gpu.flash_attn);
 
     if (ImGui::Combo("##flash_attn", &current_fa, fa_modes, 3)) {
@@ -192,36 +193,36 @@ void GPUSettingsDialog::render() {
         modified_ = true;
     }
     ImGui::SameLine();
-    HelpMarker("Flash Attention mode (-fa, --flash-attn)");
+    HelpMarker(TR("gpu.flash_attn.help"));
 
     ImGui::Separator();
 
     // Defrag threshold
     {
         float defrag_thold = gpu.defrag_thold;
-        if (ImGui::SliderFloat("Defrag Threshold##defrag_thold", &defrag_thold, 0.0f, 1.0f, "%.2f")) {
+        if (ImGui::SliderFloat(TR("gpu.defrag_thold"), &defrag_thold, 0.0f, 1.0f, "%.2f")) {
             gpu.defrag_thold = defrag_thold;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Memory defragmentation threshold (-dt, --defrag-thold)");
+        HelpMarker(TR("gpu.defrag_thold.help"));
     }
 
     // =========================================================================
     // Device Info
     // =========================================================================
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Device Information")) {
+    if (ImGui::CollapsingHeader(TR("gpu.device_info"))) {
         ImGui::Indent();
 
         // TODO: Запрос информации об устройствах
-        ImGui::Text("Available GPUs:");
-        ImGui::BulletText("No GPU information available");
+        ImGui::Text(TR("gpu.available_gpus"));
+        ImGui::BulletText(TR("gpu.device_info.help"));
 
         ImGui::Separator();
-        ImGui::Text("Memory Usage:");
-        ImGui::BulletText("VRAM: N/A");
-        ImGui::BulletText("RAM: N/A");
+        ImGui::Text(TR("gpu.memory_usage"));
+        ImGui::BulletText(TR("gpu.vram"));
+        ImGui::BulletText(TR("gpu.ram"));
 
         ImGui::Unindent();
     }

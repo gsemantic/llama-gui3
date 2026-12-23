@@ -6,6 +6,7 @@
 // а свой ответ набирается под ними.
 #include "../include/ui/chat_interface.h"
 #include "../include/ui/inline_prompt.h"
+#include "../include/ui/localization_manager.h"
 
 #include "imgui.h"
 
@@ -81,8 +82,9 @@ void ChatInterface::render_inline_prompt() {
   ImGui::Separator();
   ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.8f, 1.0f, 1.0f));
   ImGui::TextWrapped("❓ %s",
-                    prompt.title.empty() ? "Вопрос агента"
-                                         : prompt.title.c_str());
+                    prompt.title.empty()
+                        ? TRF("chat.prompt.default_title", "Agent question")
+                        : prompt.title.c_str());
   ImGui::PopStyleColor();
   if (!prompt.message.empty()) {
     ImGui::TextWrapped("%s", prompt.message.c_str());
@@ -112,13 +114,16 @@ void ChatInterface::render_inline_prompt() {
   ImGui::SetNextItemWidth(-FLT_MIN);
   const bool entered = ImGui::InputTextWithHint(
       "##inline_prompt_answer",
-      "Номер варианта или свой ответ (Enter — отправить)",
+      TRF("chat.prompt.hint",
+          "Option number or your answer (Enter — send)"),
       prompt.input_buf, sizeof(prompt.input_buf),
       ImGuiInputTextFlags_EnterReturnsTrue);
 
-  const bool send = ImGui::Button("Ответить", ImVec2(100, 0));
+  const bool send = ImGui::Button(TRF("chat.prompt.reply", "Reply"),
+                                  ImVec2(100, 0));
   ImGui::SameLine();
-  const bool cancel = ImGui::Button("Отмена", ImVec2(80, 0));
+  const bool cancel = ImGui::Button(TR("button.cancel"),
+                                    ImVec2(80, 0));
 
   if (!answered && (entered || send)) {
     const std::string typed = prompt.input_buf;

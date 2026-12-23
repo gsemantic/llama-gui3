@@ -74,6 +74,7 @@ const std::vector<CloudServicesDialog::ProviderPreset>& CloudServicesDialog::get
         {"Qwen (DashScope)", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", true},
         {"Alibaba Token Plan", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1", true},
         {"SubQ",             "https://api.subq.ai/v1",                         true},
+        {"Beam AI",          "https://app.beam.cloud/v1",                      true},
         {"Custom",           "",                                               true},
     };
     return presets;
@@ -1084,7 +1085,7 @@ void CloudServicesDialog::render_model_list() {
     }
 
     ImGui::Separator();
-    ImGui::Text("Available models (%d):", (int)filtered_models_.size());
+    ImGui::Text(TR("cloud.models_available"), (int)filtered_models_.size());
     /* Знаменатель и счётчик скрытых — только чатовые: список провайдера
      * теперь хранит и image/video, а их chat-probe не проверяет. */
     int chat_total = 0;
@@ -1190,16 +1191,16 @@ void CloudServicesDialog::render() {
             return;
         }
 
-        if (ImGui::BeginTabItem("Подключение##cloud_connection")) {
+        if (ImGui::BeginTabItem(TR("cloud.connection_tab"))) {
         // Enable checkbox
-        if (ImGui::Checkbox("Enable cloud provider", &cp.enabled)) {
+        if (ImGui::Checkbox(TR("cloud.enable_cloud"), &cp.enabled)) {
             settings_modified_ = true;
         }
 
         ImGui::Separator();
 
         // Provider dropdown (presets + saved Custom-соединения)
-        ImGui::Text("Provider:");
+        ImGui::Text(TR("cloud.provider_name"));
         ImGui::SameLine(120);
         {
             const auto& presets = get_presets();
@@ -1289,7 +1290,7 @@ void CloudServicesDialog::render() {
         }
 
         // Endpoint URL
-        ImGui::Text("Endpoint:");
+        ImGui::Text(TR("cloud.endpoint"));
         ImGui::SameLine(120);
         if (ImGui::InputText("##endpoint", endpoint_url_buf_, sizeof(endpoint_url_buf_))) {
             settings_modified_ = true;
@@ -1297,7 +1298,7 @@ void CloudServicesDialog::render() {
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Paste##ep")) {
+        if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
             const char* clip = ImGui::GetClipboardText();
             if (clip) {
                 std::strncpy(endpoint_url_buf_, clip, sizeof(endpoint_url_buf_) - 1);
@@ -1308,7 +1309,7 @@ void CloudServicesDialog::render() {
         }
 
         // API Key
-        ImGui::Text("API Key:");
+        ImGui::Text(TR("cloud.api_key"));
         ImGui::SameLine(120);
         {
             ImGuiInputTextFlags flags = show_api_key_ ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_Password;
@@ -1318,11 +1319,11 @@ void CloudServicesDialog::render() {
             }
             InputTextContextMenu();
             ImGui::SameLine();
-            if (ImGui::SmallButton(show_api_key_ ? "Hide" : "Show")) {
+            if (ImGui::SmallButton(show_api_key_ ? TR("cloud.btn_hide") : TR("cloud.btn_show"))) {
                 show_api_key_ = !show_api_key_;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("Paste")) {
+            if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
                 const char* clip = ImGui::GetClipboardText();
                 if (clip) {
                     std::strncpy(api_key_buf_, clip, sizeof(api_key_buf_) - 1);
@@ -1334,14 +1335,14 @@ void CloudServicesDialog::render() {
         }
 
         // Model ID
-        ImGui::Text("Model:");
+        ImGui::Text(TR("cloud.model_id"));
         ImGui::SameLine(120);
         if (ImGui::InputText("##model_id", model_id_buf_, sizeof(model_id_buf_))) {
             settings_modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        if (ImGui::SmallButton("Paste##model")) {
+        if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
             const char* clip = ImGui::GetClipboardText();
             if (clip) {
                 std::strncpy(model_id_buf_, clip, sizeof(model_id_buf_) - 1);
@@ -1353,7 +1354,7 @@ void CloudServicesDialog::render() {
         ImGui::SameLine();
         ImGui::BeginDisabled(model_id_buf_[0] == '\0' ||
                              looks_like_non_chat_model(model_id_buf_));
-        if (ImGui::SmallButton("→ session##sync_session")) {
+        if (ImGui::SmallButton(TR("cloud.sync_session"))) {
             sync_session_role_with_connection();
             settings_modified_ = true;
         }
@@ -1428,14 +1429,14 @@ void CloudServicesDialog::render() {
 
         // Load models button
         ImGui::SameLine();
-        if (ImGui::SmallButton("Load Models") && !models_loading_) {
+        if (ImGui::SmallButton(TR("cloud.load_models")) && !models_loading_) {
             fetch_models();
         }
 
         // Probe every listed model with a minimal chat request (sequential,
         // with pauses — public endpoints enforce strict per-model rate limits)
         ImGui::SameLine();
-        if (ImGui::SmallButton(checking_ ? "Checking..." : "Check Models") && !checking_ && models_loaded_) {
+        if (ImGui::SmallButton(checking_ ? TR("general.loading") : TR("cloud.check_models")) && !checking_ && models_loaded_) {
             start_model_checks();
         }
         if (ImGui::IsItemHovered()) {
@@ -1447,8 +1448,8 @@ void CloudServicesDialog::render() {
         /* Провайдеры: ровно две операции — добавить и удалить. Обе через
          * диалоги, без «сохранить под именем» и скрытых списков. */
         ImGui::Separator();
-        ImGui::Text("Провайдеры:");
-        if (ImGui::Button("+ Добавить провайдера")) {
+        ImGui::Text(TR("cloud.providers"));
+        if (ImGui::Button(TR("cloud.btn_add_provider"))) {
             add_provider_name_buf_[0] = '\0';
             add_provider_endpoint_buf_[0] = '\0';
             add_provider_key_buf_[0] = '\0';
@@ -1458,7 +1459,7 @@ void CloudServicesDialog::render() {
             show_add_provider_popup_ = true;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Удалить провайдера...")) {
+        if (ImGui::Button(TR("cloud.btn_delete_provider"))) {
             pending_delete_saved_.clear();
             show_manage_providers_popup_ = true;
         }
@@ -1469,7 +1470,7 @@ void CloudServicesDialog::render() {
         }
 
         // Timeout
-        ImGui::Text("Timeout (ms):");
+        ImGui::Text(TR("cloud.timeout_ms"));
         ImGui::SameLine(120);
         if (ImGui::InputInt("##timeout", &timeout_ms_, 1000, 5000)) {
             if (timeout_ms_ < 1000) timeout_ms_ = 1000;
@@ -1477,7 +1478,7 @@ void CloudServicesDialog::render() {
         }
 
         // Max output tokens (0 = unlimited)
-        ImGui::Text("Max output tokens:");
+        ImGui::Text(TR("cloud.max_output_tokens"));
         ImGui::SameLine(120);
         if (ImGui::InputInt("##max_output_tokens", &max_output_tokens_, 256, 2048)) {
             if (max_output_tokens_ < 0) max_output_tokens_ = 0;
@@ -1493,10 +1494,10 @@ void CloudServicesDialog::render() {
         // бывают жёсткие ограничения (SubQ Savant принимает только
         // temperature = 1), и локальные chat-настройки их ломали.
         ImGui::Separator();
-        ImGui::Text("Sampling overrides (cloud):");
+        ImGui::Text(TR("cloud.sampling_overrides"));
 
         bool temp_override = temperature_ >= 0.0f;
-        if (ImGui::Checkbox("Override temperature##cloud_temp_override", &temp_override)) {
+        if (ImGui::Checkbox(TR("cloud.override_temp"), &temp_override)) {
             temperature_ = temp_override ? 1.0f : -1.0f;
             settings_modified_ = true;
         }
@@ -1508,7 +1509,7 @@ void CloudServicesDialog::render() {
             }
         } else {
             ImGui::SameLine();
-            ImGui::TextDisabled("provider default");
+            ImGui::TextDisabled("%s", TR("cloud.provider_default"));
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("When off, temperature is not sent at all and the provider/model default applies.\n"
@@ -1516,7 +1517,7 @@ void CloudServicesDialog::render() {
         }
 
         bool top_p_override = top_p_ >= 0.0f;
-        if (ImGui::Checkbox("Override top_p##cloud_top_p_override", &top_p_override)) {
+        if (ImGui::Checkbox(TR("cloud.override_top_p"), &top_p_override)) {
             top_p_ = top_p_override ? 1.0f : -1.0f;
             settings_modified_ = true;
         }
@@ -1528,7 +1529,7 @@ void CloudServicesDialog::render() {
             }
         } else {
             ImGui::SameLine();
-            ImGui::TextDisabled("provider default");
+            ImGui::TextDisabled("%s", TR("cloud.provider_default"));
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("When off, top_p is not sent at all and the provider/model default applies.");
@@ -1536,7 +1537,7 @@ void CloudServicesDialog::render() {
 
         // Reasoning / thinking mode (для поддерживающих моделей: GLM, DeepSeek, o-серия)
         ImGui::Separator();
-        if (ImGui::Checkbox("Enable reasoning / thinking##reasoning_enabled", &reasoning_enabled_)) {
+        if (ImGui::Checkbox(TR("cloud.enable_reasoning"), &reasoning_enabled_)) {
             settings_modified_ = true;
         }
         if (ImGui::IsItemHovered()) {
@@ -1544,7 +1545,7 @@ void CloudServicesDialog::render() {
                               "When off, thinking is disabled (required for GLM-4.7 to return content).");
         }
 
-        if (ImGui::SliderInt("Reasoning budget##reasoning_budget", &reasoning_budget_, 0, 16384,
+        if (ImGui::SliderInt(TR("cloud.reasoning_budget"), &reasoning_budget_, 0, 16384,
                              reasoning_budget_ == 0 ? "provider default" : "%d")) {
             if (reasoning_budget_ < 0) reasoning_budget_ = 0;
             settings_modified_ = true;
@@ -1556,9 +1557,9 @@ void CloudServicesDialog::render() {
 
         // Прокси (Tor / SOCKS5)
         ImGui::Separator();
-        ImGui::Text("Proxy (Tor):");
+        ImGui::Text(TR("cloud.proxy_tor"));
         ImGui::SameLine(120);
-        if (ImGui::Checkbox("Route through Tor##use_tor", &use_tor_)) {
+        if (ImGui::Checkbox(TR("cloud.route_tor"), &use_tor_)) {
             settings_modified_ = true;
         }
         if (ImGui::IsItemHovered()) {
@@ -1567,7 +1568,7 @@ void CloudServicesDialog::render() {
                               "Uses socks5h:// for DNS resolution through Tor as well.");
         }
         if (use_tor_) {
-            ImGui::Text("SOCKS5 host:");
+            ImGui::Text(TR("cloud.socks5_host"));
             ImGui::SameLine(120);
             if (ImGui::InputText("##socks5_host", socks5_proxy_host_buf_, sizeof(socks5_proxy_host_buf_))) {
                 settings_modified_ = true;
@@ -1579,11 +1580,11 @@ void CloudServicesDialog::render() {
 
             // Tor Bridge Management
             ImGui::Separator();
-            ImGui::Text("Tor Bridges:");
+            ImGui::Text(TR("cloud.tor_bridges"));
 
             // Текущие мосты
             if (!current_bridges_.empty()) {
-                ImGui::Text("Current bridges (%d):", (int)current_bridges_.size());
+                ImGui::Text(TR("cloud.current_bridges"), (int)current_bridges_.size());
                 for (size_t i = 0; i < current_bridges_.size(); i++) {
                     const auto& b = current_bridges_[i];
                     std::string label = b.transport + " " + b.address;
@@ -1596,24 +1597,24 @@ void CloudServicesDialog::render() {
                     }
                 }
             } else if (!bridges_loading_) {
-                ImGui::TextDisabled("No bridges loaded");
+                ImGui::TextDisabled("%s", TR("cloud.no_bridges"));
             }
 
             // Кнопки управления
             if (bridges_loading_) {
                 ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Loading bridges...");
-                if (ImGui::SmallButton("Cancel##bridge_load")) {
+                if (ImGui::SmallButton(TR("cloud.btn_cancel_op"))) {
                     bridges_cancelled_ = true;
                 }
             } else if (bridges_validating_) {
                 ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
                                    "Validating bridges... %d/%d",
                                    bridges_valid_count_, bridges_total_count_);
-                if (ImGui::SmallButton("Cancel##bridge_val")) {
+                if (ImGui::SmallButton(TR("cloud.btn_cancel_op"))) {
                     bridges_cancelled_ = true;
                 }
             } else {
-                if (ImGui::SmallButton("Fetch New Bridges")) {
+                if (ImGui::SmallButton(TR("cloud.btn_fetch_bridges"))) {
                     bridges_loading_ = true;
                     bridges_cancelled_ = false;
                     bridge_fetch_status_ = "";
@@ -1632,7 +1633,7 @@ void CloudServicesDialog::render() {
                     });
                 }
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Validate All") && !current_bridges_.empty()) {
+                if (ImGui::SmallButton(TR("cloud.btn_validate_all")) && !current_bridges_.empty()) {
                     bridges_validating_ = true;
                     bridges_cancelled_ = false;
                     bridges_valid_count_ = 0;
@@ -1648,7 +1649,7 @@ void CloudServicesDialog::render() {
                     });
                 }
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Apply Bridges") && !current_bridges_.empty()) {
+                if (ImGui::SmallButton(TR("cloud.btn_apply_bridges")) && !current_bridges_.empty()) {
                     // Отфильтровываем только валидные мосты
                     std::vector<llama_gui::core::TorBridgeManager::BridgeInfo> valid_bridges;
                     for (const auto& b : current_bridges_) {
@@ -1667,7 +1668,7 @@ void CloudServicesDialog::render() {
                     }
                 }
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Read Current")) {
+                if (ImGui::SmallButton(TR("cloud.btn_read_current"))) {
                     llama_gui::core::TorBridgeManager mgr;
                     current_bridges_ = mgr.read_bridges_from_torrc();
                 }
@@ -1683,8 +1684,8 @@ void CloudServicesDialog::render() {
 
         // Стоимость токенов (расход денег)
         ImGui::Separator();
-        ImGui::Text("Cost (USD per 1M tokens):");
-        if (ImGui::Checkbox("Auto price (presets by model name)##auto_price", &auto_price_)) {
+        ImGui::Text(TR("cloud.cost_title"));
+        if (ImGui::Checkbox(TR("cloud.auto_price"), &auto_price_)) {
             settings_modified_ = true;
             // При включении авто — подтягиваем тариф из каталога models.dev,
             // иначе из встроенных пресетов.
@@ -1728,13 +1729,13 @@ void CloudServicesDialog::render() {
             }
             ImGui::Unindent();
         } else {
-            ImGui::Text("Input:");
+            ImGui::Text(TR("cloud.cost_input_label"));
             ImGui::SameLine(120);
             if (ImGui::InputDouble("##price_in", &price_input_per_1m_, 0.01, 0.5, "%.4f")) {
                 if (price_input_per_1m_ < 0) price_input_per_1m_ = 0;
                 settings_modified_ = true;
             }
-            ImGui::Text("Output:");
+            ImGui::Text(TR("cloud.cost_output_label"));
             ImGui::SameLine(120);
             if (ImGui::InputDouble("##price_out", &price_output_per_1m_, 0.01, 0.5, "%.4f")) {
                 if (price_output_per_1m_ < 0) price_output_per_1m_ = 0;
@@ -1751,7 +1752,7 @@ void CloudServicesDialog::render() {
 
         // Recent models
         if (!cp.recent_models.empty()) {
-            if (ImGui::CollapsingHeader("Recent models##recent_models")) {
+            if (ImGui::CollapsingHeader(TR("cloud.recent_models"))) {
                 for (size_t i = 0; i < cp.recent_models.size(); i++) {
                     const auto& rm = cp.recent_models[i];
                     /* Та же причина, что у списка моделей: недавняя
@@ -1810,15 +1811,15 @@ void CloudServicesDialog::render() {
         }
         bool has_credentials = (api_key_buf_[0] != '\0') || !preset_requires_key;
         if (cp.enabled && has_credentials && model_id_buf_[0] != '\0') {
-            ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Cloud provider: active (%s)%s",
+            ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), TRF("cloud.status_active", "Cloud provider: active (%s)%s"),
                                model_id_buf_, preset_requires_key ? "" : " [public endpoint]");
         } else if (cp.enabled) {
-            ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
+            ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "%s",
                                has_credentials
-                                   ? "Cloud provider: model not selected"
-                                   : "Cloud provider: API key not set");
+                                   ? TR("cloud.status_no_model")
+                                   : TR("cloud.status_no_key"));
         } else {
-            ImGui::Text("Using local server");
+            ImGui::Text(TR("cloud.using_local"));
         }
 
         ImGui::Separator();
@@ -1828,7 +1829,7 @@ void CloudServicesDialog::render() {
 
         /* Реестр моделей: общий для текста и изображений, с деталями только
          * выбранной записи. */
-        if (ImGui::BeginTabItem("Модели##cloud_models")) {
+        if (ImGui::BeginTabItem(TR("cloud.models_tab"))) {
             render_model_registry();
             ImGui::EndTabItem();
         }
@@ -1837,13 +1838,13 @@ void CloudServicesDialog::render() {
         ImGui::Separator();
 
         // Buttons
-        if (ImGui::Button("Apply")) {
+        if (ImGui::Button(TR("cloud.btn_apply"))) {
             save_to_settings();
             check_model_changed();
             settings_modified_ = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Save")) {
+        if (ImGui::Button(TR("cloud.btn_save"))) {
             save_to_settings();
             check_model_changed();
             std::string profile = settings_.get_current_profile_name();
@@ -1854,7 +1855,7 @@ void CloudServicesDialog::render() {
             is_open_ = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("cloud.btn_cancel"))) {
             is_open_ = false;
             settings_modified_ = false;
         }
@@ -1869,18 +1870,18 @@ void CloudServicesDialog::render() {
 // ============================================================================
 void CloudServicesDialog::render_provider_dialogs() {
     if (show_add_provider_popup_) {
-        ImGui::OpenPopup("Добавить провайдера##cloud_add_provider");
+        ImGui::OpenPopup(TR("cloud.add_provider.title_new"));
         show_add_provider_popup_ = false;
     }
-    if (ImGui::BeginPopupModal("Добавить провайдера##cloud_add_provider", nullptr,
+    if (ImGui::BeginPopupModal(TR("cloud.add_provider.title_new"), nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         const auto& presets = get_presets();
 
-        ImGui::TextUnformatted("Новый провайдер");
-        ImGui::TextDisabled("Имя, endpoint и ключ. Ключ сохраняется в profiles/.env.");
+        ImGui::TextUnformatted(TR("cloud.add_provider.title_new"));
+        ImGui::TextDisabled("%s", TR("cloud.add_provider.desc"));
         ImGui::Separator();
 
-        ImGui::Text("Пресет:");
+        ImGui::Text(TR("cloud.add_provider.preset"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
         const char* preset_preview = "Выберите готовый endpoint...";
@@ -1909,21 +1910,21 @@ void CloudServicesDialog::render_provider_dialogs() {
             ImGui::EndCombo();
         }
 
-        ImGui::Text("Имя:");
+        ImGui::Text(TR("cloud.add_provider.name"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##conn_provider_name", add_provider_name_buf_,
                          sizeof(add_provider_name_buf_));
         InputTextContextMenu();
 
-        ImGui::Text("Endpoint:");
+        ImGui::Text(TR("cloud.endpoint"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##conn_provider_endpoint", add_provider_endpoint_buf_,
                          sizeof(add_provider_endpoint_buf_));
         InputTextContextMenu();
 
-        ImGui::Text("API Key:");
+        ImGui::Text(TR("cloud.api_key"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(270.0f);
         ImGui::InputText("##conn_provider_key", add_provider_key_buf_,
@@ -1936,7 +1937,7 @@ void CloudServicesDialog::render_provider_dialogs() {
             add_provider_show_key_ = !add_provider_show_key_;
         }
 
-        ImGui::Text("Таймаут, мс:");
+        ImGui::Text(TR("cloud.add_provider.timeout"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::InputInt("##conn_provider_timeout", &add_provider_timeout_ms_,
@@ -1950,7 +1951,7 @@ void CloudServicesDialog::render_provider_dialogs() {
         }
 
         ImGui::Separator();
-        if (ImGui::Button("Добавить", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_add"), ImVec2(120.0f, 0.0f))) {
             const std::string name = trim_copy(add_provider_name_buf_);
             const std::string endpoint =
                 normalize_provider_endpoint(add_provider_endpoint_buf_);
@@ -2019,18 +2020,18 @@ void CloudServicesDialog::render_provider_dialogs() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_cancel"), ImVec2(120.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
     }
 
     if (show_manage_providers_popup_) {
-        ImGui::OpenPopup("Провайдеры##cloud_manage_providers");
+        ImGui::OpenPopup(TR("cloud.manage_providers.title"));
         show_manage_providers_popup_ = false;
     }
     ImGui::SetNextWindowSize(ImVec2(700.0f, 0.0f), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("Провайдеры##cloud_manage_providers", nullptr,
+    if (ImGui::BeginPopupModal(TR("cloud.manage_providers.title"), nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         auto& cp = settings_.cloud_provider();
 
@@ -2070,7 +2071,7 @@ void CloudServicesDialog::render_provider_dialogs() {
             "здесь же). «Защищён» запрещает удаление и скрытие.");
         ImGui::Separator();
 
-        ImGui::TextUnformatted("Встроенные пресеты");
+        ImGui::TextUnformatted(TR("cloud.manage_providers.builtin"));
         ImGui::BeginChild("##manage_presets", ImVec2(0, 190),
                           ImGuiChildFlags_Borders);
         for (const auto& p : get_presets()) {
@@ -2085,7 +2086,7 @@ void CloudServicesDialog::render_provider_dialogs() {
                                 p.endpoint[0] ? p.endpoint : "(endpoint не нужен)");
             ImGui::SameLine(380.0f);
             if (hidden) {
-                if (ImGui::SmallButton("Вернуть")) {
+                if (ImGui::SmallButton(TR("cloud.manage_providers.restore"))) {
                     auto& list = cp.hidden_presets;
                     list.erase(std::remove(list.begin(), list.end(),
                                            std::string(p.name)),
@@ -2093,7 +2094,7 @@ void CloudServicesDialog::render_provider_dialogs() {
                 }
             } else {
                 ImGui::BeginDisabled(locked || active);
-                if (ImGui::SmallButton("Скрыть")) {
+                if (ImGui::SmallButton(TR("cloud.manage_providers.hide"))) {
                     cp.hidden_presets.push_back(p.name);
                 }
                 ImGui::EndDisabled();
@@ -2119,11 +2120,11 @@ void CloudServicesDialog::render_provider_dialogs() {
         }
         ImGui::EndChild();
 
-        ImGui::TextUnformatted("Сохранённые провайдеры");
+        ImGui::TextUnformatted(TR("cloud.manage_providers.saved"));
         ImGui::BeginChild("##manage_saved", ImVec2(0, 200),
                           ImGuiChildFlags_Borders);
         if (cp.saved_providers.empty()) {
-            ImGui::TextDisabled("Нет сохранённых провайдеров");
+            ImGui::TextDisabled("%s", TR("cloud.manage_providers.no_saved"));
         }
         for (std::size_t i = 0; i < cp.saved_providers.size();) {
             const llama_gui::core::CloudSavedProvider& sp =
@@ -2139,7 +2140,7 @@ void CloudServicesDialog::render_provider_dialogs() {
             if (pending_delete_saved_ == sp.name) {
                 ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.0f, 1.0f), "Удалить?");
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Да")) {
+                if (ImGui::SmallButton(TR("cloud.manage_providers.yes"))) {
                     if (active) switch_to_custom();
                     cp.saved_providers.erase(
                         cp.saved_providers.begin() +
@@ -2149,10 +2150,10 @@ void CloudServicesDialog::render_provider_dialogs() {
                     continue;
                 }
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Нет")) pending_delete_saved_.clear();
+                if (ImGui::SmallButton(TR("cloud.manage_providers.no"))) pending_delete_saved_.clear();
             } else {
                 ImGui::BeginDisabled(locked);
-                if (ImGui::SmallButton("Удалить")) {
+                if (ImGui::SmallButton(TR("cloud.manage_providers.delete"))) {
                     pending_delete_saved_ = sp.name;
                 }
                 ImGui::EndDisabled();
@@ -2174,17 +2175,16 @@ void CloudServicesDialog::render_provider_dialogs() {
         }
         ImGui::EndChild();
 
-        ImGui::TextDisabled(
-            "API-ключи остаются в profiles/.env и переживают удаление.");
+        ImGui::TextDisabled("%s", TR("cloud.manage_providers.key_note"));
 
         ImGui::Separator();
         if (!cp.hidden_presets.empty()) {
-            if (ImGui::Button("Вернуть все скрытые")) {
+            if (ImGui::Button(TR("cloud.manage_providers.restore_all"))) {
                 cp.hidden_presets.clear();
             }
             ImGui::SameLine();
         }
-        if (ImGui::Button("Закрыть", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.manage_providers.close"), ImVec2(120.0f, 0.0f))) {
             pending_delete_saved_.clear();
             ImGui::CloseCurrentPopup();
         }

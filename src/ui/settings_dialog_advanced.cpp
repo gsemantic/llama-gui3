@@ -1,4 +1,5 @@
 #include "../include/ui/settings_dialog_advanced.h"
+#include "../include/ui/localization_manager.h"
 #include "../external/imgui/imgui.h"
 #include <iostream>
 #include "../include/ui/input_text_context_menu.h"
@@ -104,17 +105,17 @@ void AdvancedDialog::render_tensor_override_editor(size_t index) {
 }
 
 void AdvancedDialog::render_control_vectors_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Control Vectors");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("advanced.control_vectors_title"));
     ImGui::Separator();
 
     auto& cv_settings = settings_.control_vector();
 
-    ImGui::Text("Control vectors allow steering model behavior by adding");
-    ImGui::Text("vector offsets to activations at specific layers.");
+    ImGui::Text(TR("advanced.control_vectors_desc"));
+    ImGui::Text(TR("advanced.control_vectors_desc2"));
     ImGui::Separator();
 
     // Control vectors list
-    ImGui::Text("Active Control Vectors:");
+    ImGui::Text(TR("advanced.active_vectors"));
 
     auto& vectors = cv_settings.control_vectors;
     for (size_t i = 0; i < vectors.size(); ++i) {
@@ -123,18 +124,18 @@ void AdvancedDialog::render_control_vectors_section() {
 
     // Add new control vector
     ImGui::Separator();
-    ImGui::Text("Add Control Vector:");
+    ImGui::Text(TR("advanced.add_vector"));
 
     ImGui::SetNextItemWidth(300);
-    ImGui::InputText("Path##new_cv_path", new_cv_path_, sizeof(new_cv_path_));
+    ImGui::InputText(TR("advanced.path"), new_cv_path_, sizeof(new_cv_path_));
     InputTextContextMenu();
 
     ImGui::SameLine();
     ImGui::SetNextItemWidth(80);
-    ImGui::SliderFloat("Scale##new_cv_scale", &new_cv_scale_, 0.0f, 5.0f, "%.2f");
+    ImGui::SliderFloat(TR("advanced.scale"), &new_cv_scale_, 0.0f, 5.0f, "%.2f");
 
     ImGui::SameLine();
-    if (ImGui::Button("Add##add_cv")) {
+    if (ImGui::Button(TR("advanced.add"))) {
         if (new_cv_path_[0] != '\0') {
             cv_settings.add_control_vector(new_cv_path_, new_cv_scale_);
             modified_ = true;
@@ -146,42 +147,42 @@ void AdvancedDialog::render_control_vectors_section() {
     ImGui::Separator();
 
     // Layer range
-    ImGui::Text("Layer Range:");
+    ImGui::Text(TR("advanced.layer_range"));
 
     int layer_start = cv_settings.control_vector_layer_start;
     int layer_end = cv_settings.control_vector_layer_end;
 
     ImGui::SetNextItemWidth(100);
-    if (ImGui::SliderInt("Start##cv_layer_start", &layer_start, 0, 256)) {
+    if (ImGui::SliderInt(TR("advanced.start"), &layer_start, 0, 256)) {
         cv_settings.control_vector_layer_start = layer_start;
         modified_ = true;
     }
 
     ImGui::SameLine();
-    ImGui::Text("to");
+    ImGui::Text(TR("advanced.to"));
     ImGui::SameLine();
 
     ImGui::SetNextItemWidth(100);
-    if (ImGui::SliderInt("End##cv_layer_end", &layer_end, -1, 256)) {
+    if (ImGui::SliderInt(TR("advanced.end"), &layer_end, -1, 256)) {
         cv_settings.control_vector_layer_end = layer_end;
         modified_ = true;
     }
 
     ImGui::SameLine();
-    HelpMarker("-1 = all layers to the end");
+    HelpMarker(TR("advanced.cv_layer_range_help"));
 }
 
 void AdvancedDialog::render_tensor_override_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Tensor Override");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("advanced.tensor_override_title"));
     ImGui::Separator();
 
     auto& to_settings = settings_.tensor_override();
 
-    ImGui::Text("Override buffer types for specific tensors by pattern matching.");
+    ImGui::Text(TR("advanced.tensor_override_desc"));
     ImGui::Separator();
 
     // Tensor overrides list
-    ImGui::Text("Active Overrides:");
+    ImGui::Text(TR("advanced.active_overrides"));
 
     auto& overrides = to_settings.overrides;
     for (size_t i = 0; i < overrides.size(); ++i) {
@@ -190,19 +191,19 @@ void AdvancedDialog::render_tensor_override_section() {
 
     // Add new override
     ImGui::Separator();
-    ImGui::Text("Add Tensor Override:");
+    ImGui::Text(TR("advanced.add_override"));
 
     ImGui::SetNextItemWidth(200);
-    ImGui::InputText("Pattern##new_to_pattern", new_to_pattern_, sizeof(new_to_pattern_));
+    ImGui::InputText(TR("advanced.pattern"), new_to_pattern_, sizeof(new_to_pattern_));
     InputTextContextMenu();
 
     ImGui::SameLine();
     ImGui::SetNextItemWidth(120);
-    ImGui::InputText("Buffer Type##new_to_buffer", new_to_buffer_type_, sizeof(new_to_buffer_type_));
+    ImGui::InputText(TR("advanced.buffer_type"), new_to_buffer_type_, sizeof(new_to_buffer_type_));
     InputTextContextMenu();
 
     ImGui::SameLine();
-    if (ImGui::Button("Add##add_to")) {
+    if (ImGui::Button(TR("advanced.add"))) {
         if (new_to_pattern_[0] != '\0' && new_to_buffer_type_[0] != '\0') {
             to_settings.add_override(new_to_pattern_, new_to_buffer_type_);
             modified_ = true;
@@ -212,18 +213,18 @@ void AdvancedDialog::render_tensor_override_section() {
     }
 
     ImGui::SameLine();
-    HelpMarker("Buffer types: VRAM, RAM, CUDA, SYCL, etc.");
+    HelpMarker(TR("advanced.to_buffer_type_help"));
 
     // Common patterns
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Common Patterns")) {
+    if (ImGui::CollapsingHeader(TR("advanced.common_patterns"))) {
         ImGui::Indent();
 
         ImGui::BulletText("blk.*.ffn_down.* - FFN down projection");
         ImGui::BulletText("blk.*.attn_output.* - Attention output");
         ImGui::BulletText("output.* - Output layer tensors");
 
-        if (ImGui::Button("Add VRAM Override for Output")) {
+        if (ImGui::Button(TR("advanced.add_vram_output"))) {
             to_settings.add_override("output.*", "VRAM");
             modified_ = true;
         }
@@ -233,13 +234,13 @@ void AdvancedDialog::render_tensor_override_section() {
 }
 
 void AdvancedDialog::render_speculative_decoding_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Speculative Decoding");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("advanced.speculative_title"));
     ImGui::Separator();
 
     auto& model = settings_.model_loading();
 
-    ImGui::Text("Speculative decoding uses a smaller draft model to generate");
-    ImGui::Text("candidate tokens that are then verified by the main model.");
+    ImGui::Text(TR("advanced.speculative_desc"));
+    ImGui::Text(TR("advanced.speculative_desc2"));
     ImGui::Separator();
 
     // Draft model path
@@ -248,13 +249,13 @@ void AdvancedDialog::render_speculative_decoding_section() {
         strncpy(buf, model.model_draft.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("Draft Model Path##draft_path", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("advanced.draft_model_path"), buf, sizeof(buf))) {
             model.model_draft = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Path to draft model for speculative decoding");
+        HelpMarker(TR("advanced.draft_path.help"));
     }
 
     // Draft HF repo
@@ -263,65 +264,65 @@ void AdvancedDialog::render_speculative_decoding_section() {
         strncpy(buf, model.hf_repo_draft.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("Draft HF Repo##draft_hf", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("advanced.draft_hf_repo"), buf, sizeof(buf))) {
             model.hf_repo_draft = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Hugging Face repo for draft model");
+        HelpMarker(TR("advanced.draft_hf.help"));
     }
 
     ImGui::Separator();
-    ImGui::Text("Draft Parameters:");
+    ImGui::Text(TR("advanced.draft_params"));
 
     // Draft max
     {
         int draft_max = model.draft_max;
-        if (ImGui::SliderInt("Draft Max Tokens##draft_max", &draft_max, 0, 64)) {
+        if (ImGui::SliderInt(TR("advanced.draft_max_tokens"), &draft_max, 0, 64)) {
             model.draft_max = draft_max;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Maximum tokens to draft per step");
+        HelpMarker(TR("advanced.draft_max.help"));
     }
 
     // Draft min
     {
         int draft_min = model.draft_min;
-        if (ImGui::SliderInt("Draft Min Tokens##draft_min", &draft_min, 0, 16)) {
+        if (ImGui::SliderInt(TR("advanced.draft_min_tokens"), &draft_min, 0, 16)) {
             model.draft_min = draft_min;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Minimum tokens to draft per step");
+        HelpMarker(TR("advanced.draft_min.help"));
     }
 
     // Draft p-min
     {
         float draft_p_min = model.draft_p_min;
-        if (ImGui::SliderFloat("Draft P-Min##draft_pmin", &draft_p_min, 0.0f, 1.0f, "%.2f")) {
+        if (ImGui::SliderFloat(TR("advanced.draft_pmin"), &draft_p_min, 0.0f, 1.0f, "%.2f")) {
             model.draft_p_min = draft_p_min;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Minimum probability for draft tokens");
+        HelpMarker(TR("advanced.draft_pmin.help"));
     }
 
     // Draft GPU layers
     {
         auto& gpu = settings_.gpu();
         int draft_gpu = gpu.n_gpu_layers_draft;
-        if (ImGui::SliderInt("Draft GPU Layers##draft_gpu", &draft_gpu, -1, 256)) {
+        if (ImGui::SliderInt(TR("advanced.draft_gpu_layers"), &draft_gpu, -1, 256)) {
             gpu.n_gpu_layers_draft = draft_gpu;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("-1 = auto, same as main model");
+        HelpMarker(TR("advanced.draft_gpu.help"));
     }
 
     // Draft cache types
-    if (ImGui::CollapsingHeader("Draft Cache Types")) {
+    if (ImGui::CollapsingHeader(TR("advanced.draft_cache_types"))) {
         ImGui::Indent();
 
         auto& cache = settings_.cache();
@@ -329,14 +330,14 @@ void AdvancedDialog::render_speculative_decoding_section() {
         int k_draft = static_cast<int>(cache.cache_type_k_draft);
         int v_draft = static_cast<int>(cache.cache_type_v_draft);
 
-        ImGui::Text("Draft Cache K:");
+        ImGui::Text(TR("advanced.draft_cache_k"));
         ImGui::SameLine();
         if (ImGui::Combo("##draft_cache_k", &k_draft, "F32\0F16\0BF16\0Q8_0\0Q4_0\0Q4_1\0IQ4_NL\0Q5_0\0Q5_1\0")) {
             cache.cache_type_k_draft = static_cast<llama_gui::core::CacheSettings::CacheType>(k_draft);
             modified_ = true;
         }
 
-        ImGui::Text("Draft Cache V:");
+        ImGui::Text(TR("advanced.draft_cache_v"));
         ImGui::SameLine();
         if (ImGui::Combo("##draft_cache_v", &v_draft, "F32\0F16\0BF16\0Q8_0\0Q4_0\0Q4_1\0IQ4_NL\0Q5_0\0Q5_1\0")) {
             cache.cache_type_v_draft = static_cast<llama_gui::core::CacheSettings::CacheType>(v_draft);
@@ -371,25 +372,31 @@ void AdvancedDialog::render() {
     // Summary
     // =========================================================================
     ImGui::Separator();
-    ImGui::Text("Configuration Summary:");
+    ImGui::Text(TR("advanced.summary"));
 
     auto& cv = settings_.control_vector();
     auto& to = settings_.tensor_override();
     auto& model = settings_.model_loading();
 
-    ImGui::BulletText("Control Vectors: %zu (layers %d-%d)",
+    ImGui::BulletText("%s: %zu (%s %d-%d)",
+                      TR("advanced.control_vectors_title"),
                       cv.control_vectors.size(),
+                      TR("advanced.layer_range"),
                       cv.control_vector_layer_start,
                       cv.control_vector_layer_end);
 
-    ImGui::BulletText("Tensor Overrides: %zu", to.overrides.size());
+    ImGui::BulletText("%s: %zu",
+        TR("advanced.tensor_override_title"), to.overrides.size());
 
     if (!model.model_draft.empty()) {
-        ImGui::BulletText("Draft Model: %s", model.model_draft.c_str());
-        ImGui::BulletText("  Max=%d, Min=%d, P-Min=%.2f",
-                          model.draft_max, model.draft_min, model.draft_p_min);
+        ImGui::BulletText("%s: %s", TR("advanced.draft_model_path"), model.model_draft.c_str());
+        ImGui::BulletText("  %s=%d, %s=%d, %s=%.2f",
+                          TR("advanced.draft_max_tokens"), model.draft_max,
+                          TR("advanced.draft_min_tokens"), model.draft_min,
+                          TR("advanced.draft_pmin"), model.draft_p_min);
     } else {
-        ImGui::BulletText("Draft Model: Not configured");
+        ImGui::BulletText("%s: %s",
+            TR("advanced.draft_model_path"), TR("advanced.draft_not_configured"));
     }
 }
 

@@ -299,6 +299,16 @@ void ChatInterface::update_performance_metrics(const std::string& content, bool 
     }
 }
 
+void ChatInterface::reset_performance_metrics() {
+    current_metrics_.response_time_seconds = 0.0;
+    current_metrics_.tokens_generated = 0;
+    current_metrics_.tokens_per_second = 0.0;
+    current_metrics_.remaining_context = 0;
+    current_metrics_.total_context = 0;
+    current_metrics_.context_used = 0;
+    current_metrics_.is_measuring = false;
+}
+
 void ChatInterface::update_performance_metrics_from_agent(int prompt_tokens, int completion_tokens, double elapsed_seconds) {
     current_metrics_.is_measuring = false;
     current_metrics_.response_time_seconds = elapsed_seconds > 0 ? elapsed_seconds : current_metrics_.response_time_seconds;

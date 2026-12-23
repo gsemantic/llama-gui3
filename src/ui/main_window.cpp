@@ -1068,17 +1068,17 @@ void MainWindow::initializeNewUISystem() {
     window_manager_.addWindow("backup_manager", show_backup_manager_, ImVec2(200, 100), ImVec2(400, 600));
 
     // Маппинг: WindowManager имя → ImGui::Begin имя (через TR() для локализации)
-    window_manager_.setImGuiName("chat", "Chat");
+    window_manager_.setImGuiName("chat", TR("window.chat"));
     window_manager_.setImGuiName("conversations", TR("conversations.title"));
     window_manager_.setImGuiName("files", TR("files.title"));
-    window_manager_.setImGuiName("rag", "RAG");
-    window_manager_.setImGuiName("headless_browser", "Headless-браузер");
-    window_manager_.setImGuiName("agents", "Чат агентов");
-    window_manager_.setImGuiName("profile_manager", "Управление профилями");
-    window_manager_.setImGuiName("backup_manager", "Резервные копии");
-    window_manager_.setImGuiName("cloud_services", "Cloud Services / Облачные сервисы");
-    window_manager_.setImGuiName("settings_viewer", "Settings INI Viewer");
-    window_manager_.setImGuiName("settings", "Settings");
+    window_manager_.setImGuiName("rag", TR("window.rag"));
+    window_manager_.setImGuiName("headless_browser", TR("window.headless_browser"));
+    window_manager_.setImGuiName("agents", TR("window.agents"));
+    window_manager_.setImGuiName("profile_manager", TR("window.profile_manager"));
+    window_manager_.setImGuiName("backup_manager", TR("window.backup_manager"));
+    window_manager_.setImGuiName("cloud_services", TR("window.cloud_services"));
+    window_manager_.setImGuiName("settings_viewer", TR("window.settings_viewer"));
+    window_manager_.setImGuiName("settings", TR("window.settings"));
     window_manager_.setImGuiName("grid_snapping", TR("grid_snapping.title"));
     window_manager_.setImGuiName("menu_layout_editor", TR("menu.layout_editor.title"));
     window_manager_.setImGuiName("rag_settings", TR("rag_settings.title"));
@@ -1102,7 +1102,7 @@ void MainWindow::initializeNewUISystem() {
     workspace_layout_manager_.setWindowManager(&window_manager_);
     window_coordinator_.registerWindow("chat", [this]() {
         if (chat_interface_) chat_interface_->render(&show_chat_);
-    }, false, "Chat", &show_chat_);
+    }, false, TR("window.chat"), &show_chat_);
     window_coordinator_.registerWindow("conversations", [this]() {
         if (conversation_manager_) conversation_manager_->render(&show_conversations_);
     }, false, TR("conversations.title"), &show_conversations_);
@@ -1111,15 +1111,15 @@ void MainWindow::initializeNewUISystem() {
     }, false, TR("files.title"), &show_files_);
     window_coordinator_.registerWindow("rag", [this]() {
         if (rag_interface_) rag_interface_->render_ui(&show_rag_);
-    }, false, "RAG", &show_rag_);
+    }, false, TR("window.rag"), &show_rag_);
     window_coordinator_.registerWindow("headless_browser", [this]() {
         if (headless_browser_panel_) headless_browser_panel_->render(&show_headless_browser_);
-    }, false, "Headless-браузер", &show_headless_browser_);
+    }, false, TR("window.headless_browser"), &show_headless_browser_);
     window_coordinator_.registerWindow("agents", [this]() {
         if (agent_chat_integration_) {
             agent_chat_integration_->get_agent_panel()->render(&show_agents_);
         }
-    }, false, "Чат агентов", &show_agents_);
+    }, false, TR("window.agents"), &show_agents_);
     window_coordinator_.registerWindow("settings", [this]() {
         if (settings_dialog_) settings_dialog_->render();
     }, true, "", settings_dialog_->open_flag());
@@ -1165,7 +1165,7 @@ void MainWindow::initializeNewUISystem() {
     }, true, "", profile_manager_dialog_->open_flag());
     window_coordinator_.registerWindow("backup_manager", [this]() {
         if (backup_manager_dialog_) backup_manager_dialog_->render();
-    }, false, "Резервные копии", backup_manager_dialog_->open_flag());
+    }, false, TR("window.backup_manager"), backup_manager_dialog_->open_flag());
 
     // Standalone dialogs (managed by DialogManager)
     window_coordinator_.registerWindow("_workspace_save", [this]() {
@@ -1260,20 +1260,37 @@ void MainWindow::refreshLocalizedWindowNames() {
 
     // Окна, чьи ImGui-имена локализованы через TR() (см. initializeNewUISystem)
     const char* localized_windows[] = {
-        "conversations", "files", "grid_snapping", "menu_layout_editor", "rag_settings"
+        "chat", "conversations", "files", "rag", "headless_browser", "agents",
+        "profile_manager", "backup_manager", "cloud_services", "settings_viewer",
+        "settings", "grid_snapping", "menu_layout_editor", "rag_settings"
     };
     for (const char* wm_name : localized_windows) {
         capture(wm_name);
     }
 
+    window_manager_.setImGuiName("chat", TR("window.chat"));
     window_manager_.setImGuiName("conversations", TR("conversations.title"));
     window_manager_.setImGuiName("files", TR("files.title"));
+    window_manager_.setImGuiName("rag", TR("window.rag"));
+    window_manager_.setImGuiName("headless_browser", TR("window.headless_browser"));
+    window_manager_.setImGuiName("agents", TR("window.agents"));
+    window_manager_.setImGuiName("profile_manager", TR("window.profile_manager"));
+    window_manager_.setImGuiName("backup_manager", TR("window.backup_manager"));
+    window_manager_.setImGuiName("cloud_services", TR("window.cloud_services"));
+    window_manager_.setImGuiName("settings_viewer", TR("window.settings_viewer"));
+    window_manager_.setImGuiName("settings", TR("window.settings"));
     window_manager_.setImGuiName("grid_snapping", TR("grid_snapping.title"));
     window_manager_.setImGuiName("menu_layout_editor", TR("menu.layout_editor.title"));
     window_manager_.setImGuiName("rag_settings", TR("rag_settings.title"));
 
+    window_coordinator_.updateWindowImguiName("chat", TR("window.chat"));
     window_coordinator_.updateWindowImguiName("conversations", TR("conversations.title"));
     window_coordinator_.updateWindowImguiName("files", TR("files.title"));
+    window_coordinator_.updateWindowImguiName("rag", TR("window.rag"));
+    window_coordinator_.updateWindowImguiName("headless_browser", TR("window.headless_browser"));
+    window_coordinator_.updateWindowImguiName("agents", TR("window.agents"));
+    window_coordinator_.updateWindowImguiName("profile_manager", TR("window.profile_manager"));
+    window_coordinator_.updateWindowImguiName("backup_manager", TR("window.backup_manager"));
     window_coordinator_.updateWindowImguiName("grid_snapping", TR("grid_snapping.title"));
     window_coordinator_.updateWindowImguiName("menu_layout_editor",
                                               TR("menu.layout_editor.title"));

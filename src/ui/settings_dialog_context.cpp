@@ -45,7 +45,7 @@ void ContextDialog::render() {
     // =========================================================================
     // Context Size Section
     // =========================================================================
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), TR("context.size"));
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("context.size"));
     ImGui::Separator();
 
     // Main context size
@@ -64,14 +64,19 @@ void ContextDialog::render() {
         int reserve = settings_.get_prompt_reserve();
 
         ImGui::TextColored(ImVec4(0.2f, 0.9f, 0.2f, 1.0f), 
-            "Рекомендуемый максимум генерации: ~%d токенов", recommended);
+            "%s",
+            TRF("context.recommended_max", "Recommended max generation: ~%d tokens"), recommended);
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
             ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
-            ImGui::Text("При контексте %d токенов:", ctx_size);
-            ImGui::BulletText("Запас на промпт/историю (20%%): %d токенов", reserve);
-            ImGui::BulletText("Максимум для генерации: %d токенов", max_allowed);
-            ImGui::BulletText("Рекомендуется (25%%): ~%d токенов", recommended);
+            ImGui::Text("%s",
+                TRF("context.recommended_tooltip.title", "With context of %d tokens:"), ctx_size);
+            ImGui::BulletText("%s",
+                TRF("context.recommended_tooltip.reserve", "Prompt/history reserve (20%%): %d tokens"), reserve);
+            ImGui::BulletText("%s",
+                TRF("context.recommended_tooltip.max", "Maximum for generation: %d tokens"), max_allowed);
+            ImGui::BulletText("%s",
+                TRF("context.recommended_tooltip.recommended", "Recommended (25%%): ~%d tokens"), recommended);
             ImGui::PopTextWrapPos();
             ImGui::EndTooltip();
         }
@@ -100,11 +105,13 @@ void ContextDialog::render() {
         if (is_synced && n_predict != -1) {
             ImGui::TextColored(ImVec4(0.2f, 0.8f, 0.2f, 1.0f), TR("context.max_predict"));
             ImGui::SameLine();
-            ImGui::TextDisabled("(sync)");
+            ImGui::TextDisabled("(%s)", TRF("context.sync_badge", "sync"));
             if (ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();
-                ImGui::Text("Значение синхронизировано с chat.max_tokens (%d)", chat.max_tokens);
-                ImGui::Text("Синхронизация происходит при загрузке профиля");
+                ImGui::Text("%s",
+                    TRF("context.sync_tooltip.value", "Value synced with chat.max_tokens (%d)"), chat.max_tokens);
+                ImGui::Text("%s",
+                    TRF("context.sync_tooltip.profile", "Sync occurs when loading profile"));
                 ImGui::EndTooltip();
             }
         } else {
@@ -137,7 +144,7 @@ void ContextDialog::render() {
     // =========================================================================
     // KV Cache Types Section
     // =========================================================================
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "KV Cache Types");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("context.kv_cache_types"));
     ImGui::Separator();
 
     ImGui::Text(TR("context.cache_type_k"));
@@ -179,7 +186,7 @@ void ContextDialog::render() {
     ImGui::Separator();
 
     // Draft cache types
-    if (ImGui::CollapsingHeader("Draft Model Cache")) {
+    if (ImGui::CollapsingHeader(TR("context.draft_cache.header"))) {
         ImGui::Indent();
 
         ImGui::Text(TR("context.draft_cache_k"));
@@ -220,7 +227,7 @@ void ContextDialog::render() {
     // =========================================================================
     // Cache Options Section
     // =========================================================================
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Cache Options");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("context.cache_options"));
     ImGui::Separator();
 
     // Cache prompt
@@ -274,7 +281,7 @@ void ContextDialog::render() {
     // =========================================================================
     // Slot Management Section
     // =========================================================================
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Slot Management");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("context.slot_management"));
     ImGui::Separator();
 
     // Slot save path
@@ -317,7 +324,7 @@ void ContextDialog::render() {
     // Memory Estimation
     // =========================================================================
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Memory Estimation")) {
+    if (ImGui::CollapsingHeader(TR("context.memory_estimation"))) {
         ImGui::Indent();
 
         // Rough estimation
@@ -353,9 +360,11 @@ void ContextDialog::render() {
         float model_dim = 4096.0f; // Typical value
         float kv_cache_mb = (ctx * mem_per_token * model_dim) / (1024.0f * 1024.0f);
 
-        ImGui::BulletText("Context Size: %d tokens", ctx);
-        ImGui::BulletText("Estimated KV Cache: ~%.1f MB", kv_cache_mb);
-        ImGui::BulletText("Note: Actual memory depends on model architecture");
+        ImGui::BulletText("%s: %d %s", TR("context.size"), ctx, TRF("context.tokens", "tokens"));
+        ImGui::BulletText("%s: ~%.1f %s",
+            TRF("context.estimated_kv_cache", "Estimated KV Cache"), kv_cache_mb,
+            TRF("context.mb", "MB"));
+        ImGui::BulletText(TR("context.memory_estimation.note"));
 
         ImGui::Unindent();
     }

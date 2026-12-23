@@ -49,6 +49,12 @@ public:
     ~ContextMonitor();
 
     /**
+     * @brief Установить порог сжатия (в процентах, 0–100).
+     *        По умолчанию 85 (Critical).
+     */
+    void set_compression_threshold(int percent);
+
+    /**
      * @brief Обновить размер контекста
      * @param messages Сообщения диалога
      * @param system_prompt Системный промпт (если есть)
@@ -104,6 +110,7 @@ private:
     ContextStats stats_;
     ThresholdCallback threshold_callback_;
     ContextUsageLevel last_reported_level_ = ContextUsageLevel::Normal;
+    int context_compression_threshold_ = 85; // % заполнения для Critical
 
     void check_thresholds();
 };

@@ -55,7 +55,7 @@ void ServerRuntimeDialog::render_api_key_editor(size_t index) {
 }
 
 void ServerRuntimeDialog::render_network_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Network Settings");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("server_runtime.network"));
     ImGui::Separator();
 
     auto& runtime = settings_.server_runtime();
@@ -66,35 +66,35 @@ void ServerRuntimeDialog::render_network_section() {
         strncpy(buf, runtime.host.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("Host##host", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.host"), buf, sizeof(buf))) {
             runtime.host = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Host to bind server to");
+        HelpMarker(TR("server_runtime.host.help"));
     }
 
     // Port
     {
         int port = runtime.port;
-        if (ImGui::SliderInt("Port##port", &port, 1, 65535)) {
+        if (ImGui::SliderInt(TR("server.port"), &port, 1, 65535)) {
             runtime.port = port;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Port to bind server to");
+        HelpMarker(TR("server_runtime.port.help"));
     }
 
     // Timeout
     {
         int timeout = runtime.timeout;
-        if (ImGui::SliderInt("Timeout (seconds)##timeout", &timeout, 0, 3600)) {
+        if (ImGui::SliderInt(TR("server.timeout"), &timeout, 0, 3600)) {
             runtime.timeout = timeout;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Request timeout in seconds");
+        HelpMarker(TR("server_runtime.timeout.help"));
     }
 
     ImGui::Separator();
@@ -105,24 +105,24 @@ void ServerRuntimeDialog::render_network_section() {
         strncpy(buf, runtime.api_prefix.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("API Prefix##api_prefix", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.api_prefix"), buf, sizeof(buf))) {
             runtime.api_prefix = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("URL prefix for API endpoints");
+        HelpMarker(TR("server_runtime.api_prefix.help"));
     }
 
     // Offline mode
     {
         bool offline = runtime.offline;
-        if (ImGui::Checkbox("Offline Mode##offline", &offline)) {
+        if (ImGui::Checkbox(TR("server.offline_mode"), &offline)) {
             runtime.offline = offline;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Disable external connections");
+        HelpMarker(TR("server_runtime.offline.help"));
     }
 
     ImGui::Separator();
@@ -130,12 +130,12 @@ void ServerRuntimeDialog::render_network_section() {
     // HTTP Threads
     {
         int threads = runtime.threads_http;
-        if (ImGui::SliderInt("HTTP Threads##http_threads", &threads, -1, 32)) {
+        if (ImGui::SliderInt(TR("server.http_threads"), &threads, -1, 32)) {
             runtime.threads_http = threads;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Number of HTTP threads (-1 = auto)");
+        HelpMarker(TR("server_runtime.http_threads.help"));
     }
 
     // Static path
@@ -144,37 +144,37 @@ void ServerRuntimeDialog::render_network_section() {
         strncpy(buf, runtime.static_path.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("Static Files Path##static_path", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.static_path"), buf, sizeof(buf))) {
             runtime.static_path = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Path to serve static files from");
+        HelpMarker(TR("server_runtime.static_path.help"));
     }
 
     // No WebUI
     {
         bool no_webui = runtime.no_webui;
-        if (ImGui::Checkbox("Disable WebUI##no_webui", &no_webui)) {
+        if (ImGui::Checkbox(TR("server.disable_webui"), &no_webui)) {
             runtime.no_webui = no_webui;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Disable built-in web UI");
+        HelpMarker(TR("server_runtime.no_webui.help"));
     }
 }
 
 void ServerRuntimeDialog::render_security_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Security");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("server_runtime.security"));
     ImGui::Separator();
 
     auto& runtime = settings_.server_runtime();
 
     // API Keys
-    ImGui::Text("API Keys:");
+    ImGui::Text(TR("server.api_keys"));
     ImGui::SameLine();
-    HelpMarker("Keys required for API access");
+    HelpMarker(TR("server_runtime.api_keys.help"));
 
     auto& keys = runtime.api_keys;
     for (size_t i = 0; i < keys.size(); ++i) {
@@ -183,11 +183,11 @@ void ServerRuntimeDialog::render_security_section() {
 
     // Add new API key
     ImGui::SetNextItemWidth(250);
-    ImGui::InputText("New API Key##new_api_key", new_api_key_, sizeof(new_api_key_), ImGuiInputTextFlags_Password);
+    ImGui::InputText(TR("server_runtime.new_api_key"), new_api_key_, sizeof(new_api_key_), ImGuiInputTextFlags_Password);
     InputTextContextMenu();
 
     ImGui::SameLine();
-    if (ImGui::Button("Add##add_api_key")) {
+    if (ImGui::Button(TR("server_runtime.add"))) {
         if (new_api_key_[0] != '\0') {
             runtime.add_api_key(new_api_key_);
             modified_ = true;
@@ -203,13 +203,13 @@ void ServerRuntimeDialog::render_security_section() {
         strncpy(buf, runtime.api_key_file.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("API Key File##api_key_file", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.api_key_file"), buf, sizeof(buf))) {
             runtime.api_key_file = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("File containing API keys (one per line)");
+        HelpMarker(TR("server_runtime.api_key_file.help"));
 
         if (ImGui::Button("Browse##api_key_file")) {
             // TODO: Open file dialog
@@ -224,13 +224,13 @@ void ServerRuntimeDialog::render_security_section() {
         strncpy(buf, runtime.ssl_key_file.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("SSL Key File##ssl_key", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.ssl_key"), buf, sizeof(buf))) {
             runtime.ssl_key_file = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Path to SSL private key file");
+        HelpMarker(TR("server_runtime.ssl_key.help"));
 
         if (ImGui::Button("Browse##ssl_key")) {
             // TODO: Open file dialog
@@ -243,13 +243,13 @@ void ServerRuntimeDialog::render_security_section() {
         strncpy(buf, runtime.ssl_cert_file.c_str(), sizeof(buf) - 1);
         buf[sizeof(buf) - 1] = '\0';
 
-        if (ImGui::InputText("SSL Cert File##ssl_cert", buf, sizeof(buf))) {
+        if (ImGui::InputText(TR("server.ssl_cert"), buf, sizeof(buf))) {
             runtime.ssl_cert_file = buf;
             modified_ = true;
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        HelpMarker("Path to SSL certificate file");
+        HelpMarker(TR("server_runtime.ssl_cert.help"));
 
         if (ImGui::Button("Browse##ssl_cert")) {
             // TODO: Open file dialog
@@ -259,14 +259,14 @@ void ServerRuntimeDialog::render_security_section() {
     // SSL status
     ImGui::Separator();
     if (runtime.has_ssl_config()) {
-        ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "SSL: Configured");
+        ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "%s", TR("server_runtime.ssl_configured"));
     } else {
-        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "SSL: Not configured");
+        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "%s", TR("server_runtime.ssl_not_configured"));
     }
 }
 
 void ServerRuntimeDialog::render_features_section() {
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Features");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("server_runtime.features"));
     ImGui::Separator();
 
     auto& runtime = settings_.server_runtime();
@@ -274,34 +274,34 @@ void ServerRuntimeDialog::render_features_section() {
     // Embeddings mode
     {
         bool embeddings = runtime.embeddings_mode;
-        if (ImGui::Checkbox("Embeddings Mode##embeddings", &embeddings)) {
+        if (ImGui::Checkbox(TR("server.embeddings_mode"), &embeddings)) {
             runtime.embeddings_mode = embeddings;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Enable embeddings generation endpoint");
+        HelpMarker(TR("server_runtime.embeddings.help"));
     }
 
     // Reranking mode
     {
         bool reranking = runtime.reranking_mode;
-        if (ImGui::Checkbox("Reranking Mode##reranking", &reranking)) {
+        if (ImGui::Checkbox(TR("server.reranking_mode"), &reranking)) {
             runtime.reranking_mode = reranking;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Enable reranking endpoint");
+        HelpMarker(TR("server_runtime.reranking.help"));
     }
 
     // Metrics
     {
         bool metrics = runtime.metrics_enabled;
-        if (ImGui::Checkbox("Enable Metrics##metrics", &metrics)) {
+        if (ImGui::Checkbox(TR("server.enable_metrics"), &metrics)) {
             runtime.metrics_enabled = metrics;
             modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Enable Prometheus metrics endpoint");
+        HelpMarker(TR("server_runtime.metrics.help"));
     }
 }
 
@@ -444,21 +444,25 @@ void ServerRuntimeDialog::render() {
     // Summary
     // =========================================================================
     ImGui::Separator();
-    ImGui::Text("Configuration Summary:");
+    ImGui::Text(TR("server_runtime.summary"));
 
     auto& runtime = settings_.server_runtime();
 
-    ImGui::BulletText("Server: %s:%d", runtime.host.c_str(), runtime.port);
-    ImGui::BulletText("Timeout: %d seconds", runtime.timeout);
-    ImGui::BulletText("API Keys: %zu configured", runtime.api_keys.size());
-    ImGui::BulletText("SSL: %s", runtime.has_ssl_config() ? "Yes" : "No");
-    ImGui::BulletText("Features:%s%s%s",
-                      runtime.embeddings_mode ? " Embeddings" : "",
-                      runtime.reranking_mode ? " Reranking" : "",
-                      runtime.metrics_enabled ? " Metrics" : "");
-    ImGui::BulletText("KV-Cache: %s (%d slots, %s)",
-                      runtime.slot_save_path.empty() ? TRF("settings.kv_cache.info.not_configured", "Не настроено") : TRF("settings.kv_cache.info.configured", "Настроено"),
+    ImGui::BulletText("%s: %s:%d", TR("server.host"), runtime.host.c_str(), runtime.port);
+    ImGui::BulletText("%s: %d %s", TR("server.timeout"), runtime.timeout,
+        TRF("server_runtime.seconds", "seconds"));
+    ImGui::BulletText("%s: %zu",
+        TR("server.api_keys"), runtime.api_keys.size());
+    ImGui::BulletText("SSL: %s", runtime.has_ssl_config() ? TRF("general.yes", "Yes") : TRF("general.no", "No"));
+    ImGui::BulletText("%s:%s%s%s",
+        TR("server_runtime.features"),
+        runtime.embeddings_mode ? TRF("server_runtime.feature_embeddings", " Embeddings") : "",
+        runtime.reranking_mode ? TRF("server_runtime.feature_reranking", " Reranking") : "",
+        runtime.metrics_enabled ? TRF("server_runtime.feature_metrics", " Metrics") : "");
+    ImGui::BulletText("KV-Cache: %s (%d %s, %s)",
+                      runtime.slot_save_path.empty() ? TR("settings.kv_cache.info.not_configured") : TR("settings.kv_cache.info.configured"),
                       runtime.n_parallel,
+                      TRF("server_runtime.slots", "slots"),
                       runtime.cache_type_k.c_str());
 }
 

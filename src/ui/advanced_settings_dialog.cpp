@@ -41,11 +41,11 @@ void AdvancedSettingsDialog::render() {
     // Вертикальная панель с группами слева, контент справа
     ImGui::BeginChild("GroupsPanel", ImVec2(200, -ImGui::GetFrameHeightWithSpacing() * 4), true);
 
-    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "Categories");
+    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "%s", TRF("settings.section.categories", "Categories"));
     ImGui::Separator();
 
     // GPU & Hardware
-    if (ImGui::Selectable("GPU & Hardware", gpu_hardware_expanded_)) {
+    if (ImGui::Selectable(TR("settings.category.gpu_hardware"), gpu_hardware_expanded_)) {
         gpu_hardware_expanded_ = true;
         sampling_generation_expanded_ = false;
         model_server_expanded_ = false;
@@ -53,7 +53,7 @@ void AdvancedSettingsDialog::render() {
     }
 
     // Sampling & Generation
-    if (ImGui::Selectable("Sampling & Generation", sampling_generation_expanded_)) {
+    if (ImGui::Selectable(TR("settings.category.sampling_generation"), sampling_generation_expanded_)) {
         gpu_hardware_expanded_ = false;
         sampling_generation_expanded_ = true;
         model_server_expanded_ = false;
@@ -61,7 +61,7 @@ void AdvancedSettingsDialog::render() {
     }
 
     // Model & Server
-    if (ImGui::Selectable("Model & Server", model_server_expanded_)) {
+    if (ImGui::Selectable(TR("settings.category.model_server"), model_server_expanded_)) {
         gpu_hardware_expanded_ = false;
         sampling_generation_expanded_ = false;
         model_server_expanded_ = true;
@@ -69,7 +69,7 @@ void AdvancedSettingsDialog::render() {
     }
 
     // System
-    if (ImGui::Selectable("System", system_expanded_)) {
+    if (ImGui::Selectable(TR("settings.category.system"), system_expanded_)) {
         gpu_hardware_expanded_ = false;
         sampling_generation_expanded_ = false;
         model_server_expanded_ = false;
@@ -97,20 +97,20 @@ void AdvancedSettingsDialog::render() {
 
     // Кнопки управления
     ImGui::Separator();
-    if (ImGui::Button("Save")) {
+    if (ImGui::Button(TR("button.save"))) {
         save_settings();
         hide();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Apply")) {
+    if (ImGui::Button(TR("button.apply"))) {
         apply_settings();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Reset")) {
+    if (ImGui::Button(TR("button.reset"))) {
         reset_settings();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) {
+    if (ImGui::Button(TR("button.cancel"))) {
         cancel_settings();
     }
 
@@ -122,24 +122,24 @@ void AdvancedSettingsDialog::render() {
 }
 
 void AdvancedSettingsDialog::render_gpu_hardware_group() {
-    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "GPU & Hardware");
+    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "%s", TR("settings.category.gpu_hardware"));
     ImGui::Separator();
 
     if (ImGui::BeginTabBar("GPUHardwareTabs")) {
 
-        if (ImGui::BeginTabItem("GPU", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.gpu"), nullptr)) {
             current_tab_ = SettingsTab::GPU;
             render_gpu_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Cache", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.cache"), nullptr)) {
             current_tab_ = SettingsTab::Cache;
             render_cache_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Hardware", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.hardware"), nullptr)) {
             current_tab_ = SettingsTab::Hardware;
             render_hardware_tab();
             ImGui::EndTabItem();
@@ -150,30 +150,30 @@ void AdvancedSettingsDialog::render_gpu_hardware_group() {
 }
 
 void AdvancedSettingsDialog::render_sampling_generation_group() {
-    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "Sampling & Generation");
+    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "%s", TR("settings.category.sampling_generation"));
     ImGui::Separator();
 
     if (ImGui::BeginTabBar("SamplingGenerationTabs")) {
 
-        if (ImGui::BeginTabItem("Sampling", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.sampling"), nullptr)) {
             current_tab_ = SettingsTab::SamplingBasic;
             render_sampling_basic_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Advanced", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.sampling_advanced"), nullptr)) {
             current_tab_ = SettingsTab::SamplingAdvanced;
             render_sampling_advanced_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Context", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.context"), nullptr)) {
             current_tab_ = SettingsTab::Context;
             render_context_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("RoPE", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.rope"), nullptr)) {
             current_tab_ = SettingsTab::RoPE;
             render_rope_tab();
             ImGui::EndTabItem();
@@ -184,36 +184,36 @@ void AdvancedSettingsDialog::render_sampling_generation_group() {
 }
 
 void AdvancedSettingsDialog::render_model_server_group() {
-    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "Model & Server");
+    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "%s", TR("settings.category.model_server"));
     ImGui::Separator();
 
     if (ImGui::BeginTabBar("ModelServerTabs")) {
 
-        if (ImGui::BeginTabItem("Model Loading", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.model_loading"), nullptr)) {
             current_tab_ = SettingsTab::ModelLoading;
             render_model_loading_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Batch", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.batch"), nullptr)) {
             current_tab_ = SettingsTab::Batch;
             render_batch_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Server Runtime", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.server_runtime"), nullptr)) {
             current_tab_ = SettingsTab::ServerRuntime;
             render_server_runtime_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Grammar", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.grammar"), nullptr)) {
             current_tab_ = SettingsTab::Grammar;
             render_grammar_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Control Vectors", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.control_vectors"), nullptr)) {
             current_tab_ = SettingsTab::ControlVectors;
             render_control_vectors_tab();
             ImGui::EndTabItem();
@@ -224,36 +224,36 @@ void AdvancedSettingsDialog::render_model_server_group() {
 }
 
 void AdvancedSettingsDialog::render_system_group() {
-    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "System");
+    ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.4f, 1.0f), "%s", TR("settings.category.system"));
     ImGui::Separator();
 
     if (ImGui::BeginTabBar("SystemTabs")) {
 
-        if (ImGui::BeginTabItem("Logging", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.logging"), nullptr)) {
             current_tab_ = SettingsTab::Logging;
             render_logging_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Performance", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.performance"), nullptr)) {
             current_tab_ = SettingsTab::Performance;
             render_performance_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Advanced", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.advanced"), nullptr)) {
             current_tab_ = SettingsTab::Advanced;
             render_advanced_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Output", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.output"), nullptr)) {
             current_tab_ = SettingsTab::Output;
             render_output_tab();
             ImGui::EndTabItem();
         }
 
-        if (ImGui::BeginTabItem("Tensor Override", nullptr)) {
+        if (ImGui::BeginTabItem(TR("settings.tab.tensor_override"), nullptr)) {
             current_tab_ = SettingsTab::TensorOverride;
             render_tensor_override_tab();
             ImGui::EndTabItem();
@@ -268,51 +268,51 @@ void AdvancedSettingsDialog::render_system_group() {
 // =========================================================================
 
 void AdvancedSettingsDialog::render_gpu_tab() {
-    ImGui::Text("GPU Settings");
-    ImGui::TextDisabled("GPU configuration moved from main settings");
+    ImGui::Text("%s", TRF("settings.section.gpu", "GPU Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.gpu.desc", "GPU configuration moved from main settings"));
     
     auto& gpu = settings_.gpu();
     
-    if (ImGui::InputInt("GPU Layers", &gpu.n_gpu_layers)) {
+    if (ImGui::InputInt(TR("gpu.gpu_layers"), &gpu.n_gpu_layers)) {
         settings_modified_ = true;
     }
-    HelpMarker("Number of layers to offload to GPU");
+    HelpMarker(TRF("settings.gpu.gpu_layers.help", "Number of layers to offload to GPU"));
 }
 
 void AdvancedSettingsDialog::render_cache_tab() {
-    ImGui::Text("Cache Settings");
-    ImGui::TextDisabled("KV cache configuration");
+    ImGui::Text("%s", TRF("settings.section.cache", "Cache Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.cache.desc", "KV cache configuration"));
     
     auto& cache = settings_.cache();
     
     ImGui::Text("Cache type K: %d", static_cast<int>(cache.cache_type_k));
-    HelpMarker("Cache type for K tensors");
+    HelpMarker(TRF("settings.cache.cache_type_k.help", "Cache type for K tensors"));
     
     ImGui::Text("Cache type V: %d", static_cast<int>(cache.cache_type_v));
-    HelpMarker("Cache type for V tensors");
+    HelpMarker(TRF("settings.cache.cache_type_v.help", "Cache type for V tensors"));
 }
 
 void AdvancedSettingsDialog::render_hardware_tab() {
-    ImGui::Text("Hardware & Profile");
-    ImGui::TextDisabled("Probe this machine, inspect the model and propose llama-server settings.");
+    ImGui::Text("%s", TRF("settings.section.hardware_profile", "Hardware & Profile"));
+    ImGui::TextDisabled("%s", TRF("settings.hardware.desc", "Probe this machine, inspect the model and propose llama-server settings."));
     ImGui::Spacing();
 
-    if (ImGui::Button("Probe && Plan")) {
+    if (ImGui::Button(TRF("settings.hardware.probe_and_plan", "Probe && Plan"))) {
         hardware_plan_ = llama_gui::core::build_hardware_plan(settings_);
         hardware_plan_ready_ = true;
         hardware_status_ = hardware_plan_.model.valid()
-            ? "Plan ready"
-            : "System probed, but the model is not set or not readable";
+            ? TRF("settings.hardware.status.plan_ready", "Plan ready")
+            : TRF("settings.hardware.status.model_not_set", "System probed, but the model is not set or not readable");
     }
     ImGui::SameLine();
-    if (ImGui::Button("Load cached probe")) {
+    if (ImGui::Button(TRF("settings.hardware.load_cached_probe", "Load cached probe"))) {
         if (llama_gui::core::load_hardware_profile(hardware_plan_.system)) {
             hardware_plan_.recommendation =
                 llama_gui::core::plan_hardware(hardware_plan_.system, hardware_plan_.model);
             hardware_plan_ready_ = true;
-            hardware_status_ = "Cached system probe loaded";
+            hardware_status_ = TRF("settings.hardware.status.cached_probe_loaded", "Cached system probe loaded");
         } else {
-            hardware_status_ = "No cached probe found";
+            hardware_status_ = TRF("settings.hardware.status.no_cached_probe", "No cached probe found");
         }
     }
     if (!hardware_status_.empty()) {
@@ -328,10 +328,10 @@ void AdvancedSettingsDialog::render_hardware_tab() {
     const auto& model = hardware_plan_.model;
     const auto& recommendation = hardware_plan_.recommendation;
 
-    if (ImGui::CollapsingHeader("System", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(TRF("settings.hardware.system_info", "System"), ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::BulletText("CPU: %s",
-                          system.cpu.model.empty() ? "unknown" : system.cpu.model.c_str());
-        ImGui::BulletText("Cores: %d physical / %d logical, NUMA nodes: %d",
+                          system.cpu.model.empty() ? TRF("general.unknown", "unknown") : system.cpu.model.c_str());
+        ImGui::BulletText(TRF("settings.hardware.cores_info", "Cores: %d physical / %d logical, NUMA nodes: %d"),
                           system.cpu.physical_cores, system.cpu.logical_cores,
                           system.cpu.numa_nodes);
 
@@ -366,7 +366,7 @@ void AdvancedSettingsDialog::render_hardware_tab() {
         }
     }
 
-    if (model.valid() && ImGui::CollapsingHeader("Model", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (model.valid() && ImGui::CollapsingHeader(TRF("settings.hardware.model_info", "Model"), ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::BulletText("Name: %s",
                           model.name.empty() ? model.path.c_str() : model.name.c_str());
         ImGui::BulletText("Architecture: %s",
@@ -380,7 +380,7 @@ void AdvancedSettingsDialog::render_hardware_tab() {
         ImGui::BulletText("%s", weights.c_str());
     }
 
-    if (ImGui::CollapsingHeader("Recommendation", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(TRF("settings.hardware.recommendation", "Recommendation"), ImGuiTreeNodeFlags_DefaultOpen)) {
         const auto diff =
             llama_gui::core::diff_hardware_recommendation(recommendation, settings_);
         int changes = 0;
@@ -389,14 +389,14 @@ void AdvancedSettingsDialog::render_hardware_tab() {
                 ++changes;
             }
         }
-        ImGui::TextDisabled("%d change(s) suggested", changes);
+        ImGui::TextDisabled(TRF("settings.hardware.changes_suggested", "%d change(s) suggested"), changes);
 
         if (ImGui::BeginTable("HardwareDiff", 3,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                               ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Setting");
-            ImGui::TableSetupColumn("Now");
-            ImGui::TableSetupColumn("Recommended");
+            ImGui::TableSetupColumn(TRF("settings.hardware.col_setting", "Setting"));
+            ImGui::TableSetupColumn(TRF("settings.hardware.col_now", "Now"));
+            ImGui::TableSetupColumn(TRF("settings.hardware.col_recommended", "Recommended"));
             ImGui::TableHeadersRow();
 
             for (const auto& entry : diff) {
@@ -425,20 +425,20 @@ void AdvancedSettingsDialog::render_hardware_tab() {
         }
 
         ImGui::Spacing();
-        if (ImGui::Button("Apply recommendation")) {
+        if (ImGui::Button(TRF("settings.hardware.apply_recommendation", "Apply recommendation"))) {
             llama_gui::core::apply_hardware_recommendation(recommendation, settings_);
             settings_modified_ = true;
-            hardware_status_ = "Recommendation applied to the settings";
+            hardware_status_ = TRF("settings.hardware.status.recommendation_applied", "Recommendation applied to the settings");
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("Saved with the profile by Save/Apply.");
+        ImGui::TextDisabled("%s", TRF("settings.hardware.saved_with_profile", "Saved with the profile by Save/Apply."));
     }
 
-    if (ImGui::CollapsingHeader("Autotune candidates")) {
+    if (ImGui::CollapsingHeader(TRF("settings.hardware.autotune_candidates", "Autotune candidates"))) {
         const auto tune = llama_gui::core::make_autotune_plan(hardware_plan_);
         ImGui::TextDisabled(
-            "Configurations to measure with llama-bench; the best one is applied "
-            "to the profile.");
+            TRF("settings.hardware.autotune_candidates_desc", "Configurations to measure with llama-bench; the best one is applied "
+            "to the profile."));
         for (const auto& candidate : tune.candidates) {
             std::string moe = "GPU";
             if (candidate.cpu_moe) {
@@ -462,20 +462,20 @@ void AdvancedSettingsDialog::render_hardware_tab() {
 void AdvancedSettingsDialog::render_autotune_section() {
     join_autotune_thread();
 
-    if (!ImGui::CollapsingHeader("Autotune run")) {
+    if (!ImGui::CollapsingHeader(TRF("settings.hardware.autotune_run", "Autotune run"))) {
         return;
     }
 
     if (!autotune_running_) {
-        if (ImGui::Button("Run autotune")) {
+        if (ImGui::Button(TRF("settings.hardware.run_autotune", "Run autotune"))) {
             start_autotune();
         }
     } else {
-        if (ImGui::Button("Cancel autotune")) {
+        if (ImGui::Button(TRF("settings.hardware.cancel_autotune", "Cancel autotune"))) {
             stop_autotune();
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("llama-bench is running in the background...");
+        ImGui::TextDisabled("%s", TRF("settings.hardware.autotune_running", "llama-bench is running in the background..."));
     }
 
     std::lock_guard<std::mutex> lock(autotune_mutex_);
@@ -487,11 +487,11 @@ void AdvancedSettingsDialog::render_autotune_section() {
     if (ImGui::BeginTable("AutotuneResults", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("Candidate");
-        ImGui::TableSetupColumn("Gen TPS");
-        ImGui::TableSetupColumn("Prompt TPS");
-        ImGui::TableSetupColumn("TTFT, ms");
-        ImGui::TableSetupColumn("Score");
+        ImGui::TableSetupColumn(TRF("settings.hardware.autotune_col_candidate", "Candidate"));
+        ImGui::TableSetupColumn(TRF("settings.hardware.autotune_col_gen_tps", "Gen TPS"));
+        ImGui::TableSetupColumn(TRF("settings.hardware.autotune_col_prompt_tps", "Prompt TPS"));
+        ImGui::TableSetupColumn(TRF("settings.hardware.autotune_col_ttft", "TTFT, ms"));
+        ImGui::TableSetupColumn(TRF("settings.hardware.autotune_col_score", "Score"));
         ImGui::TableHeadersRow();
 
         for (size_t i = 0; i < autotune_results_.size(); ++i) {
@@ -519,14 +519,14 @@ void AdvancedSettingsDialog::render_autotune_section() {
     }
 
     if (best >= 0 && !autotune_running_) {
-        if (ImGui::Button("Apply best candidate")) {
+        if (ImGui::Button(TRF("settings.hardware.apply_best_candidate", "Apply best candidate"))) {
             llama_gui::core::apply_autotune_candidate(
                 autotune_results_[best].candidate, settings_);
             settings_modified_ = true;
-            hardware_status_ = "Best autotune candidate applied";
+            hardware_status_ = TRF("settings.hardware.status.best_applied", "Best autotune candidate applied");
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("Saved with the profile by Save/Apply.");
+        ImGui::TextDisabled("%s", TRF("settings.hardware.saved_with_profile", "Saved with the profile by Save/Apply."));
     }
 }
 
@@ -542,13 +542,13 @@ void AdvancedSettingsDialog::start_autotune() {
 
     const std::string model_path = settings_.get_model_path();
     if (model_path.empty()) {
-        hardware_status_ = "Set a model path before autotuning";
+        hardware_status_ = TRF("settings.hardware.status.set_model_first", "Set a model path before autotuning");
         return;
     }
     const std::string bench_path =
         llama_gui::bench::BenchCommon::findLlamaBenchExecutable();
     if (bench_path.empty()) {
-        hardware_status_ = "llama-bench not found";
+        hardware_status_ = TRF("settings.hardware.status.bench_not_found", "llama-bench not found");
         return;
     }
 
@@ -662,57 +662,57 @@ void AdvancedSettingsDialog::join_autotune_thread() {
 }
 
 void AdvancedSettingsDialog::render_sampling_basic_tab() {
-    ImGui::Text("Basic Sampling Settings");
+    ImGui::Text("%s", TRF("settings.section.sampling_basic", "Basic Sampling Settings"));
     
     auto& sampling = settings_.sampling();
     
     float temp = sampling.temperature;
-    if (ImGui::SliderFloat("Temperature", &temp, 0.0f, 2.0f, "%.2f")) {
+    if (ImGui::SliderFloat(TR("sampling.basic.temp"), &temp, 0.0f, 2.0f, "%.2f")) {
         sampling.temperature = temp;
         settings_modified_ = true;
     }
 }
 
 void AdvancedSettingsDialog::render_sampling_advanced_tab() {
-    ImGui::Text("Advanced Sampling Settings");
-    ImGui::TextDisabled("Mirostat, penalty factors, etc.");
+    ImGui::Text("%s", TRF("settings.section.sampling_advanced", "Advanced Sampling Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.sampling_advanced.desc", "Mirostat, penalty factors, etc."));
 }
 
 void AdvancedSettingsDialog::render_context_tab() {
-    ImGui::Text("Context Settings");
+    ImGui::Text("%s", TRF("settings.section.context", "Context Settings"));
     
     auto& chat = settings_.chat();
     
-    if (ImGui::InputInt("Context Size", &chat.n_ctx)) {
+    if (ImGui::InputInt(TR("context.size"), &chat.n_ctx)) {
         settings_modified_ = true;
     }
 }
 
 void AdvancedSettingsDialog::render_rope_tab() {
-    ImGui::Text("RoPE Settings");
-    ImGui::TextDisabled("Rotary Positional Embeddings configuration");
+    ImGui::Text("%s", TRF("settings.section.rope", "RoPE Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.rope.desc", "Rotary Positional Embeddings configuration"));
     
     auto& rope = settings_.rope();
     
-    if (ImGui::InputFloat("RoPE Scale", &rope.rope_scale)) {
+    if (ImGui::InputFloat(TR("rope.scale"), &rope.rope_scale)) {
         settings_modified_ = true;
     }
-    HelpMarker("RoPE scaling factor");
+    HelpMarker(TRF("settings.rope.scale.help", "RoPE scaling factor"));
     
-    if (ImGui::InputFloat("RoPE Freq Base", &rope.rope_freq_base)) {
+    if (ImGui::InputFloat(TR("rope.freq_base"), &rope.rope_freq_base)) {
         settings_modified_ = true;
     }
-    HelpMarker("RoPE base frequency (0 = from model)");
+    HelpMarker(TRF("settings.rope.freq_base.help", "RoPE base frequency (0 = from model)"));
     
-    if (ImGui::InputFloat("RoPE Freq Scale", &rope.rope_freq_scale)) {
+    if (ImGui::InputFloat(TR("rope.freq_scale"), &rope.rope_freq_scale)) {
         settings_modified_ = true;
     }
-    HelpMarker("RoPE frequency scaling factor");
+    HelpMarker(TRF("settings.rope.freq_scale.help", "RoPE frequency scaling factor"));
 }
 
 void AdvancedSettingsDialog::render_model_loading_tab() {
-    ImGui::Text("Model Loading Settings");
-    ImGui::TextDisabled("Model path and adapters configuration");
+    ImGui::Text("%s", TRF("settings.section.model_loading", "Model Loading Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.model_loading.desc", "Model path and adapters configuration"));
     
     auto& model_loading = settings_.model_loading();
     
@@ -720,7 +720,7 @@ void AdvancedSettingsDialog::render_model_loading_tab() {
     strncpy(model_path_buf, model_loading.model_path.c_str(), sizeof(model_path_buf) - 1);
     model_path_buf[sizeof(model_path_buf) - 1] = '\0';
     
-    if (ImGui::InputText("Model Path", model_path_buf, sizeof(model_path_buf))) {
+    if (ImGui::InputText(TR("model.path"), model_path_buf, sizeof(model_path_buf))) {
         model_loading.model_path = model_path_buf;
         settings_modified_ = true;
     }
@@ -728,23 +728,23 @@ void AdvancedSettingsDialog::render_model_loading_tab() {
 }
 
 void AdvancedSettingsDialog::render_batch_tab() {
-    ImGui::Text("Batch Processing Settings");
+    ImGui::Text("%s", TRF("settings.section.batch", "Batch Processing Settings"));
     
     auto& batch = settings_.batch();
     
-    if (ImGui::InputInt("Batch Size", &batch.batch_size)) {
+    if (ImGui::InputInt(TR("batch.batch_size"), &batch.batch_size)) {
         settings_modified_ = true;
     }
-    HelpMarker("Batch size for processing");
+    HelpMarker(TRF("settings.batch.batch_size.help", "Batch size for processing"));
     
-    if (ImGui::InputInt("UBatch Size", &batch.ubatch_size)) {
+    if (ImGui::InputInt(TR("batch.ubatch_size"), &batch.ubatch_size)) {
         settings_modified_ = true;
     }
 }
 
 void AdvancedSettingsDialog::render_server_runtime_tab() {
-    ImGui::Text("Server Runtime Settings");
-    ImGui::TextDisabled("Server network and runtime configuration");
+    ImGui::Text("%s", TRF("settings.section.server_runtime", "Server Runtime Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.server_runtime.desc", "Server network and runtime configuration"));
 
     auto& server_runtime = settings_.server_runtime();
 
@@ -752,26 +752,26 @@ void AdvancedSettingsDialog::render_server_runtime_tab() {
     strncpy(host_buf, server_runtime.host.c_str(), sizeof(host_buf) - 1);
     host_buf[sizeof(host_buf) - 1] = '\0';
 
-    if (ImGui::InputText("Host", host_buf, sizeof(host_buf))) {
+    if (ImGui::InputText(TR("server.host"), host_buf, sizeof(host_buf))) {
         server_runtime.host = host_buf;
         settings_modified_ = true;
     }
     InputTextContextMenu();
 
-    if (ImGui::InputInt("Port", &server_runtime.port)) {
+    if (ImGui::InputInt(TR("server.port"), &server_runtime.port)) {
         settings_modified_ = true;
     }
 
-    if (ImGui::InputInt("HTTP Threads", &server_runtime.threads_http)) {
+    if (ImGui::InputInt(TR("server.http_threads"), &server_runtime.threads_http)) {
         settings_modified_ = true;
     }
-    HelpMarker("Number of HTTP threads (-1 = default)");
+    HelpMarker(TRF("settings.server_runtime.http_threads.help", "Number of HTTP threads (-1 = default)"));
 
     // =========================================================================
     // KV-Cache Persistence Section
     // =========================================================================
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "KV-Cache Persistence");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TRF("settings.kv_cache.title", "KV-Cache Persistence"));
     ImGui::Separator();
 
     // Slot save path
@@ -780,22 +780,22 @@ void AdvancedSettingsDialog::render_server_runtime_tab() {
         strncpy(path_buf, server_runtime.slot_save_path.c_str(), sizeof(path_buf) - 1);
         path_buf[sizeof(path_buf) - 1] = '\0';
 
-        if (ImGui::InputText("Slot Save Path", path_buf, sizeof(path_buf))) {
+        if (ImGui::InputText(TRF("settings.kv_cache.slot_save_path", "Slot Save Path"), path_buf, sizeof(path_buf))) {
             server_runtime.slot_save_path = path_buf;
             settings_modified_ = true;
         }
         InputTextContextMenu();
-        HelpMarker("Directory path for saving KV-cache slots (--slot-save-path)");
+        HelpMarker(TRF("settings.kv_cache.slot_save_path.tooltip", "Directory path for saving KV-cache slots (--slot-save-path)"));
     }
 
     // Parallel slots
     {
         int n_parallel = server_runtime.n_parallel;
-        if (ImGui::SliderInt("Parallel Slots", &n_parallel, 1, 16)) {
+        if (ImGui::SliderInt(TRF("settings.kv_cache.parallel_slots", "Parallel Slots"), &n_parallel, 1, 16)) {
             server_runtime.n_parallel = n_parallel;
             settings_modified_ = true;
         }
-        HelpMarker("Number of parallel processing slots (-np, --parallel)");
+        HelpMarker(TRF("settings.kv_cache.parallel_slots.tooltip", "Number of parallel processing slots (-np, --parallel)"));
     }
 
     // K-Cache type
@@ -810,11 +810,11 @@ void AdvancedSettingsDialog::render_server_runtime_tab() {
             }
         }
 
-        if (ImGui::Combo("K-Cache Type", &current_k_idx, cache_types, IM_ARRAYSIZE(cache_types))) {
+        if (ImGui::Combo(TRF("settings.kv_cache.k_cache_type", "K-Cache Type"), &current_k_idx, cache_types, IM_ARRAYSIZE(cache_types))) {
             server_runtime.cache_type_k = cache_types[current_k_idx];
             settings_modified_ = true;
         }
-        HelpMarker("Data type for K cache (-ctk, --cache-type-k). q8_0 recommended.");
+        HelpMarker(TRF("settings.kv_cache.k_cache_type.tooltip", "Data type for K cache (-ctk, --cache-type-k). q8_0 recommended."));
     }
 
     // V-Cache type
@@ -829,26 +829,26 @@ void AdvancedSettingsDialog::render_server_runtime_tab() {
             }
         }
 
-        if (ImGui::Combo("V-Cache Type", &current_v_idx, cache_types, IM_ARRAYSIZE(cache_types))) {
+        if (ImGui::Combo(TRF("settings.kv_cache.v_cache_type", "V-Cache Type"), &current_v_idx, cache_types, IM_ARRAYSIZE(cache_types))) {
             server_runtime.cache_type_v = cache_types[current_v_idx];
             settings_modified_ = true;
         }
-        HelpMarker("Data type for V cache (-ctv, --cache-type-v). q8_0 recommended.");
+        HelpMarker(TRF("settings.kv_cache.v_cache_type.tooltip", "Data type for V cache (-ctv, --cache-type-v). q8_0 recommended."));
     }
 
     // Cache reuse
     {
         int cache_reuse = server_runtime.cache_reuse;
-        if (ImGui::SliderInt("Cache Reuse (min tokens)", &cache_reuse, 0, 4096)) {
+        if (ImGui::SliderInt(TRF("settings.kv_cache.cache_reuse", "Cache Reuse (min tokens)"), &cache_reuse, 0, 4096)) {
             server_runtime.cache_reuse = cache_reuse;
             settings_modified_ = true;
         }
-        HelpMarker("Minimum chunk size for KV-cache reuse (--cache-reuse). 0 = disabled.");
+        HelpMarker(TRF("settings.kv_cache.cache_reuse.tooltip", "Minimum chunk size for KV-cache reuse (--cache-reuse). 0 = disabled."));
     }
 
     // Info box
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "KV-Cache Info:");
+    ImGui::TextColored(ImVec4(0.0f, 1.0f, 1.0f, 1.0f), "%s", TRF("settings.kv_cache.info.title", "KV-Cache Info:"));
     
     float model_size_b = 7.0f;
     int ctx_size = 4096;
@@ -863,13 +863,13 @@ void AdvancedSettingsDialog::render_server_runtime_tab() {
         (model_size_b * 4.0f * quant_factor * ctx_size) / (1024.0f * 1024.0f)
     );
     
-    ImGui::BulletText("Estimated KV-cache size (7B, ctx=4096): ~%zu MB per slot", estimated_size_mb);
-    ImGui::BulletText("Total for %d slots: ~%zu MB", server_runtime.n_parallel, estimated_size_mb * server_runtime.n_parallel);
-    ImGui::BulletText("Cache types: K=%s, V=%s", server_runtime.cache_type_k.c_str(), server_runtime.cache_type_v.c_str());
+    ImGui::BulletText(TRF("settings.kv_cache.info.estimated_size", "Estimated KV-cache size (7B, ctx=4096): ~%zu MB per slot"), estimated_size_mb);
+    ImGui::BulletText(TRF("settings.kv_cache.info.total_size", "Total for %d slots: ~%zu MB"), server_runtime.n_parallel, estimated_size_mb * server_runtime.n_parallel);
+    ImGui::BulletText(TRF("settings.kv_cache.info.cache_types", "Cache types: K=%s, V=%s"), server_runtime.cache_type_k.c_str(), server_runtime.cache_type_v.c_str());
 }
 
 void AdvancedSettingsDialog::render_grammar_tab() {
-    ImGui::Text("Grammar Settings");
+    ImGui::Text("%s", TRF("settings.section.grammar", "Grammar Settings"));
 
     auto& grammar = settings_.grammar();
 
@@ -877,21 +877,21 @@ void AdvancedSettingsDialog::render_grammar_tab() {
     strncpy(grammar_buf, grammar.grammar_file.c_str(), sizeof(grammar_buf) - 1);
     grammar_buf[sizeof(grammar_buf) - 1] = '\0';
 
-    if (ImGui::InputText("Grammar File", grammar_buf, sizeof(grammar_buf))) {
+    if (ImGui::InputText(TR("performance.grammar_file"), grammar_buf, sizeof(grammar_buf))) {
         grammar.grammar_file = grammar_buf;
         settings_modified_ = true;
     }
     InputTextContextMenu();
 
     ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Reasoning Format");
-    ImGui::Text("Reasoning format for models with chain-of-thought output (e.g., DeepSeek-R1)");
+    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TRF("settings.grammar.reasoning_format_title", "Reasoning Format"));
+    ImGui::Text("%s", TR("grammar.reasoning_desc"));
 
     // Reasoning format
-    const char* reasoning_modes[] = { "None (disabled)", "Deepseek" };
+    const char* reasoning_modes[] = { TRF("settings.grammar.reasoning_none", "None (disabled)"), "Deepseek" };
     int current_mode = (grammar.reasoning_format == llama_gui::core::GrammarSettings::ReasoningFormat::Deepseek) ? 1 : 0;
 
-    if (ImGui::Combo("Reasoning Format", &current_mode, reasoning_modes, 2)) {
+    if (ImGui::Combo(TR("grammar.reasoning_format"), &current_mode, reasoning_modes, 2)) {
         if (current_mode == 0) {
             grammar.set_reasoning_format("none");
         } else {
@@ -900,87 +900,89 @@ void AdvancedSettingsDialog::render_grammar_tab() {
         settings_modified_ = true;
     }
     ImGui::SameLine();
-    HelpMarker("Disable reasoning to prevent model from generating thinking tokens. This significantly speeds up generation for DeepSeek-R1 models.");
+    HelpMarker(TRF("settings.grammar.reasoning_help", "Disable reasoning to prevent model from generating thinking tokens. This significantly speeds up generation for DeepSeek-R1 models."));
 
     // Reasoning budget
     {
         int budget = grammar.reasoning_budget;
-        if (ImGui::SliderInt("Reasoning Budget (tokens)", &budget, -1, 16384)) {
+        if (ImGui::SliderInt(TR("grammar.reasoning_budget"), &budget, -1, 16384)) {
             grammar.reasoning_budget = budget;
             settings_modified_ = true;
         }
         ImGui::SameLine();
-        HelpMarker("Maximum tokens for reasoning (-1 = unlimited). Only used when reasoning format is enabled.");
+        HelpMarker(TRF("settings.grammar.reasoning_budget_help", "Maximum tokens for reasoning (-1 = unlimited). Only used when reasoning format is enabled."));
     }
 
     // Display current status
     ImGui::Separator();
     if (grammar.uses_reasoning()) {
-        ImGui::BulletText("Reasoning: ENABLED (%s, budget=%d)",
+        ImGui::BulletText("%s (%s, %s=%d)",
+                          TRF("settings.grammar.reasoning_enabled", "Reasoning: ENABLED"),
                           grammar.get_reasoning_format_string().c_str(),
+                          TRF("settings.grammar.reasoning_budget_label", "budget"),
                           grammar.reasoning_budget);
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f), "Warning: Reasoning mode will significantly increase generation time!");
+        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f), "%s", TRF("settings.grammar.reasoning_warning", "Warning: Reasoning mode will significantly increase generation time!"));
     } else {
-        ImGui::BulletText("Reasoning: DISABLED (fast generation)");
+        ImGui::BulletText("%s", TRF("settings.grammar.reasoning_disabled", "Reasoning: DISABLED (fast generation)"));
     }
 }
 
 void AdvancedSettingsDialog::render_control_vectors_tab() {
-    ImGui::Text("Control Vectors Settings");
-    ImGui::TextDisabled("Control vectors for steering model behavior");
+    ImGui::Text("%s", TRF("settings.section.control_vectors", "Control Vectors Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.control_vectors.desc", "Control vectors for steering model behavior"));
 }
 
 void AdvancedSettingsDialog::render_logging_tab() {
-    ImGui::Text("Logging Settings");
+    ImGui::Text("%s", TRF("settings.section.logging", "Logging Settings"));
     
     auto& perf = settings_.performance();
     
-    if (ImGui::Checkbox("Enable Logging", &perf.enable_logging)) {
+    if (ImGui::Checkbox(TR("performance.enable_logging"), &perf.enable_logging)) {
         settings_modified_ = true;
     }
     
-    if (ImGui::Checkbox("Log to File", &perf.log_to_file)) {
+    if (ImGui::Checkbox(TR("performance.log_to_file"), &perf.log_to_file)) {
         settings_modified_ = true;
     }
 }
 
 void AdvancedSettingsDialog::render_performance_tab() {
-    ImGui::Text("Performance Settings");
+    ImGui::Text("%s", TRF("settings.section.performance", "Performance Settings"));
     
     auto& perf = settings_.performance();
     
-    if (ImGui::Checkbox("V-Sync", &perf.enable_vsync)) {
+    if (ImGui::Checkbox(TR("performance.enable_vsync"), &perf.enable_vsync)) {
         settings_modified_ = true;
     }
     
-    if (ImGui::SliderInt("Target FPS", &perf.target_fps, 15, 144)) {
+    if (ImGui::SliderInt(TR("performance.target_fps"), &perf.target_fps, 15, 144)) {
         settings_modified_ = true;
     }
     
-    if (ImGui::Checkbox("Show Performance Overlay", &perf.show_performance_overlay)) {
+    if (ImGui::Checkbox(TR("settings.ui.performance_overlay"), &perf.show_performance_overlay)) {
         settings_modified_ = true;
     }
 }
 
 void AdvancedSettingsDialog::render_advanced_tab() {
-    ImGui::Text("Advanced Settings");
-    ImGui::TextDisabled("Low-level llama.cpp parameters");
+    ImGui::Text("%s", TRF("settings.section.advanced", "Advanced Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.advanced.desc", "Low-level llama.cpp parameters"));
 }
 
 void AdvancedSettingsDialog::render_output_tab() {
-    ImGui::Text("Output Settings");
+    ImGui::Text("%s", TRF("settings.section.output", "Output Settings"));
     
     auto& output = settings_.output();
     
-    if (ImGui::InputInt("Max Tokens", &output.n_predict)) {
+    if (ImGui::InputInt(TR("context.max_predict"), &output.n_predict)) {
         settings_modified_ = true;
     }
-    HelpMarker("Maximum number of tokens to predict");
+    HelpMarker(TRF("settings.output.max_tokens.help", "Maximum number of tokens to predict"));
 }
 
 void AdvancedSettingsDialog::render_tensor_override_tab() {
-    ImGui::Text("Tensor Override Settings");
-    ImGui::TextDisabled("Override tensor split across GPUs");
+    ImGui::Text("%s", TRF("settings.section.tensor_override", "Tensor Override Settings"));
+    ImGui::TextDisabled("%s", TRF("settings.tensor_override.desc", "Override tensor split across GPUs"));
 }
 
 void AdvancedSettingsDialog::save_settings() {
@@ -988,22 +990,22 @@ void AdvancedSettingsDialog::save_settings() {
     
     if (!settings_.get_current_profile_name().empty()) {
         if (settings_.save_profile(settings_.get_current_profile_name())) {
-            status_message_ = "Settings saved";
+            status_message_ = TRF("settings.status.saved", "Settings saved");
         } else {
-            status_message_ = "Failed to save";
+            status_message_ = TRF("settings.status.failed_to_save", "Failed to save");
         }
     }
 }
 
 void AdvancedSettingsDialog::apply_settings() {
     std::cout << "AdvancedSettingsDialog: Applying settings" << std::endl;
-    status_message_ = "Settings applied";
+    status_message_ = TRF("settings.status.applied", "Settings applied");
 }
 
 void AdvancedSettingsDialog::reset_settings() {
     std::cout << "AdvancedSettingsDialog: Resetting settings" << std::endl;
     settings_.reset_to_defaults();
-    status_message_ = "Settings reset to defaults";
+    status_message_ = TRF("settings.status.reset", "Settings reset to defaults");
 }
 
 void AdvancedSettingsDialog::cancel_settings() {

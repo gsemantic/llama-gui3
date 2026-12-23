@@ -12,6 +12,7 @@
 
 #include "../include/ui/cloud_services_dialog.h"
 #include "../include/ui/input_text_context_menu.h"
+#include "../include/ui/localization_manager.h"
 #include "../include/core/env_manager.h"
 #include "../include/core/model_catalog.h"
 #include "../include/core/net_utils.h"
@@ -139,7 +140,7 @@ void CloudServicesDialog::render_model_registry() {
         registry_selected_ = -1;
     }
 
-    if (ImGui::Checkbox("Маршрутизация включена##registry_enabled",
+    if (ImGui::Checkbox(TR("cloud.registry.enabled"),
                         &routing_edit_.enabled)) {
         changed = true;
     }
@@ -150,7 +151,7 @@ void CloudServicesDialog::render_model_registry() {
     }
 
     ImGui::SetNextItemWidth(260.0f);
-    if (ImGui::BeginCombo("Провайдер реестра##registry_provider",
+    if (ImGui::BeginCombo(TR("cloud.registry.provider_combo"),
                           registry_provider_.empty()
                               ? "(не выбран)"
                               : registry_provider_.c_str())) {
@@ -176,11 +177,11 @@ void CloudServicesDialog::render_model_registry() {
     }
 
     ImGui::SameLine();
-    ImGui::RadioButton("Текст##registry_text", &registry_mode_, 0);
+    ImGui::RadioButton(TR("cloud.registry.text"), &registry_mode_, 0);
     ImGui::SameLine();
-    ImGui::RadioButton("Изображения##registry_image", &registry_mode_, 1);
+    ImGui::RadioButton(TR("cloud.registry.image"), &registry_mode_, 1);
     ImGui::SameLine();
-    ImGui::TextDisabled("(настройки выбранной модели — справа)");
+    ImGui::TextDisabled("%s", TR("cloud.registry.hint_right"));
 
     /* Список моделей провайдера загружается в «Подключении», но нужен
      * именно здесь: без него вкладка «Изображения» выглядит пустой. */
@@ -241,7 +242,7 @@ void CloudServicesDialog::render_model_registry() {
         ImGui::Separator();
     }
 
-    if (ImGui::CollapsingHeader("Провайдеры и ключи##registry_providers")) {
+    if (ImGui::CollapsingHeader(TR("cloud.registry.providers_header"))) {
         render_registry_providers();
     }
 
@@ -250,7 +251,7 @@ void CloudServicesDialog::render_model_registry() {
      * Размер сохраняется в imgui.ini, правый столбец занимает остаток. */
     ImGui::BeginChild("##registry_list", ImVec2(260.0f, 360.0f),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
-    if (ImGui::Button("+ Добавить модель##registry_add")) {
+    if (ImGui::Button(TR("cloud.registry.add_model"))) {
         add_model_kind_ = registry_mode_;
         add_model_provider_ = -1;
         for (int i = 0; i < static_cast<int>(routing_edit_.providers.size()); ++i) {
@@ -277,8 +278,8 @@ void CloudServicesDialog::render_model_registry() {
     if (registry_mode_ == 1) {
         ImGui::BeginDisabled(checking_);
         if (ImGui::SmallButton(checking_
-                                  ? "Проверка..."
-                                  : "Проверить image-модели...##registry_check_image")) {
+                                  ? TR("general.loading")
+                                  : TR("cloud.check_image.title"))) {
             show_image_check_confirm_ = true;
         }
         ImGui::EndDisabled();
@@ -291,7 +292,7 @@ void CloudServicesDialog::render_model_registry() {
     ImGui::Separator();
 
     if (visible.empty()) {
-        ImGui::TextDisabled("Нет настроенных моделей этого вида");
+        ImGui::TextDisabled("%s", TR("cloud.registry.no_models"));
     }
     for (int idx : visible) {
         const auto& model = routing_edit_.models[idx];
@@ -387,12 +388,12 @@ void CloudServicesDialog::render_model_registry() {
     /* Сервисные настройки изображений (каталог, лимит, таймаут) не
      * принадлежат выбранной модели, поэтому живут отдельно от деталей. */
     if (registry_mode_ == 1 &&
-        ImGui::CollapsingHeader("Сервис изображений##registry_image_service",
+        ImGui::CollapsingHeader(TR("cloud.registry.image_service"),
                                 ImGuiTreeNodeFlags_DefaultOpen)) {
         render_image_service_settings();
     }
 
-    if (ImGui::CollapsingHeader("Роли##registry_roles")) {
+    if (ImGui::CollapsingHeader(TR("cloud.registry.roles"))) {
         render_registry_roles();
     }
 
@@ -402,7 +403,7 @@ void CloudServicesDialog::render_model_registry() {
 }
 
 void CloudServicesDialog::render_registry_providers() {
-    if (ImGui::Button("+ Добавить провайдера##registry_add_provider")) {
+    if (ImGui::Button(TR("cloud.registry.add_provider"))) {
         provider_dialog_index_ = -1;
         provider_dialog_name_[0] = '\0';
         provider_dialog_endpoint_[0] = '\0';
@@ -415,7 +416,7 @@ void CloudServicesDialog::render_registry_providers() {
         show_provider_popup_ = true;
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("(endpoint и ключ; модели добавляются отдельно)");
+    ImGui::TextDisabled("%s", TR("cloud.registry.provider_hint"));
 
     /* Мост из вкладки «Подключение»: провайдер, с которым уже работают,
      * не нужно вводить заново. */
@@ -423,7 +424,7 @@ void CloudServicesDialog::render_registry_providers() {
     if (!connection_name.empty() && endpoint_url_buf_[0] != '\0' &&
         !provider_exists(routing_edit_, connection_name)) {
         ImGui::SameLine();
-        if (ImGui::SmallButton("Взять из «Подключения»")) {
+        if (ImGui::SmallButton(TR("cloud.registry.from_connection"))) {
             core::RoutingProvider provider;
             provider.name = connection_name;
             provider.endpoint_url = endpoint_url_buf_;
@@ -448,7 +449,7 @@ void CloudServicesDialog::render_registry_providers() {
     {
         const std::string local_provider_name = "Local llama-server";
         ImGui::SameLine();
-        if (ImGui::SmallButton("+ Локальная модель")) {
+        if (ImGui::SmallButton(TR("cloud.registry.local_model"))) {
             auto provider_it = std::find_if(
                 routing_edit_.providers.begin(), routing_edit_.providers.end(),
                 [&](const core::RoutingProvider& p) {
@@ -499,7 +500,7 @@ void CloudServicesDialog::render_registry_providers() {
     ImGui::Separator();
 
     if (routing_edit_.providers.empty()) {
-        ImGui::TextDisabled("Нет провайдеров");
+        ImGui::TextDisabled("%s", TR("cloud.registry.no_providers"));
         return;
     }
 
@@ -524,7 +525,7 @@ void CloudServicesDialog::render_registry_providers() {
                                       : provider.endpoint_url.c_str());
 
         ImGui::SameLine();
-        if (ImGui::SmallButton("Изменить##rp_edit")) {
+        if (ImGui::SmallButton(TR("cloud.registry.edit_provider"))) {
             provider_dialog_index_ = i;
             std::strncpy(provider_dialog_name_, provider.name.c_str(),
                          sizeof(provider_dialog_name_) - 1);
@@ -548,7 +549,7 @@ void CloudServicesDialog::render_registry_providers() {
 
         ImGui::SameLine();
         ImGui::BeginDisabled(references > 0);
-        if (ImGui::SmallButton("Удалить##rp_delete")) {
+        if (ImGui::SmallButton(TR("cloud.registry.delete_provider"))) {
             delete_registry_provider_index_ = i;
             show_delete_registry_provider_popup_ = true;
         }
@@ -568,7 +569,7 @@ void CloudServicesDialog::render_registry_providers() {
 void CloudServicesDialog::render_registry_model_details() {
     if (registry_selected_ < 0 ||
         registry_selected_ >= static_cast<int>(routing_edit_.models.size())) {
-        ImGui::TextDisabled("Выберите модель слева");
+        ImGui::TextDisabled("%s", TR("cloud.registry.select_model"));
         return;
     }
 
@@ -592,7 +593,7 @@ void CloudServicesDialog::render_registry_model_details() {
     changed |= text_field("Имя##rm_name", model.name);
     changed |= text_field("Id у провайдера##rm_model_id", model.model_id);
 
-    if (ImGui::BeginCombo("Провайдер##rm_provider",
+    if (ImGui::BeginCombo(TR("cloud.registry.provider_combo_item"),
                           model.provider.empty() ? "(не выбран)"
                                                  : model.provider.c_str())) {
         for (const auto& provider : routing_edit_.providers) {
@@ -612,7 +613,7 @@ void CloudServicesDialog::render_registry_model_details() {
     }
 
     if (model.kind == "image") {
-        if (ImGui::InputDouble("Цена за изображение##rm_price_image",
+        if (ImGui::InputDouble(TR("cloud.registry.price_per_image"),
                                &model.price_per_image, 0.01, 0.1, "%.4f")) {
             if (model.price_per_image < -1.0) model.price_per_image = -1.0;
             changed = true;
@@ -658,41 +659,41 @@ void CloudServicesDialog::render_registry_model_details() {
                 "включает маршрутизацию и генерацию изображений.");
         }
     } else {
-        if (ImGui::InputInt("Контекст##rm_context", &model.context)) changed = true;
-        if (ImGui::InputInt("Максимум вывода##rm_max_output",
+        if (ImGui::InputInt(TR("cloud.registry.context"), &model.context)) changed = true;
+        if (ImGui::InputInt(TR("cloud.registry.max_output"),
                             &model.max_output)) {
             changed = true;
         }
-        changed |= ImGui::Checkbox("Tools##rm_tools", &model.tools);
+        changed |= ImGui::Checkbox(TR("cloud.registry.tools"), &model.tools);
         ImGui::SameLine();
-        changed |= ImGui::Checkbox("Vision##rm_vision", &model.vision);
+        changed |= ImGui::Checkbox(TR("cloud.registry.vision"), &model.vision);
         ImGui::SameLine();
-        changed |= ImGui::Checkbox("Reasoning##rm_reasoning", &model.reasoning);
+        changed |= ImGui::Checkbox(TR("cloud.registry.reasoning"), &model.reasoning);
 
-        if (ImGui::InputDouble("Цена входа / 1M##rm_price_in",
+        if (ImGui::InputDouble(TR("cloud.registry.price_in"),
                                &model.price_in_per_1m, 0.01, 0.1, "%.4f")) {
             if (model.price_in_per_1m < -1.0) model.price_in_per_1m = -1.0;
             changed = true;
         }
-        if (ImGui::InputDouble("Цена выхода / 1M##rm_price_out",
+        if (ImGui::InputDouble(TR("cloud.registry.price_out"),
                                &model.price_out_per_1m, 0.01, 0.1, "%.4f")) {
             if (model.price_out_per_1m < -1.0) model.price_out_per_1m = -1.0;
             changed = true;
         }
-        ImGui::TextDisabled("-1 = из models.dev, 0 = явно бесплатно");
+        ImGui::TextDisabled("%s", TR("cloud.registry.price_hint"));
     }
 
-    ImGui::SeparatorText("Роли, использующие модель");
+    ImGui::SeparatorText(TR("cloud.registry.roles_using"));
     bool any_role = false;
     for (const auto& role : routing_edit_.roles) {
         if (role.model != model.name) continue;
         any_role = true;
         ImGui::BulletText("%s", role.name.c_str());
     }
-    if (!any_role) ImGui::TextDisabled("Нет ролей");
+    if (!any_role) ImGui::TextDisabled("%s", TR("cloud.registry.no_roles"));
 
     ImGui::Separator();
-    if (ImGui::Button("Удалить модель##rm_delete")) {
+    if (ImGui::Button(TR("cloud.registry.delete_model"))) {
         routing_edit_.models.erase(routing_edit_.models.begin() +
                                    registry_selected_);
         registry_selected_ = -1;
@@ -718,11 +719,11 @@ void CloudServicesDialog::render_image_service_settings() {
     bool changed = false;
     ImGui::TextDisabled(
         "Провайдер/модель/цена берутся из роли image, если она задана.");
-    changed |= ImGui::Checkbox("Включить генерацию##img_enabled",
+    changed |= ImGui::Checkbox(TR("cloud.registry.enable_gen"),
                                &image_edit_.enabled);
-    changed |= text_field("Каталог вывода##img_out", image_edit_.output_dir);
+    changed |= text_field(TR("cloud.registry.output_dir"), image_edit_.output_dir);
     ImGui::SameLine();
-    if (ImGui::Button("...##img_browse") && directory_browse_callback_) {
+    if (ImGui::Button(TR("cloud.registry.browse")) && directory_browse_callback_) {
         directory_browse_callback_([this](const std::string& path) {
             if (path.empty()) return;
             image_edit_.output_dir = path;
@@ -730,20 +731,20 @@ void CloudServicesDialog::render_image_service_settings() {
         });
     }
     if (image_edit_.output_dir.empty()) {
-        ImGui::TextDisabled("Пусто: <каталог данных>/images");
+        ImGui::TextDisabled("%s", TR("cloud.registry.empty_dir_hint"));
     }
-    if (ImGui::InputInt("Таймаут, мс##img_timeout", &image_edit_.timeout_ms)) {
+    if (ImGui::InputInt(TR("cloud.registry.timeout_ms"), &image_edit_.timeout_ms)) {
         if (image_edit_.timeout_ms < 1000) image_edit_.timeout_ms = 1000;
         changed = true;
     }
-    if (ImGui::InputDouble("Цена по умолчанию##img_price",
+    if (ImGui::InputDouble(TR("cloud.registry.default_price"),
                            &image_edit_.price_per_image, 0.01, 0.1, "%.4f")) {
         if (image_edit_.price_per_image < -1.0) {
             image_edit_.price_per_image = -1.0;
         }
         changed = true;
     }
-    if (ImGui::InputDouble("Лимит за сессию##img_budget",
+    if (ImGui::InputDouble(TR("cloud.registry.session_budget"),
                            &image_edit_.max_cost_per_session, 0.01, 0.1,
                            "%.2f")) {
         if (image_edit_.max_cost_per_session < 0.0) {
@@ -751,7 +752,7 @@ void CloudServicesDialog::render_image_service_settings() {
         }
         changed = true;
     }
-    changed |= ImGui::Checkbox("Запрещать при неизвестной цене##img_req",
+    changed |= ImGui::Checkbox(TR("cloud.registry.require_known_price"),
                                &image_edit_.require_known_price);
 
     if (changed) settings_modified_ = true;
@@ -771,7 +772,7 @@ void CloudServicesDialog::render_registry_roles() {
     };
 
     bool changed = false;
-    if (ImGui::Button("+ Роль##registry_add_role")) {
+    if (ImGui::Button(TR("cloud.registry.add_role"))) {
         core::RoutingRole role;
         int n = static_cast<int>(routing_edit_.roles.size()) + 1;
         std::string name = "role-" + std::to_string(n);
@@ -793,7 +794,7 @@ void CloudServicesDialog::render_registry_roles() {
     ImGui::SetNextItemWidth(220.0f);
     const std::string default_role =
         routing_edit_.default_role.empty() ? "session" : routing_edit_.default_role;
-    if (ImGui::BeginCombo("Роль по умолчанию##registry_default_role",
+    if (ImGui::BeginCombo(TR("cloud.registry.default_role"),
                           default_role.c_str())) {
         for (const auto& role : routing_edit_.roles) {
             const bool selected = role.name == routing_edit_.default_role;
@@ -827,7 +828,7 @@ void CloudServicesDialog::render_registry_roles() {
         ImGui::Separator();
         changed |= text_field("Имя##rr_name", role.name);
 
-        if (ImGui::BeginCombo("Модель##rr_model",
+        if (ImGui::BeginCombo(TR("cloud.registry.model_combo"),
                               role.model.empty() ? "(не выбрана)"
                                                  : role.model.c_str())) {
             const bool role_is_image = role.name == "image";
@@ -862,7 +863,7 @@ void CloudServicesDialog::render_registry_roles() {
             }
         }
 
-        if (ImGui::SmallButton("Удалить##rr_delete")) {
+        if (ImGui::SmallButton(TR("cloud.registry.delete_role"))) {
             routing_edit_.roles.erase(
                 routing_edit_.roles.begin() + static_cast<std::ptrdiff_t>(i));
             ImGui::PopID();
@@ -899,7 +900,7 @@ void CloudServicesDialog::render_image_route_status() {
             if (provider.name != image_model->provider) continue;
             const std::string endpoint =
                 core::normalize_api_base_url(provider.endpoint_url);
-            ImGui::TextDisabled("Endpoint: %s/images/generations",
+            ImGui::TextDisabled(TR("cloud.registry.endpoint_format"),
                                 endpoint.c_str());
             ImGui::SameLine();
             const std::string key = core::EnvManager::read_key(
@@ -909,7 +910,7 @@ void CloudServicesDialog::render_image_route_status() {
                                    "(ключ %s не задан)",
                                    provider.api_key_env.c_str());
             } else {
-                ImGui::TextDisabled("(ключ %s задан)",
+                ImGui::TextDisabled(TR("cloud.registry.key_set"),
                                     provider.api_key_env.c_str());
             }
             break;
@@ -925,7 +926,7 @@ void CloudServicesDialog::render_image_route_status() {
     }
 
     ImGui::SameLine();
-    if (ImGui::Checkbox("Генерация включена##registry_img_enabled",
+    if (ImGui::Checkbox(TR("cloud.registry.gen_enabled"),
                         &image_edit_.enabled)) {
         settings_modified_ = true;
     }
@@ -943,25 +944,25 @@ void CloudServicesDialog::render_image_route_status() {
 void CloudServicesDialog::render_registry_dialogs() {
     // ---------------------------------------------------------------- провайдер
     if (show_provider_popup_) {
-        ImGui::OpenPopup("Провайдер##registry_provider_popup");
+        ImGui::OpenPopup(TR("cloud.registry.provider_combo"));
         show_provider_popup_ = false;
     }
-    if (ImGui::BeginPopupModal("Провайдер##registry_provider_popup", nullptr,
+    if (ImGui::BeginPopupModal(TR("cloud.registry.provider_combo"), nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
         const bool editing =
             provider_dialog_index_ >= 0 &&
             provider_dialog_index_ <
                 static_cast<int>(routing_edit_.providers.size());
-        ImGui::TextUnformatted(editing ? "Изменить провайдера" : "Новый провайдер");
+        ImGui::TextUnformatted(editing ? TR("cloud.add_provider.title_edit") : TR("cloud.add_provider.title_new"));
         ImGui::TextDisabled(
             "Endpoint и API-ключ. Ключ сохраняется в profiles/.env.");
         ImGui::Separator();
 
         const auto& presets = get_presets();
-        ImGui::Text("Пресет:");
+        ImGui::Text(TR("cloud.add_provider.preset"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
-        const char* preset_preview = "Выберите готовый endpoint...";
+        const char* preset_preview = TR("cloud.add_provider.preset_placeholder");
         if (provider_dialog_preset_ >= 0 &&
             provider_dialog_preset_ < static_cast<int>(presets.size())) {
             preset_preview = presets[provider_dialog_preset_].name;
@@ -984,21 +985,21 @@ void CloudServicesDialog::render_registry_dialogs() {
             ImGui::EndCombo();
         }
 
-        ImGui::Text("Имя:");
+        ImGui::Text(TR("cloud.add_provider.name"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##reg_provider_name", provider_dialog_name_,
                          sizeof(provider_dialog_name_));
         InputTextContextMenu();
 
-        ImGui::Text("Endpoint:");
+        ImGui::Text(TR("cloud.add_provider.endpoint"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##reg_provider_endpoint", provider_dialog_endpoint_,
                          sizeof(provider_dialog_endpoint_));
         InputTextContextMenu();
 
-        ImGui::Text("API Key:");
+        ImGui::Text(TR("cloud.add_provider.api_key"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(270.0f);
         ImGui::InputText(
@@ -1013,7 +1014,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             provider_dialog_show_key_ = !provider_dialog_show_key_;
         }
 
-        ImGui::Text("Таймаут, мс:");
+        ImGui::Text(TR("cloud.add_provider.timeout"));
         ImGui::SameLine(140);
         ImGui::SetNextItemWidth(160.0f);
         if (ImGui::InputInt("##reg_provider_timeout",
@@ -1029,7 +1030,7 @@ void CloudServicesDialog::render_registry_dialogs() {
         }
 
         ImGui::Separator();
-        if (ImGui::Button("Сохранить", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_save"), ImVec2(120.0f, 0.0f))) {
             const std::string name = trim_copy(provider_dialog_name_);
             const std::string endpoint =
                 core::normalize_provider_endpoint(provider_dialog_endpoint_);
@@ -1082,7 +1083,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_cancel"), ImVec2(120.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1090,10 +1091,10 @@ void CloudServicesDialog::render_registry_dialogs() {
 
     // -------------------------------------------------------- удаление провайдера
     if (show_delete_registry_provider_popup_) {
-        ImGui::OpenPopup("Удалить провайдера##registry_delete_provider");
+        ImGui::OpenPopup(TR("cloud.registry.delete_provider_popup"));
         show_delete_registry_provider_popup_ = false;
     }
-    if (ImGui::BeginPopupModal("Удалить провайдера##registry_delete_provider",
+    if (ImGui::BeginPopupModal(TR("cloud.registry.delete_provider_popup"),
                                nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const bool valid =
             delete_registry_provider_index_ >= 0 &&
@@ -1106,7 +1107,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             for (const auto& model : routing_edit_.models) {
                 if (model.provider == provider.name) ++references;
             }
-            ImGui::Text("Удалить провайдера «%s»?", provider.name.c_str());
+            ImGui::Text(TR("cloud.registry.delete_provider_msg"), provider.name.c_str());
             ImGui::TextDisabled("%s", provider.endpoint_url.c_str());
             if (references > 0) {
                 ImGui::TextColored(
@@ -1117,7 +1118,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             }
             ImGui::Separator();
             ImGui::BeginDisabled(references > 0);
-            if (ImGui::Button("Удалить", ImVec2(120.0f, 0.0f))) {
+            if (ImGui::Button(TR("cloud.registry.btn_delete"), ImVec2(120.0f, 0.0f))) {
                 if (registry_provider_ == provider.name) {
                     registry_provider_.clear();
                     registry_selected_ = -1;
@@ -1132,9 +1133,9 @@ void CloudServicesDialog::render_registry_dialogs() {
             ImGui::EndDisabled();
             ImGui::SameLine();
         } else {
-            ImGui::TextDisabled("Провайдер уже удалён.");
+            ImGui::TextDisabled("%s", TR("cloud.registry.already_deleted"));
         }
-        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_cancel"), ImVec2(120.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1142,22 +1143,22 @@ void CloudServicesDialog::render_registry_dialogs() {
 
     // -------------------------------------------------------------- новая модель
     if (show_add_model_popup_) {
-        ImGui::OpenPopup("Добавить модель##registry_model_popup");
+        ImGui::OpenPopup(TR("cloud.add_model.title"));
         show_add_model_popup_ = false;
     }
-    if (ImGui::BeginPopupModal("Добавить модель##registry_model_popup", nullptr,
+    if (ImGui::BeginPopupModal(TR("cloud.add_model.title"), nullptr,
                                ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Новая модель");
+        ImGui::TextUnformatted(TR("cloud.add_model.title"));
         ImGui::TextDisabled(
             "Модель принадлежит провайдеру; роли ссылаются на неё по имени.");
         ImGui::Separator();
 
-        ImGui::RadioButton("Текстовая##add_model_kind_text", &add_model_kind_, 0);
+        ImGui::RadioButton(TR("cloud.add_model.text"), &add_model_kind_, 0);
         ImGui::SameLine();
-        ImGui::RadioButton("Изображение##add_model_kind_image",
+        ImGui::RadioButton(TR("cloud.add_model.image"),
                            &add_model_kind_, 1);
 
-        ImGui::Text("Провайдер:");
+        ImGui::Text(TR("cloud.add_model.provider"));
         ImGui::SameLine(160);
         ImGui::SetNextItemWidth(320.0f);
         const char* provider_preview = "(не выбран)";
@@ -1185,7 +1186,7 @@ void CloudServicesDialog::render_registry_dialogs() {
                 "Сначала добавьте провайдера в разделе «Провайдеры и ключи».");
         }
 
-        ImGui::Text("Id модели:");
+        ImGui::Text(TR("cloud.add_model.model_id"));
         ImGui::SameLine(160);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##add_model_id", add_model_id_buf_,
@@ -1210,7 +1211,7 @@ void CloudServicesDialog::render_registry_dialogs() {
                 "Среди загруженных моделей нет подходящих для вида «%s».",
                 add_model_kind_ == 1 ? "изображение" : "текст");
         } else {
-            ImGui::Text("Из списка (%d):", matching_loaded);
+            ImGui::Text(TR("cloud.add_model.from_list"), matching_loaded);
             ImGui::SameLine(160);
             ImGui::SetNextItemWidth(320.0f);
             if (ImGui::BeginCombo("##add_model_id_pick",
@@ -1242,7 +1243,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             }
         }
 
-        ImGui::Text("Имя (логическое):");
+        ImGui::Text(TR("cloud.add_model.logical_name"));
         ImGui::SameLine(160);
         ImGui::SetNextItemWidth(320.0f);
         ImGui::InputText("##add_model_name", add_model_name_buf_,
@@ -1274,7 +1275,7 @@ void CloudServicesDialog::render_registry_dialogs() {
         }
 
         ImGui::Separator();
-        if (ImGui::Button("Добавить", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_model.btn_add"), ImVec2(120.0f, 0.0f))) {
             const std::string id = trim_copy(add_model_id_buf_);
             if (add_model_provider_ < 0 ||
                 add_model_provider_ >=
@@ -1334,7 +1335,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_cancel"), ImVec2(120.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1342,7 +1343,7 @@ void CloudServicesDialog::render_registry_dialogs() {
 
     // ------------------------------------------ проверка image-моделей
     if (show_image_check_confirm_) {
-        ImGui::OpenPopup("Проверка image-моделей##registry_check_image");
+        ImGui::OpenPopup(TR("cloud.check_image.title"));
         show_image_check_confirm_ = false;
     }
     if (ImGui::BeginPopupModal("Проверка image-моделей##registry_check_image",
@@ -1362,7 +1363,7 @@ void CloudServicesDialog::render_registry_dialogs() {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(120.0f, 0.0f))) {
+        if (ImGui::Button(TR("cloud.add_provider.btn_cancel"), ImVec2(120.0f, 0.0f))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

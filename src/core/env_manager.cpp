@@ -205,6 +205,10 @@ std::string EnvManager::cloud_provider_api_key_name(const std::string& provider_
         provider_lower.find("alibaba token plan") != std::string::npos ||
         provider_lower.find("alibaba-token-plan") != std::string::npos ||
         url_lower.find("token-plan.ap-southeast-1.maas.aliyuncs.com") != std::string::npos;
+    bool is_beam_ai =
+        provider_lower.find("beam ai") != std::string::npos ||
+        provider_lower.find("beam.ai") != std::string::npos ||
+        url_lower.find("beam.ai") != std::string::npos;
 
     if (is_opencode_zen) {
         return "OPENCODE_ZEN_API_KEY";
@@ -226,6 +230,9 @@ std::string EnvManager::cloud_provider_api_key_name(const std::string& provider_
     }
     if (is_qwen) {
         return "QWEN_API_KEY";
+    }
+    if (is_beam_ai) {
+        return "BEAM_AI_API_KEY";
     }
 
     // Custom-провайдер, сохранённый под своим именем, получает собственный слот

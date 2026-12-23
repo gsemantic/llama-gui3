@@ -1,5 +1,6 @@
 #include "../include/ui/llama_bench_dialog.h"
 #include "../include/bench/bench_common.h"
+#include "../include/ui/localization_manager.h"
 #include "../include/bench/profile_adapter.h"
 #include "../include/core/config_manager.h"
 #include "../include/core/server_manager.h"
@@ -247,7 +248,7 @@ void LlamaBenchDialog::render() {
     }
 
     // Вкладки
-    const char* tabs[] = { "Run Benchmark", "Compare Profiles", "Results", "History" };
+    const char* tabs[] = { TR("bench.tab_run"), TR("bench.tab_compare"), TR("bench.tab_results"), TR("bench.tab_history") };
 
     ImGui::BeginTabBar("##LlamaBenchTabs");
 
@@ -283,7 +284,9 @@ void LlamaBenchDialog::render() {
     ImGui::Spacing();
 
     ImGui::BeginGroup();
-    ImGui::TextDisabled("Status: %s", pimpl_->current_status.empty() ? "Ready" : pimpl_->current_status.c_str());
+    ImGui::TextDisabled("%s", TR("bench.status"));
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", pimpl_->current_status.empty() ? TR("general.ready") : pimpl_->current_status.c_str());
     ImGui::EndGroup();
 
     ImGui::SameLine();
@@ -291,7 +294,7 @@ void LlamaBenchDialog::render() {
     ImGui::SameLine();
 
     ImGui::BeginGroup();
-    ImGui::TextDisabled("Profiles: %zu", pimpl_->available_profiles.size());
+    ImGui::TextDisabled(TR("bench.profiles"), pimpl_->available_profiles.size());
     ImGui::EndGroup();
 
     ImGui::SameLine();
@@ -299,21 +302,21 @@ void LlamaBenchDialog::render() {
     ImGui::SameLine();
 
     ImGui::BeginGroup();
-    ImGui::TextDisabled("Results: %zu", pimpl_->bench_module.getResults().getTotalResults());
+    ImGui::TextDisabled(TR("bench.results"), pimpl_->bench_module.getResults().getTotalResults());
     ImGui::EndGroup();
 
     ImGui::End();
 
     // Модальное окно ошибки
     if (pimpl_->show_error_modal) {
-        ImGui::OpenPopup("Error");
+        ImGui::OpenPopup(TR("bench.error_title"));
         pimpl_->show_error_modal = false;
     }
 
-    if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Error: %s", pimpl_->error_message.c_str());
+    if (ImGui::BeginPopupModal(TR("bench.error_title"), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text(TR("bench.error_msg"), pimpl_->error_message.c_str());
         ImGui::Separator();
-        if (ImGui::Button("OK", ImVec2(120, 0))) {
+        if (ImGui::Button(TR("bench.btn_ok"), ImVec2(120, 0))) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

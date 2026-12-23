@@ -95,25 +95,26 @@ void RagSettingsDialog::render() {
         ImGui::Separator();
 
         // URL сервера эмбеддингов (llama-server /v1/embeddings)
-        ImGui::Text("URL сервера эмбеддингов (llama-server)");
+        ImGui::Text(TR("rag_settings.embedding_server_url"));
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         ImGui::InputText("##embedding_server_url", embedding_server_url_buffer_, sizeof(embedding_server_url_buffer_));
         InputTextContextMenu();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("HTTP endpoint llama-server с моделью эмбеддингов.\n"
-                              "Пример: http://localhost:8083\n"
-                              "Запросы будут идти на <URL>/v1/embeddings.\n"
-                              "Рекомендуется granite-embedding-107m-multilingual (384-dim).\n"
-                              "Пусто = встроенный сервер запускается автоматически.\n"
-                              "После смены сервера нужно переиндексировать профили!");
+            ImGui::SetTooltip(TRF("rag_settings.embedding_server_url.tooltip",
+                "HTTP endpoint of llama-server with an embedding model.\n"
+                "Example: http://localhost:8083\n"
+                "Requests go to <URL>/v1/embeddings.\n"
+                "Recommended: granite-embedding-107m-multilingual (384-dim).\n"
+                "Empty = built-in server starts automatically.\n"
+                "Re-index profiles after changing the server!"));
         }
 
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Text("Embedding Proxy (OpenAI-compatible)");
+        ImGui::Text(TR("rag_settings.embedding_proxy"));
         ImGui::Spacing();
 
-        ImGui::Checkbox("Enable Embedding Proxy", &enable_embedding_proxy_);
+        ImGui::Checkbox(TR("rag_settings.enable_embedding_proxy"), &enable_embedding_proxy_);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Launch a local HTTP proxy server that exposes an\n"
                               "OpenAI-compatible /v1/embeddings endpoint.\n"
@@ -123,7 +124,7 @@ void RagSettingsDialog::render() {
 
         if (enable_embedding_proxy_) {
             ImGui::SetNextItemWidth(200);
-            ImGui::InputInt("Proxy Port", &embedding_proxy_port_, 1, 10);
+            ImGui::InputInt(TR("rag_settings.proxy_port"), &embedding_proxy_port_, 1, 10);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Port for the embedding proxy server.\n"
                                   "Default: 8082. Cloud models connect to\n"
@@ -131,7 +132,7 @@ void RagSettingsDialog::render() {
             }
 
             // Show connection info
-            ImGui::TextDisabled("Endpoint: http://localhost:%d/v1/embeddings", embedding_proxy_port_);
+            ImGui::TextDisabled("%s", TR("rag_settings.endpoint_display"));
         }
 
         ImGui::Spacing();
@@ -164,25 +165,25 @@ void RagSettingsDialog::render() {
         }
 
         // Количество результатов поиска RAG
-        ImGui::SliderInt("Количество результатов поиска (k)", &search_k_, 1, 20);
+        ImGui::SliderInt(TR("rag_settings.search_k"), &search_k_, 1, 20);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Количество фрагментов документов для поиска в RAG. Меньшее значение (1-2) ускоряет обработку и снижает размер контекста. Большее значение (5-10) повышает точность и охват документа, но увеличивает время генерации. Для больших документов рекомендуется k=5-10.");
         }
 
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Text("MMR (Maximal Marginal Relevance)");
+        ImGui::Text(TR("rag_settings.mmr_title"));
         ImGui::Spacing();
 
         // Включение MMR
-        ImGui::Checkbox("Включить MMR для разнообразия", &enable_mmr_);
+        ImGui::Checkbox(TR("rag_settings.enable_mmr"), &enable_mmr_);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("MMR выбирает разнообразные результаты, избегая дублирования информации. Полезно для больших документов с повторяющимися темами.");
         }
 
         // MMR Lambda (только если MMR включен)
         if (enable_mmr_) {
-            ImGui::SliderFloat("MMR Lambda (λ)", &mmr_lambda_, 0.0f, 1.0f, "%.2f");
+            ImGui::SliderFloat(TR("rag_settings.mmr_lambda"), &mmr_lambda_, 0.0f, 1.0f, "%.2f");
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Баланс между релевантностью и разнообразием:\n"
                                   "λ = 0.0 - только релевантность (как без MMR)\n"
@@ -193,18 +194,18 @@ void RagSettingsDialog::render() {
 
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Text("Гибридный поиск (Vector + BM25)");
+        ImGui::Text(TR("rag_settings.hybrid_search_title"));
         ImGui::Spacing();
 
         // Включение гибридного поиска
-        ImGui::Checkbox("Включить гибридный поиск", &enable_hybrid_search_);
+        ImGui::Checkbox(TR("rag_settings.enable_hybrid_search"), &enable_hybrid_search_);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Гибридный поиск сочетает векторный поиск (семантический) с полнотекстовым поиском BM25.\nЭто улучшает точность поиска, особенно для специфичных терминов и имён собственных.");
         }
 
         // Вес ключевого слова (только если гибридный поиск включен)
         if (enable_hybrid_search_) {
-            ImGui::SliderFloat("Вес ключевого слова (BM25)", &keyword_boost_weight_, 0.0f, 5.0f, "%.1f");
+            ImGui::SliderFloat(TR("rag_settings.keyword_weight"), &keyword_boost_weight_, 0.0f, 5.0f, "%.1f");
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Баланс между векторным и полнотекстовым поиском:\n"
                                   "0.0 - только векторный поиск\n"
@@ -214,7 +215,7 @@ void RagSettingsDialog::render() {
             }
 
             ImGui::Spacing();
-            ImGui::Checkbox("Расширение запроса (транслитерация)", &enable_query_expansion_);
+            ImGui::Checkbox(TR("rag_settings.enable_query_expansion"), &enable_query_expansion_);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Автоматически добавляет транслитерированные варианты запроса.\nПолезно для поиска русскоязычных терминов в англоязычных документах и наоборот.\nПример: 'машинное обучение' → ['машинное обучение', 'mashinnoe obuchenie']");
             }
@@ -222,11 +223,11 @@ void RagSettingsDialog::render() {
 
         ImGui::Spacing();
         ImGui::Separator();
-        ImGui::Text("Глубокий анализ документа (Map-Reduce)");
+        ImGui::Text(TR("rag_settings.deep_analysis_title"));
         ImGui::Spacing();
 
         // Выбор режима глубокого анализа
-        ImGui::Text("Режим глубокого анализа:");
+        ImGui::Text(TR("rag_settings.deep_analysis_mode"));
         static std::string mode_disabled = "Отключен (обычный RAG поиск)";
         static std::string mode_mapreduce = "Map-Reduce (рекомендуется для полных ответов)";
         static std::string mode_iterative = "Итеративный (последовательный обход)";
@@ -253,44 +254,44 @@ void RagSettingsDialog::render() {
         if (deep_analysis_mode_ != 0) {
             ImGui::Spacing();
             ImGui::Separator();
-            ImGui::Text("Параметры глубокого анализа:");
+            ImGui::Text(TR("rag_settings.deep_analysis_params"));
 
-            ImGui::SliderInt("Чанков в батче", &deep_analysis_chunks_per_batch_, 5, 30);
+            ImGui::SliderInt(TR("rag_settings.chunks_per_batch"), &deep_analysis_chunks_per_batch_, 5, 30);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Количество чанков в одной итерации (батче).\n"
                                   "Меньшее значение = больше итераций, но меньше риск превысить контекст.\n"
                                   "Большее значение = быстрее, но требует больше контекста.");
             }
 
-            ImGui::SliderInt("Максимум итераций", &deep_analysis_max_iterations_, 10, 200);
+            ImGui::SliderInt(TR("rag_settings.max_iterations"), &deep_analysis_max_iterations_, 10, 200);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Максимальное количество итераций обработки.\n"
                                   "Ограничивает время выполнения для очень больших документов.");
             }
 
-            ImGui::Checkbox("Прогрессивное суммирование", &deep_analysis_enable_progressive_summary_);
+            ImGui::Checkbox(TR("rag_settings.progressive_summary"), &deep_analysis_enable_progressive_summary_);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Построение итогового ответа через последовательное объединение промежуточных резюме.\n"
                                   "Рекомендуется для связности финального ответа.");
             }
 
-            ImGui::SliderInt("Чанков для финального синтеза", &deep_analysis_final_synthesis_chunks_, 10, 100);
+            ImGui::SliderInt(TR("rag_settings.chunks_for_synthesis"), &deep_analysis_final_synthesis_chunks_, 10, 100);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Количество промежуточных резюме для финального синтеза.\n"
                                   "Влияет на полноту и связность итогового ответа.");
             }
 
             ImGui::Separator();
-            ImGui::Text("Настройки контекста:");
+            ImGui::Text(TR("rag_settings.context_settings"));
 
-            ImGui::Checkbox("Авто-увеличение контекста сервера", &deep_analysis_auto_adjust_context_size_);
+            ImGui::Checkbox(TR("rag_settings.auto_context"), &deep_analysis_auto_adjust_context_size_);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Автоматически увеличивает n_ctx сервера при запуске глубокого анализа.\n"
                                   "Рекомендуется для обработки больших документов.");
             }
 
             if (deep_analysis_auto_adjust_context_size_) {
-                ImGui::SliderInt("Целевой размер контекста", &deep_analysis_target_context_size_, 4096, 32768);
+                ImGui::SliderInt(TR("rag_settings.target_context_size"), &deep_analysis_target_context_size_, 4096, 32768);
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Целевой размер контекста сервера (n_ctx).\n"
                                       "4096 = ~15-20 чанков за раз\n"
@@ -338,10 +339,10 @@ void RagSettingsDialog::render() {
         ImGui::Separator();
 
         // === Настройки бесшовного расширения контекста ===
-        ImGui::Text("Бесшовное расширение контекста");
+        ImGui::Text(TR("rag_settings.context_extension"));
         ImGui::Separator();
 
-        ImGui::Checkbox("Включить расширение контекста", &enable_context_extension_);
+        ImGui::Checkbox(TR("rag_settings.enable_context_extension"), &enable_context_extension_);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Автоматически сжимает старые сообщения диалога\n"
                               "при приближении к лимиту контекста модели.\n"
@@ -349,7 +350,7 @@ void RagSettingsDialog::render() {
         }
 
         if (enable_context_extension_) {
-            ImGui::SliderInt("Порог сжатия (%)", &context_compression_threshold_, 70, 95);
+            ImGui::SliderInt(TR("rag_settings.compression_threshold"), &context_compression_threshold_, 70, 95);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Процент заполнения контекста для начала сжатия.\n"
                                   "70% = сжимать рано (больше деталей)\n"
@@ -357,7 +358,7 @@ void RagSettingsDialog::render() {
                                   "95% = сжимать только в экстренных случаях");
             }
 
-            ImGui::SliderInt("Сохранять последних сообщений", &keep_recent_messages_, 2, 10);
+            ImGui::SliderInt(TR("rag_settings.keep_recent"), &keep_recent_messages_, 2, 10);
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Количество последних сообщений, которые не суммаризируются.\n"
                                   "2 = агрессивное сжатие (много деталей в резюме)\n"

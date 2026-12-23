@@ -77,6 +77,12 @@ void MainWindow::render_status_bar() {
                     agent.display_name.empty() ? "Agent" : agent.display_name.c_str());
             }
         } else {
+            /* Tim Coder: когда агент не busy, его метрики stale — старые
+             * токены от прошлой сессии не показываем. Сброс происходит в
+             * send_message_to_agent(), и метрики обновляются через
+             * update_performance_metrics_from_agent() только при busy. */
+            const bool stale_agent_metrics = tim_coder_mode && !agent.busy;
+            if (!stale_agent_metrics) {
             const auto& m = chat_interface_->get_performance_metrics();
             if (m.is_measuring) {
                 ImGui::SameLine();
@@ -105,6 +111,7 @@ void MainWindow::render_status_bar() {
                         m.context_used);
                 }
             }
+            } // !stale_agent_metrics
         }
     }
 

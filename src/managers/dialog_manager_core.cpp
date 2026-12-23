@@ -1,4 +1,5 @@
 #include "dialog_manager.h"
+#include "../include/ui/localization_manager.h"
 #include <algorithm>
 #include <iostream>
 #include <sstream>
@@ -286,14 +287,14 @@ void DialogManager::renderInputDialog(Dialog& dialog) {
         ImGuiInputTextFlags flags = dialog.input_password ? ImGuiInputTextFlags_Password : 0;
         ImGui::InputText("##input", dialog.input_buf, sizeof(dialog.input_buf), flags);
         ImGui::Separator();
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("dialog.input.ok"))) {
             dialog.input_text = dialog.input_buf;
             if (dialog.input_callback) dialog.input_callback(dialog.input_text);
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("dialog.input.cancel"))) {
             if (dialog.input_callback) dialog.input_callback("");
             dialog.visible = false;
             ImGui::CloseCurrentPopup();

@@ -78,8 +78,7 @@
         "locked_providers": [
             "kilo gateway",
             "yenisei",
-            "agnes",
-            "SubQ"
+            "agnes"
         ],
         "max_output_tokens": 1024,
         "model_id": "reflection/beam-contributor",
@@ -95,24 +94,29 @@
                 "provider_name": "kilo gateway"
             },
             {
-                "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
-                "id": "@cf/qwen/qwen3.8-27b",
-                "provider_name": "cloudflare"
+                "endpoint_url": "https://api.yenisei.ru/v1",
+                "id": "yenisei-max",
+                "provider_name": "yenisei"
+            },
+            {
+                "endpoint_url": "https://api.orcarouter.ai/v1",
+                "id": "z-ai/glm-5.3-flash-free",
+                "provider_name": "orcarouter.ai/"
+            },
+            {
+                "endpoint_url": "https://api.orcarouter.ai/v1",
+                "id": "deepseek/deepseek-v4.1-flash-1214-free",
+                "provider_name": "orcarouter.ai/"
             },
             {
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-                "id": "deepseek-v4.1-flash-1214",
+                "id": "glm-5.4",
                 "provider_name": "Qwen (DashScope)"
             },
             {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-2.5-flash",
-                "provider_name": "agnes"
-            },
-            {
-                "endpoint_url": "https://api.kilo.ai/api/gateway",
-                "id": "prime-intellect/intellect-4:free",
-                "provider_name": "kilo gateway"
+                "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
+                "id": "@cf/qwen/qwen3.8-27b",
+                "provider_name": "cloudflare"
             },
             {
                 "endpoint_url": "https://api.yenisei.ru/v1",
@@ -120,24 +124,19 @@
                 "provider_name": "yenisei"
             },
             {
-                "endpoint_url": "https://apihub.agnes-ai.com/v1",
-                "id": "agnes-3.0-flash",
-                "provider_name": "agnes"
+                "endpoint_url": "https://opencode.ai/zen/v1",
+                "id": "iceman-free",
+                "provider_name": "OpenCode Zen"
             },
             {
-                "endpoint_url": "https://freemodel.in/v1",
-                "id": "grok-4.7",
-                "provider_name": "freemodel"
+                "endpoint_url": "https://api.particle.ai/v1",
+                "id": "z-ai/glm-5.3-flash",
+                "provider_name": "particle"
             },
             {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "yenisei-mana",
-                "provider_name": "yenisei"
-            },
-            {
-                "endpoint_url": "https://api.yenisei.ru/v1",
-                "id": "yenisei-max",
-                "provider_name": "yenisei"
+                "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "id": "deepseek-v4.1-flash-1214",
+                "provider_name": "Qwen (DashScope)"
             }
         ],
         "saved_providers": [
@@ -186,21 +185,21 @@
                 "use_tor": false
             },
             {
-                "endpoint_url": "https://api.subq.ai/v1/",
-                "max_output_tokens": 1024,
-                "model_id": "",
-                "name": "SubQ",
-                "socks5_proxy_host": "127.0.0.1:9050",
-                "temperature": -1.0,
-                "timeout_ms": 120000,
-                "top_p": -1.0,
-                "use_tor": false
-            },
-            {
                 "endpoint_url": "https://api.cloudflare.com/client/v4/accounts/c252a7fb4a0d6bffd3f1c62c1077c5a7/ai/v1",
                 "max_output_tokens": 0,
                 "model_id": "",
                 "name": "cloudflare",
+                "socks5_proxy_host": "127.0.0.1:9050",
+                "temperature": -1.0,
+                "timeout_ms": 300000,
+                "top_p": -1.0,
+                "use_tor": false
+            },
+            {
+                "endpoint_url": "https://api.orcarouter.ai/v1",
+                "max_output_tokens": 0,
+                "model_id": "",
+                "name": "orcarouter.ai/",
                 "socks5_proxy_host": "127.0.0.1:9050",
                 "temperature": -1.0,
                 "timeout_ms": 300000,
@@ -329,16 +328,16 @@
     },
     "model_performance": {
         "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf": {
-            "avg_context_used": 40,
-            "avg_response_time_ms": 1364.24,
-            "avg_tokens_generated": 118,
-            "avg_tokens_per_second": 35.76,
-            "first_used": "Mon Dec 21 17:55:31 2026",
-            "last_used": "Mon Dec 21 18:29:55 2026",
+            "avg_context_used": 37,
+            "avg_response_time_ms": 1105.03,
+            "avg_tokens_generated": 97,
+            "avg_tokens_per_second": 28.97,
+            "first_used": "Wed Dec 23 18:01:02 2026",
+            "last_used": "Wed Dec 23 18:01:02 2026",
             "model_name": "granite-3.1-3b-a800m-instruct-Q4_K_M",
             "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
             "total_context": 4096,
-            "total_generations": 6
+            "total_generations": 8
         }
     },
     "model_routing": {
@@ -554,6 +553,90 @@
                 "reasoning": false,
                 "tools": true,
                 "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "z-ai/glm-5.3-flash",
+                "name": "z-ai/glm-5.3-flash",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "particle",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "iceman-free",
+                "name": "iceman-free",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "OpenCode Zen",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "glm-5.4",
+                "name": "glm-5.4",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "Qwen (DashScope)",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "deepseek/deepseek-v4.1-flash-1214-free",
+                "name": "deepseek/deepseek-v4.1-flash-1214-free",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "orcarouter.ai/",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "z-ai/glm-5.3-flash-free",
+                "name": "z-ai/glm-5.3-flash-free",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "orcarouter.ai/",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
+            },
+            {
+                "context": 0,
+                "kind": "text",
+                "max_output": 0,
+                "model_id": "yenisei-max",
+                "name": "yenisei-max",
+                "price_in_per_1m": -1.0,
+                "price_out_per_1m": -1.0,
+                "price_per_image": -1.0,
+                "provider": "yenisei",
+                "reasoning": false,
+                "tools": true,
+                "vision": false
             }
         ],
         "providers": [
@@ -598,6 +681,24 @@
                 "endpoint_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
                 "name": "Qwen (DashScope)",
                 "timeout_ms": 120000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_PARTICLE",
+                "endpoint_url": "https://api.particle.ai/v1",
+                "name": "particle",
+                "timeout_ms": 300000
+            },
+            {
+                "api_key_env": "OPENCODE_ZEN_API_KEY",
+                "endpoint_url": "https://opencode.ai/zen/v1",
+                "name": "OpenCode Zen",
+                "timeout_ms": 120000
+            },
+            {
+                "api_key_env": "CUSTOM_CLOUD_API_KEY_ORCAROUTERAI",
+                "endpoint_url": "https://api.orcarouter.ai/v1",
+                "name": "orcarouter.ai/",
+                "timeout_ms": 300000
             }
         ],
         "roles": [

@@ -1,5 +1,6 @@
 #include "dialog_manager.h"
 #include "../external/imgui/imgui.h"
+#include "../include/ui/localization_manager.h"
 
 namespace llama_gui {
 namespace ui {
@@ -11,7 +12,7 @@ void DialogManager::renderHelpDialog(Dialog& dialog) {
             dialog.popup_opened = true;
         }
         if (ImGui::BeginPopupModal(dialog.title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Llama GUI - Chat Interface for Language Models");
+        ImGui::Text(TR("dialog.help.title"));
         ImGui::Separator();
         ImGui::Text("Version: 1.0.0");
         ImGui::Text("Build: Development");
@@ -19,13 +20,13 @@ void DialogManager::renderHelpDialog(Dialog& dialog) {
         ImGui::Text("This application provides a modern chat interface");
         ImGui::Text("for interacting with language models.");
         ImGui::Separator();
-        ImGui::Text("Features:");
-        ImGui::BulletText("Multiple conversation management");
-        ImGui::BulletText("Model selection and configuration");
-        ImGui::BulletText("Export/import conversations");
-        ImGui::BulletText("Customizable interface");
+        ImGui::Text(TR("dialog.about.features"));
+        ImGui::BulletText(TR("dialog.help.feature_conversations"));
+        ImGui::BulletText(TR("dialog.help.feature_models"));
+        ImGui::BulletText(TR("dialog.help.feature_export"));
+        ImGui::BulletText(TR("dialog.help.feature_customize"));
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -52,7 +53,7 @@ void DialogManager::renderAboutDialog(Dialog& dialog) {
         ImGui::Text("Built with performance and usability in mind.");
         ImGui::Separator();
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -69,25 +70,25 @@ void DialogManager::renderKeyboardShortcutsDialog(Dialog& dialog) {
             dialog.popup_opened = true;
         }
         if (ImGui::BeginPopupModal(dialog.title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Keyboard Shortcuts");
+        ImGui::Text(TR("dialog.shortcuts.title"));
         ImGui::Separator();
 
         // Список горячих клавиш
-        ImGui::Text("File Operations:");
-        ImGui::BulletText("Ctrl+N - New Chat");
-        ImGui::BulletText("Ctrl+O - Open File");
-        ImGui::BulletText("Ctrl+S - Save File");
-        ImGui::BulletText("Alt+F4 - Exit");
+        ImGui::Text(TR("dialog.shortcuts.file_ops"));
+        ImGui::BulletText(TR("dialog.shortcuts.ctrl_n"));
+        ImGui::BulletText(TR("dialog.shortcuts.ctrl_o"));
+        ImGui::BulletText(TR("dialog.shortcuts.ctrl_s"));
+        ImGui::BulletText(TR("dialog.shortcuts.alt_f4"));
 
-        ImGui::Text("Edit Operations:");
-        ImGui::BulletText("Ctrl+, - Open Settings");
+        ImGui::Text(TR("dialog.shortcuts.edit_ops"));
+        ImGui::BulletText(TR("dialog.shortcuts.ctrl_comma"));
 
-        ImGui::Text("Chat Operations:");
-        ImGui::BulletText("Enter - Send Message");
-        ImGui::BulletText("Shift+Enter - New Line");
-        ImGui::BulletText("Escape - Clear Input");
+        ImGui::Text(TR("dialog.shortcuts.chat_ops"));
+        ImGui::BulletText(TR("dialog.shortcuts.enter_send"));
+        ImGui::BulletText(TR("dialog.shortcuts.shift_enter"));
+        ImGui::BulletText(TR("dialog.shortcuts.escape_clear"));
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -104,17 +105,17 @@ void DialogManager::renderServerStatusDialog(Dialog& dialog) {
             dialog.popup_opened = true;
         }
         if (ImGui::BeginPopupModal(dialog.title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Server Status");
+        ImGui::Text(TR("dialog.server_status.title"));
         ImGui::Separator();
         ImGui::TextWrapped(dialog.message.c_str());
 
         if (!dialog.details.empty()) {
             ImGui::Separator();
-            ImGui::Text("Details:");
+            ImGui::Text(TR("dialog.server_status.details"));
             ImGui::TextWrapped(dialog.details.c_str());
         }
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -172,7 +173,7 @@ void DialogManager::renderInfoDialog(Dialog& dialog) {
             ImGui::TextWrapped(dialog.details.c_str());
         }
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -189,16 +190,16 @@ void DialogManager::renderErrorDialog(Dialog& dialog) {
             dialog.popup_opened = true;
         }
         if (ImGui::BeginPopupModal(dialog.title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "Error:");
+        ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "%s", TR("general.error"));
         ImGui::TextWrapped(dialog.message.c_str());
 
         if (!dialog.details.empty()) {
             ImGui::Separator();
-            ImGui::Text("Details:");
+            ImGui::Text(TR("dialog.server_status.details"));
             ImGui::TextWrapped(dialog.details.c_str());
         }
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -216,19 +217,19 @@ void DialogManager::renderFileDialog(Dialog& dialog) {
             dialog.popup_opened = true;
         }
         if (ImGui::BeginPopupModal(dialog.title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("File Dialog (Placeholder)");
-        ImGui::Text("This is a simplified file dialog.");
-        ImGui::Text("In a full implementation, this would show:");
-        ImGui::BulletText("File browser");
-        ImGui::BulletText("Filter options");
-        ImGui::BulletText("Path navigation");
+        ImGui::Text(TR("dialog.file.title"));
+        ImGui::Text(TR("dialog.file.placeholder"));
+        ImGui::Text(TR("dialog.file.would_show"));
+        ImGui::BulletText(TR("dialog.file.file_browser"));
+        ImGui::BulletText(TR("dialog.file.filter_options"));
+        ImGui::BulletText(TR("dialog.file.path_navigation"));
 
-        if (ImGui::Button("OK")) {
+        if (ImGui::Button(TR("button.ok"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("button.cancel"))) {
             dialog.visible = false;
             ImGui::CloseCurrentPopup();
         }
@@ -241,8 +242,8 @@ void DialogManager::renderFileDialog(Dialog& dialog) {
 void DialogManager::renderDocumentationDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("Documentation dialog - TODO: Implement");
-        if (ImGui::Button("Close")) {
+        ImGui::TextWrapped(TRF("dialog.documentation.placeholder", "Documentation dialog - TODO: Implement"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }
@@ -253,9 +254,9 @@ void DialogManager::renderDocumentationDialog(Dialog& dialog) {
 void DialogManager::renderAboutDevsDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Llama GUI - About Developers");
-        ImGui::TextWrapped("Developed by the Llama GUI team");
-        if (ImGui::Button("Close")) {
+        ImGui::Text(TRF("dialog.about_devs.title", "Llama GUI - About Developers"));
+        ImGui::TextWrapped(TRF("dialog.about_devs.team", "Developed by the Llama GUI team"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }
@@ -266,8 +267,8 @@ void DialogManager::renderAboutDevsDialog(Dialog& dialog) {
 void DialogManager::renderAuditLogDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("Audit Log dialog - TODO: Implement");
-        if (ImGui::Button("Close")) {
+        ImGui::TextWrapped(TRF("dialog.audit_log.placeholder", "Audit Log dialog - TODO: Implement"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }
@@ -278,8 +279,8 @@ void DialogManager::renderAuditLogDialog(Dialog& dialog) {
 void DialogManager::renderConsoleDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("Console dialog - TODO: Implement");
-        if (ImGui::Button("Close")) {
+        ImGui::TextWrapped(TRF("dialog.console.placeholder", "Console dialog - TODO: Implement"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }
@@ -290,8 +291,8 @@ void DialogManager::renderConsoleDialog(Dialog& dialog) {
 void DialogManager::renderCheckUpdatesDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextWrapped("Check Updates dialog - TODO: Implement");
-        if (ImGui::Button("Close")) {
+        ImGui::TextWrapped(TRF("dialog.check_updates.placeholder", "Check Updates dialog - TODO: Implement"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }
@@ -302,8 +303,8 @@ void DialogManager::renderCheckUpdatesDialog(Dialog& dialog) {
 void DialogManager::renderMetricsDialog(Dialog& dialog) {
 #ifdef USE_IMGUI
     if (ImGui::Begin(dialog.title.c_str(), &dialog.visible, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Metrics dialog - TODO: Implement");
-        if (ImGui::Button("Close")) {
+        ImGui::Text(TRF("dialog.metrics.placeholder", "Metrics dialog - TODO: Implement"));
+        if (ImGui::Button(TR("button.close"))) {
             dialog.visible = false;
         }
     }

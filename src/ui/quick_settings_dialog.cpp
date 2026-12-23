@@ -28,13 +28,15 @@ void QuickSettingsDialog::HelpMarker(const std::string& desc) {
 void QuickSettingsDialog::render() {
     if (!show_dialog_) return;
 
+    // Используем стабильный ID для попапа, чтобы OpenPopup и BeginPopupModal
+    // всегда ссылались на одно и то же окно, независимо от языка.
     ImGui::OpenPopup("Quick Settings");
 
     if (ImGui::BeginPopupModal("Quick Settings", &show_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
         
         // Заголовок
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Quick Settings");
-        ImGui::TextDisabled("Frequently used settings");
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "%s", TR("settings.quick"));
+        ImGui::TextDisabled("%s", TR("settings.frequently_used"));
         ImGui::Separator();
 
         if (ImGui::BeginTabBar("QuickSettingsTabs")) {
@@ -42,7 +44,7 @@ void QuickSettingsDialog::render() {
             // =========================================================================
             // Server Tab
             // =========================================================================
-            if (ImGui::BeginTabItem("Server")) {
+            if (ImGui::BeginTabItem(TR("settings.tab.server"))) {
                 render_server_tab();
                 ImGui::EndTabItem();
             }
@@ -50,7 +52,7 @@ void QuickSettingsDialog::render() {
             // =========================================================================
             // Chat Tab
             // =========================================================================
-            if (ImGui::BeginTabItem("Chat")) {
+            if (ImGui::BeginTabItem(TR("settings.tab.chat"))) {
                 render_chat_tab();
                 ImGui::EndTabItem();
             }
@@ -58,7 +60,7 @@ void QuickSettingsDialog::render() {
             // =========================================================================
             // Models Tab
             // =========================================================================
-            if (ImGui::BeginTabItem("Models")) {
+            if (ImGui::BeginTabItem(TR("settings.tab.models"))) {
                 render_models_tab();
                 ImGui::EndTabItem();
             }
@@ -66,7 +68,7 @@ void QuickSettingsDialog::render() {
             // =========================================================================
             // UI Tab
             // =========================================================================
-            if (ImGui::BeginTabItem("UI")) {
+            if (ImGui::BeginTabItem(TR("settings.tab.ui"))) {
                 render_ui_tab();
                 ImGui::EndTabItem();
             }
@@ -77,7 +79,7 @@ void QuickSettingsDialog::render() {
         ImGui::Separator();
 
         // Кнопки управления
-        if (ImGui::Button("Save")) {
+        if (ImGui::Button(TR("button.save"))) {
             save_settings();
             if (theme_applied_callback_) {
                 theme_applied_callback_();
@@ -85,18 +87,18 @@ void QuickSettingsDialog::render() {
             hide();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Apply")) {
+        if (ImGui::Button(TR("button.apply"))) {
             apply_settings();
             if (theme_applied_callback_) {
                 theme_applied_callback_();
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Reset")) {
+        if (ImGui::Button(TR("button.reset"))) {
             reset_settings();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("button.cancel"))) {
             cancel_settings();
         }
 
@@ -111,7 +113,7 @@ void QuickSettingsDialog::render() {
 }
 
 void QuickSettingsDialog::render_server_tab() {
-    ImGui::Text("Server Configuration");
+    ImGui::Text("%s", TR("quick.server_config"));
     ImGui::Separator();
 
     auto& server = settings_.server();
@@ -120,14 +122,14 @@ void QuickSettingsDialog::render_server_tab() {
     strncpy(host_buf, server.host.c_str(), sizeof(host_buf) - 1);
     host_buf[sizeof(host_buf) - 1] = '\0';
 
-    if (ImGui::InputText("Host", host_buf, sizeof(host_buf))) {
+    if (ImGui::InputText(TR("quick.host"), host_buf, sizeof(host_buf))) {
         server.host = host_buf;
         settings_modified_ = true;
     }
     InputTextContextMenu();
 
     int port = server.port;
-    if (ImGui::InputInt("Port", &port)) {
+    if (ImGui::InputInt(TR("server.port"), &port)) {
         server.port = port;
         settings_modified_ = true;
     }
@@ -136,42 +138,42 @@ void QuickSettingsDialog::render_server_tab() {
 
     // API URL (read-only)
     std::string api_url = "http://" + server.host + ":" + std::to_string(server.port);
-    ImGui::Text("API URL: %s", api_url.c_str());
+    ImGui::Text(TR("quick.api_url"), api_url.c_str());
 
     ImGui::Separator();
 
     // Кнопки управления сервером
-    ImGui::Text("Server Control:");
-    if (ImGui::Button("Start Server")) {
+    ImGui::Text("%s", TR("quick.server_control"));
+    if (ImGui::Button(TR("quick.start_server"))) {
         std::cout << "QuickSettings: Start Server requested" << std::endl;
         if (start_server_callback_) start_server_callback_();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Stop Server")) {
+    if (ImGui::Button(TR("quick.stop_server"))) {
         std::cout << "QuickSettings: Stop Server requested" << std::endl;
         if (stop_server_callback_) stop_server_callback_();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Restart")) {
+    if (ImGui::Button(TR("quick.restart"))) {
         std::cout << "QuickSettings: Restart Server requested" << std::endl;
         if (restart_server_callback_) restart_server_callback_();
     }
 
     // Статус сервера
     ImGui::Separator();
-    ImGui::Text("Server Status: ");
+    ImGui::Text("%s", TR("quick.server_status"));
     ImGui::SameLine();
-    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.2f, 1.0f), "Stopped"); // Заглушка
+    ImGui::TextColored(ImVec4(0.8f, 0.8f, 0.2f, 1.0f), "%s", TR("server.stopped")); // Заглушка
 }
 
 void QuickSettingsDialog::render_chat_tab() {
-    ImGui::Text("Chat Configuration");
+    ImGui::Text("%s", TR("quick.chat_config"));
     ImGui::Separator();
 
     auto& chat = settings_.chat();
 
     // System Prompt (используется в Normal mode — напрямую в облако без агента)
-    ImGui::Text("System Prompt (Normal mode):");
+    ImGui::Text("%s", TR("system_prompt.title"));
     static char system_prompt_buf[1024];
     static bool sp_initialized = false;
     if (!sp_initialized) {
@@ -194,22 +196,22 @@ void QuickSettingsDialog::render_chat_tab() {
     ImGui::Separator();
 
     // Generation Parameters
-    ImGui::Text("Generation Parameters:");
+    ImGui::Text("%s", TR("quick.generation_params"));
     
-    if (ImGui::InputInt("Max Tokens", &chat.max_tokens)) {
+    if (ImGui::InputInt(TR("chat_config.temperature"), &chat.max_tokens)) {
         settings_modified_ = true;
     }
     HelpMarker("Maximum number of tokens to generate");
 
     float temp = chat.temperature;
-    if (ImGui::SliderFloat("Temperature", &temp, 0.0f, 2.0f, "%.2f")) {
+    if (ImGui::SliderFloat(TR("chat_config.temperature"), &temp, 0.0f, 2.0f, "%.2f")) {
         chat.temperature = temp;
         settings_modified_ = true;
     }
     HelpMarker("Higher values = more random, lower values = more deterministic");
 
     float top_p = chat.top_p;
-    if (ImGui::SliderFloat("Top P", &top_p, 0.0f, 1.0f, "%.2f")) {
+    if (ImGui::SliderFloat(TR("chat_config.top_p"), &top_p, 0.0f, 1.0f, "%.2f")) {
         chat.top_p = top_p;
         settings_modified_ = true;
     }
@@ -223,7 +225,7 @@ void QuickSettingsDialog::render_chat_tab() {
     HelpMarker("Consider only top K tokens");
 
     float repeat_penalty = chat.repeat_penalty;
-    if (ImGui::SliderFloat("Repeat Penalty", &repeat_penalty, 1.0f, 2.0f, "%.2f")) {
+    if (ImGui::SliderFloat(TR("chat_config.repeat_penalty"), &repeat_penalty, 1.0f, 2.0f, "%.2f")) {
         chat.repeat_penalty = repeat_penalty;
         settings_modified_ = true;
     }
@@ -232,28 +234,28 @@ void QuickSettingsDialog::render_chat_tab() {
     ImGui::Separator();
 
     // CPU Threads
-    if (ImGui::InputInt("CPU Threads", &chat.threads)) {
+    if (ImGui::InputInt(TR("batch.threads"), &chat.threads)) {
         settings_modified_ = true;
     }
     HelpMarker("Number of CPU threads to use");
 
     // Context Size
     int n_ctx = chat.n_ctx;
-    if (ImGui::InputInt("Context Size", &n_ctx)) {
+    if (ImGui::InputInt(TR("context.size"), &n_ctx)) {
         chat.n_ctx = n_ctx;
         settings_modified_ = true;
     }
     HelpMarker("Context window size (n_ctx)");
 
     // GPU Layers
-    if (ImGui::InputInt("GPU Layers", &chat.n_gpu_layers)) {
+    if (ImGui::InputInt(TR("gpu.gpu_layers"), &chat.n_gpu_layers)) {
         settings_modified_ = true;
     }
     HelpMarker("Number of layers to offload to GPU");
 }
 
 void QuickSettingsDialog::render_models_tab() {
-    ImGui::Text("Model Configuration");
+    ImGui::Text("%s", TR("quick.model_config"));
     ImGui::Separator();
 
     // Model path
@@ -262,13 +264,13 @@ void QuickSettingsDialog::render_models_tab() {
     strncpy(model_path_buf, model_path.c_str(), sizeof(model_path_buf) - 1);
     model_path_buf[sizeof(model_path_buf) - 1] = '\0';
 
-    if (ImGui::InputText("Model Path", model_path_buf, sizeof(model_path_buf))) {
+    if (ImGui::InputText(TR("quick.model_path"), model_path_buf, sizeof(model_path_buf))) {
         settings_.set_model_path(model_path_buf);
         settings_modified_ = true;
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    if (ImGui::Button("Browse...")) {
+    if (ImGui::Button(TR("button.browse"))) {
         if (browse_callback_) {
             browse_callback_([this](const std::string& path) {
                 if (!path.empty()) {
@@ -281,15 +283,15 @@ void QuickSettingsDialog::render_models_tab() {
         }
     }
     ImGui::SameLine();
-    if (ImGui::Button("Apply Model") && model_changed_callback_) {
+    if (ImGui::Button(TR("quick.restart")) && model_changed_callback_) {
         model_changed_callback_();
     }
 
     ImGui::Separator();
 
     // Model directory
-    ImGui::Text("Model Directory:");
-    if (ImGui::Button("Set Model Directory")) {
+    ImGui::Text("%s", TR("quick.model_directory"));
+    if (ImGui::Button(TR("quick.set_model_dir"))) {
         // TODO: Open directory dialog
         std::cout << "QuickSettings: Set model directory" << std::endl;
     }
@@ -302,7 +304,7 @@ void QuickSettingsDialog::render_models_tab() {
     strncpy(emb_model_buf, emb_model_path.c_str(), sizeof(emb_model_buf) - 1);
     emb_model_buf[sizeof(emb_model_buf) - 1] = '\0';
 
-    if (ImGui::InputText("Embedding Model (optional)", emb_model_buf, sizeof(emb_model_buf))) {
+    if (ImGui::InputText(TR("quick.embedding_model"), emb_model_buf, sizeof(emb_model_buf))) {
         settings_.set_embedding_model_path(emb_model_buf);
         settings_modified_ = true;
     }
@@ -310,13 +312,18 @@ void QuickSettingsDialog::render_models_tab() {
 }
 
 void QuickSettingsDialog::render_ui_tab() {
-    ImGui::Text("User Interface Settings");
+    ImGui::Text("%s", TR("quick.ui_settings"));
     ImGui::Separator();
 
     auto& display = settings_.display();
 
     // Theme
-    const char* themes[] = {"Dark", "Light", "Auto", "Blue Bottle"};
+    const char* themes[] = {
+        TRF("settings.ui.theme.dark", "Dark"),
+        TRF("settings.ui.theme.light", "Light"),
+        TRF("settings.ui.theme.auto", "Auto"),
+        TRF("settings.ui.theme.bluebottle", "Blue Bottle")
+    };
     int current_theme;
     switch (settings_.get_theme()) {
         case llama_gui::core::ThemeType::BlueBottle: current_theme = 3; break;
@@ -327,14 +334,14 @@ void QuickSettingsDialog::render_ui_tab() {
         default:                                       current_theme = 0; break;
     }
 
-    if (ImGui::Combo("Theme", &current_theme, themes, 4)) {
+    if (ImGui::Combo(TR("quick.theme"), &current_theme, themes, 4)) {
         settings_.set_theme(static_cast<llama_gui::core::ThemeType>(current_theme));
         settings_modified_ = true;
     }
 
     // Font size
     float font_size = display.font_size;
-    if (ImGui::SliderFloat("Font Size", &font_size, 10.0f, 24.0f, "%.1f")) {
+    if (ImGui::SliderFloat(TR("quick.font_size"), &font_size, 10.0f, 24.0f, "%.1f")) {
         display.font_size = font_size;
         settings_modified_ = true;
     }
@@ -342,34 +349,34 @@ void QuickSettingsDialog::render_ui_tab() {
     ImGui::Separator();
 
     // Window size
-    ImGui::Text("Window Size:");
+    ImGui::Text("%s", TR("quick.window_size"));
     int width = display.window_width;
     int height = display.window_height;
     
-    if (ImGui::InputInt("Width", &width)) {
+    if (ImGui::InputInt(TR("settings.ui.window.width"), &width)) {
         display.window_width = width;
         settings_modified_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::InputInt("Height", &height)) {
+    if (ImGui::InputInt(TR("settings.ui.window.height"), &height)) {
         display.window_height = height;
         settings_modified_ = true;
     }
 
-    if (ImGui::Checkbox("Maximized", &display.window_maximized)) {
+    if (ImGui::Checkbox(TR("quick.maximized"), &display.window_maximized)) {
         settings_modified_ = true;
     }
 
     ImGui::Separator();
 
     // Performance
-    if (ImGui::Checkbox("V-Sync", &settings_.performance().enable_vsync)) {
+    if (ImGui::Checkbox(TR("quick.vsync"), &settings_.performance().enable_vsync)) {
         settings_modified_ = true;
     }
     HelpMarker("Enable vertical sync");
 
     int target_fps = settings_.performance().target_fps;
-    if (ImGui::SliderInt("FPS Limit", &target_fps, 15, 144)) {
+    if (ImGui::SliderInt(TR("quick.fps_limit"), &target_fps, 15, 144)) {
         settings_.performance().target_fps = target_fps;
         settings_modified_ = true;
     }

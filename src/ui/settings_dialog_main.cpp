@@ -97,6 +97,8 @@ void SettingsDialog::setModelBrowseCallback(std::function<void(std::function<voi
 void SettingsDialog::render() {
     if (!show_dialog_) return;
 
+    // Стабильный ID для попапа, не зависящий от языка.
+    // Локализованный заголовок отображается внутри окна через TR().
     ImGui::OpenPopup("Settings");
 
     // Стартовый размер при первом открытии и минимальные границы — иначе в

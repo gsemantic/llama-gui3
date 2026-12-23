@@ -1,5 +1,6 @@
 #include "../include/ui/plugin_rag_dialog.h"
 #include "imgui.h"
+#include "../include/ui/localization_manager.h"
 
 #include "../include/ui/main_window.h"
 #include "../include/core/settings.h"
@@ -34,16 +35,16 @@ void PluginRagDialog::render() {
     const auto plugins = pm ? pm->list_plugins()
                             : std::vector<plugin::PluginInfo>();
 
-    if (ImGui::Begin("Плагины и RAG", &visible_)) {
-        ImGui::Text("Плагины: %zu", plugins.size());
-        ImGui::TextDisabled(
-            "Чекбокс «RAG» — включён ли RAG плагину (plugin.<name>.rag.enabled). "
-            "Суффикс выбирает скоуп: пусто — основной, «archive» — архив сессий. "
-            "«Очистить» удаляет индекс выбранного скоупа.");
+    if (ImGui::Begin(TR("plugin_rag.title"), &visible_)) {
+        ImGui::Text(TR("plugin_rag.plugins_count"), plugins.size());
+        ImGui::TextDisabled("%s", TRF("plugin_rag.description",
+            "RAG checkbox controls whether RAG is enabled for the plugin (plugin.<name>.rag.enabled). "
+            "Suffix selects scope: empty = main, \"archive\" = session archive. "
+            "\"Clear\" removes the selected scope's index."));
         ImGui::Separator();
 
         if (plugins.empty()) {
-            ImGui::TextDisabled("Плагины не загружены.");
+            ImGui::TextDisabled("%s", TR("plugin_rag.no_plugins"));
         }
 
         for (const auto& p : plugins) {
@@ -58,7 +59,7 @@ void PluginRagDialog::render() {
             /* Чекбокс «RAG»: plugin.<name>.rag.enabled (по умолчанию true). */
             const std::string enabled_key = "plugin." + p.name + ".rag.enabled";
             bool enabled = settings.get_custom_setting(enabled_key, "true") != "false";
-            if (ImGui::Checkbox("RAG", &enabled))
+            if (ImGui::Checkbox(TR("plugin_rag.rag_checkbox"), &enabled))
                 settings.set_custom_setting(enabled_key, enabled ? "true" : "false");
 
             /* Поле суффикса скоупа: буфер на плагин, инициализируется из
@@ -78,20 +79,20 @@ void PluginRagDialog::render() {
                 settings.set_custom_setting("plugin." + p.name + ".rag.scope_suffix",
                                             std::string(it->second.data()));
             ImGui::SameLine();
-            ImGui::TextDisabled("суффикс скоупа");
+            ImGui::TextDisabled("%s", TR("plugin_rag.scope_suffix"));
 
             /* Размер индекса выбранного скоупа. */
             const std::string suffix(it->second.data());
             if (registry) {
                 const llama_gui::core::RagStoreInfo info = registry->info(p.name, suffix);
-                ImGui::Text("индекс: %zu док., %zu чанк., %zu байт%s",
+                ImGui::Text(TR("plugin_rag.index_info"),
                             info.documents, info.chunks, info.bytes,
                             info.ready ? "" : " (не готов)");
                 ImGui::SameLine();
-                if (ImGui::Button("Очистить"))
+                if (ImGui::Button(TR("plugin_rag.clear")))
                     registry->remove(p.name, suffix);
             } else {
-                ImGui::TextDisabled("реестр RAG недоступен");
+                ImGui::TextDisabled("%s", TR("plugin_rag.registry_unavailable"));
             }
 
             ImGui::PopID();

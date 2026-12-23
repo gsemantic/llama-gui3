@@ -8,6 +8,10 @@ namespace core {
 ContextMonitor::ContextMonitor() = default;
 ContextMonitor::~ContextMonitor() = default;
 
+void ContextMonitor::set_compression_threshold(int percent) {
+    context_compression_threshold_ = std::clamp(percent, 10, 99);
+}
+
 void ContextMonitor::update(const std::vector<std::string>& messages,
                             const std::string& system_prompt,
                             const std::string& rag_context,
@@ -39,13 +43,20 @@ void ContextMonitor::update(const std::vector<std::string>& messages,
 
     // Определяем уровень использования
     double usage = stats_.usage_percent();
+
+    // Пороги рассчитываются от context_compression_threshold_:
+    //   Overflow  = threshold + 10 (но не выше 99)
+    //   Critical  = threshold
+    //   Warning   = threshold - 15
+    int overflow_threshold = std::min(context_compression_threshold_ + 10, 99);
+    int warning_threshold  = std::max(context_compression_threshold_ - 15, 10);
+
     ContextUsageLevel new_level;
-    
-    if (usage >= 95.0) {
+    if (usage >= static_cast<double>(overflow_threshold)) {
         new_level = ContextUsageLevel::Overflow;
-    } else if (usage >= 85.0) {
+    } else if (usage >= static_cast<double>(context_compression_threshold_)) {
         new_level = ContextUsageLevel::Critical;
-    } else if (usage >= 70.0) {
+    } else if (usage >= static_cast<double>(warning_threshold)) {
         new_level = ContextUsageLevel::Warning;
     } else {
         new_level = ContextUsageLevel::Normal;

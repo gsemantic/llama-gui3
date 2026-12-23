@@ -3,6 +3,7 @@
 #include <iostream>
 #include <cstring>
 #include "../include/ui/input_text_context_menu.h"
+#include "../include/ui/localization_manager.h"
 
 namespace llama_gui {
 namespace ui {
@@ -20,24 +21,26 @@ void MainWindow::render_workspace_save_dialog() {
         return;
     }
 
-    if (ImGui::Begin("Save Workspace", &show_workspace_save_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::Begin(TR("workspace.save_title"), &show_workspace_save_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
         static char workspace_name[256] = "";
-        ImGui::InputText("Name", workspace_name, sizeof(workspace_name));
+        ImGui::InputText(TR("workspace.name"), workspace_name, sizeof(workspace_name));
         InputTextContextMenu();
 
         bool name_exists = workspace_layout_manager_.exists(workspace_name);
         if (name_exists) {
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), "'%s' already exists", workspace_name);
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f),
+                               TRF("workspace.name_exists", "'%s' already exists"),
+                               workspace_name);
         }
 
         if (workspace_name[0] != '\0') {
             if (name_exists) {
-                if (ImGui::Button("Overwrite")) {
+                if (ImGui::Button(TRF("workspace.overwrite", "Overwrite"))) {
                     save_workspace(workspace_name);
                     show_workspace_save_dialog_ = false;
                 }
             } else {
-                if (ImGui::Button("Save")) {
+                if (ImGui::Button(TR("button.save"))) {
                     save_workspace(workspace_name);
                     workspace_name[0] = '\0';
                     show_workspace_save_dialog_ = false;
@@ -46,7 +49,7 @@ void MainWindow::render_workspace_save_dialog() {
             ImGui::SameLine();
         }
 
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("button.cancel"))) {
             show_workspace_save_dialog_ = false;
         }
     }
@@ -58,11 +61,11 @@ void MainWindow::render_workspace_load_dialog() {
         return;
     }
 
-    if (ImGui::Begin("Load Workspace", &show_workspace_load_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::Begin(TR("workspace.load_title"), &show_workspace_load_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
         std::vector<std::string> workspaces = workspace_layout_manager_.list();
 
         if (workspaces.empty()) {
-            ImGui::TextWrapped("No workspaces found.");
+            ImGui::TextWrapped("%s", TRF("workspace.no_workspaces", "No workspaces found."));
         } else {
             for (const auto& ws : workspaces) {
                 ImGui::PushID(ws.c_str());
@@ -82,7 +85,7 @@ void MainWindow::render_workspace_load_dialog() {
             }
         }
 
-        if (ImGui::Button("Close")) {
+        if (ImGui::Button(TR("button.close"))) {
             show_workspace_load_dialog_ = false;
         }
     }
@@ -90,14 +93,16 @@ void MainWindow::render_workspace_load_dialog() {
 
     // Диалог подтверждения удаления
     if (show_workspace_delete_confirm_) {
-        ImGui::Begin("Confirm Delete", &show_workspace_delete_confirm_, ImGuiWindowFlags_AlwaysAutoResize);
-        ImGui::Text("Delete '%s'?", workspace_overwrite_name_);
-        if (ImGui::Button("Yes, delete")) {
+        ImGui::Begin(TRF("workspace.delete_confirm_title", "Confirm Delete"),
+                     &show_workspace_delete_confirm_, ImGuiWindowFlags_AlwaysAutoResize);
+        ImGui::Text(TRF("workspace.delete_confirm_msg", "Delete '%s'?"),
+                    workspace_overwrite_name_);
+        if (ImGui::Button(TRF("workspace.yes_delete", "Yes, delete"))) {
             delete_workspace(workspace_overwrite_name_);
             show_workspace_delete_confirm_ = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
+        if (ImGui::Button(TR("button.cancel"))) {
             show_workspace_delete_confirm_ = false;
         }
         ImGui::End();
@@ -125,7 +130,8 @@ void MainWindow::load_model_from_path(const std::string& model_path) {
     if (server_manager_) {
         load_model_with_progress_dialog(model_path, "", false);
     } else {
-        show_warning("Server", "Сервер не инициализирован");
+        show_warning(TRF("dialog.server_label", "Server"),
+                     TRF("dialog.server_not_init", "Server not initialized"));
     }
 }
 
@@ -134,18 +140,19 @@ void MainWindow::render_model_load_dialog() {
         return;
     }
 
-    if (ImGui::Begin("Loading Model", &show_model_load_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::Begin(TRF("dialog.loading_model_title", "Loading Model"),
+                     &show_model_load_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (model_load_failed_) {
             ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f),
-                               "Загрузка модели не удалась");
+                               "%s", TRF("dialog.model_load_failed", "Model loading failed"));
         } else {
-            ImGui::Text("Loading model...");
+            ImGui::Text("%s", TRF("dialog.loading_model", "Loading model..."));
             ImGui::ProgressBar(model_load_progress_, ImVec2(280, 0));
         }
         ImGui::TextWrapped("%s", model_load_status_.c_str());
 
         if (model_load_failed_) {
-            if (ImGui::Button("Закрыть")) {
+            if (ImGui::Button(TR("button.close"))) {
                 show_model_load_dialog_ = false;
             }
         } else if (model_load_progress_ >= 1.0f) {

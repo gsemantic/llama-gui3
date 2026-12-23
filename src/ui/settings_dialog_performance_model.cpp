@@ -145,17 +145,17 @@ void SettingsDialog::render_advanced_settings() {
     // GPU Layers
     ImGui::InputInt(TR("gpu.gpu_layers"), &chat_settings.n_gpu_layers);
     ImGui::SameLine();
-    HelpMarker("GPU Layers:\nNumber of model layers to load on GPU.\n0 = CPU only, -1 = all layers on GPU.");
+    HelpMarker(TR("performance.gpu_layers.help"));
 
     // Tensor Split
     char tensor_split_buffer[256];
     strcpy(tensor_split_buffer, chat_settings.tensor_split.c_str());
-    if (ImGui::InputText("Tensor Split", tensor_split_buffer, sizeof(tensor_split_buffer))) {
+    if (ImGui::InputText(TR("performance.tensor_split"), tensor_split_buffer, sizeof(tensor_split_buffer))) {
         chat_settings.tensor_split = tensor_split_buffer;
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    HelpMarker("Tensor Split:\nDistribution of tensors across multiple GPUs.\nExample: '1,1' for equal distribution between 2 GPUs.");
+    HelpMarker(TR("performance.tensor_split.help"));
 
     ImGui::Separator();
     ImGui::Text(TR("performance.memory_management"));
@@ -164,12 +164,12 @@ void SettingsDialog::render_advanced_settings() {
     auto& gpu_settings = settings_.gpu();
     ImGui::Checkbox(TR("performance.memory_lock"), &gpu_settings.mlock);
     ImGui::SameLine();
-    HelpMarker("Memory Lock:\nLocks model memory in RAM, preventing swapping.\nImproves performance but uses more memory.");
+    HelpMarker(TR("performance.mlock.help"));
 
     // No Memory Mapping
     ImGui::Checkbox(TR("performance.disable_mmap"), &gpu_settings.no_mmap);
     ImGui::SameLine();
-    HelpMarker("Disable Memory Mapping:\nDisables memory mapping for model loading.\nUse if you have mmap issues.");
+    HelpMarker(TR("performance.disable_mmap.help"));
 
     // NUMA Strategy
     const char* numa_options[] = { "none", "distribute", "isolate", "numactl" };
@@ -186,7 +186,7 @@ void SettingsDialog::render_advanced_settings() {
         }
     }
     ImGui::SameLine();
-    HelpMarker("NUMA Strategy:\nMemory distribution strategy in NUMA systems.\n'distribute' = even distribution, 'isolate' = isolate on one node.");
+    HelpMarker(TR("performance.numa_strategy.help"));
 
     ImGui::Separator();
     ImGui::Text(TR("performance.lora_finetuning"));
@@ -199,7 +199,7 @@ void SettingsDialog::render_advanced_settings() {
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    HelpMarker("LoRA Base Model:\nBase model for applying LoRA adapters.");
+    HelpMarker(TR("performance.lora_base.help"));
 
     ImGui::Separator();
     ImGui::Text(TR("performance.multimodal_grammar"));
@@ -212,7 +212,7 @@ void SettingsDialog::render_advanced_settings() {
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    HelpMarker("Multimodal Projector:\nPath to projector file for processing images and other modalities.");
+    HelpMarker(TR("performance.mm_projector.help"));
 
     // Grammar File
     char grammar_buffer[256];
@@ -222,7 +222,7 @@ void SettingsDialog::render_advanced_settings() {
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    HelpMarker("Grammar File:\nGrammar file for constraining model output (e.g., JSON schema).");
+    HelpMarker(TR("performance.grammar_file.help"));
 
     // Chat Template
     char chat_template_buffer[256];
@@ -232,7 +232,7 @@ void SettingsDialog::render_advanced_settings() {
     }
     InputTextContextMenu();
     ImGui::SameLine();
-    HelpMarker("Chat Template:\nTemplate for formatting chat messages.");
+    HelpMarker(TR("performance.chat_template.help"));
 
     ImGui::Separator();
     ImGui::Text(TR("performance.logging_debug"));
@@ -240,7 +240,7 @@ void SettingsDialog::render_advanced_settings() {
     // Embedding Mode
     ImGui::Checkbox(TR("performance.embedding_mode"), &chat_settings.embedding);
     ImGui::SameLine();
-    HelpMarker("Embedding Mode:\nEnables embedding generation mode instead of text.");
+    HelpMarker(TR("performance.embedding_mode.help"));
 
     // Log Format
     const char* log_formats[] = { "text", "json" };
@@ -249,12 +249,12 @@ void SettingsDialog::render_advanced_settings() {
         chat_settings.log_format = log_formats[log_format_idx];
     }
     ImGui::SameLine();
-    HelpMarker("Log Format:\nLog output format - text or JSON.");
+    HelpMarker(TR("performance.log_format.help"));
 
     // Verbosity Level
     ImGui::InputInt(TR("logging.verbosity.level"), &chat_settings.verbosity);
     ImGui::SameLine();
-    HelpMarker("Verbosity Level:\nOutput detail level.\nHigher values show more debug information.");
+    HelpMarker(TR("performance.verbosity.help"));
 }
 
 } // namespace ui

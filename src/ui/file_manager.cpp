@@ -272,8 +272,12 @@ void FileManager::render_attachments() {
     // Info about attachments
     if (!attachments_.empty()) {
         ImGui::Separator();
-        ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "Файлов прикреплено: %zu", attachments_.size());
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "(Содержимое файлов будет отправлено модели)");
+        ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "%s",
+                           TRF("files.attachments_count", "Files attached: %zu"),
+                           attachments_.size());
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s",
+                           TRF("files.attachments_hint",
+                               "(File content will be sent to model)"));
     }
 }
 

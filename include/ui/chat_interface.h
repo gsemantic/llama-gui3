@@ -168,6 +168,7 @@ public:
     void enable_context_compression(bool enable) { context_compression_enabled_ = enable; }
     bool is_context_compression_enabled() const { return context_compression_enabled_; }
     llama_gui::core::ContextStats get_context_stats() const { return context_monitor_.get_stats(); }
+    int get_max_context_size() const { return settings_.chat().n_ctx; }
     
     // RAG Prompt Caching - кэширование на основе полного промпта (вопрос + контекст)
     bool check_rag_prompt_cache(const std::string& rag_prompt, std::string& cached_response);
@@ -208,6 +209,12 @@ public:
         bool is_measuring = false;
     };
     const PerformanceMetrics& get_performance_metrics() const { return current_metrics_; }
+
+    /** Сбросить метрики производительности (токены, скорость, время).
+     *  Нужен, когда начинается новая сессия или переключается режим:
+     *  без сброса строка состояния показывает токены от прошлой генерации,
+     *  хотя реальной генерации уже нет. */
+    void reset_performance_metrics();
 
     // Обновить метрики производительности из вызова LLM агента-плагина
     // (Tim Coder и др.), чтобы строка состояния в режиме агента показывала

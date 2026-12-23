@@ -61,6 +61,32 @@ std::unique_ptr<AdvancedMenu> AdvancedMenuSystem::createSettingsMenu() {
         TRF("menu.view.customize_menu", "Customize Menu..."),
         "show_menu_layout_editor", "Customize menu visibility, order and groups"));
 
+    // Подменю выбора языка интерфейса
+    {
+        AdvancedMenuItem lang_submenu;
+        lang_submenu.name = TRF("settings.language", "Language");
+        lang_submenu.type = AdvancedMenuItemType::Submenu;
+        lang_submenu.enabled = true;
+
+        auto& loc = getLocalizationManager();
+        std::vector<LanguageInfo> languages = loc.getLanguageInfos();
+        for (const auto& lang : languages) {
+            AdvancedMenuItem lang_item;
+            lang_item.name = lang.display_name;
+            lang_item.type = AdvancedMenuItemType::Item;
+            lang_item.enabled = true;
+            lang_item.check_func = [code = lang.code]() -> bool {
+                return getLocalizationManager().getCurrentLanguageCode() == code;
+            };
+            lang_item.callback = [code = lang.code]() {
+                getLocalizationManager().setCurrentLanguage(code);
+            };
+            lang_submenu.submenu_items.push_back(std::move(lang_item));
+        }
+
+        menu->items.push_back(std::move(lang_submenu));
+    }
+
     return menu;
 }
 

@@ -392,7 +392,7 @@ void SettingsViewerDialog::render_table_row(int original_index, int display_inde
     if (row.is_modified) {
         ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.0f, 1.0f), "%s", TR("settings.viewer.modified"));
     } else {
-        ImGui::TextDisabled("-");
+        ImGui::TextDisabled("%s", TR("settings.viewer.status_col"));
     }
 }
 

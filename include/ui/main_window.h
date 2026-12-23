@@ -7,6 +7,7 @@
 #include <mutex>
 #include <queue>
 #include <fstream>
+#include <cstdint>
 #include <unistd.h>
 #include <atomic>
 #include "core/llama_interface.h"
@@ -430,6 +431,10 @@ private:
     
     // Language change pending flag
     bool pending_language_change_ = false;
+    /* Тема/шрифты применяются ТОЛЬКО до ImGui::NewFrame(): перезагрузка
+     * атласа шрифтов посреди кадра оставляет висячие указатели в контексте
+     * ImGui и роняет приложение на следующем Button (см. llama-gui-crash.log). */
+    bool pending_theme_apply_ = false;
     bool pending_reconnect_ = false;
     bool force_ui_update_ = false;
     bool force_apply_window_positions_ = false;  // Для принудительного применения позиций после примагничивания
@@ -522,6 +527,11 @@ private:
     bool show_model_load_dialog_ = false;
     float model_load_progress_ = 0.0f;
     std::string model_load_status_;
+    /* Честный прогресс загрузки: время старта и признак ошибки. Раньше
+     * прогресс был выдуманным (+10% каждые 3 с) и замирал на 90%, а ошибка
+     * llama-server никак не показывалась. */
+    uint32_t model_load_started_ms_ = 0;
+    bool model_load_failed_ = false;
     std::string pending_query_;  // Запрос, который ждет загрузки модели
     std::string model_load_pending_query_;  // Запрос, который ждет загрузки модели (для start_model_load_from_profile)
     bool model_load_at_startup_ = false;  // Флаг загрузки при старте

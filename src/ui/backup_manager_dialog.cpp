@@ -1,5 +1,6 @@
 #include "../include/ui/backup_manager_dialog.h"
 #include "../external/imgui/imgui.h"
+#include "../include/ui/localization_manager.h"
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
@@ -18,21 +19,21 @@ void BackupManagerDialog::render() {
 
     // Вызываем OpenPopup ДО Begin для модальных диалогов
     if (show_restore_confirm_) {
-        ImGui::OpenPopup("Подтверждение восстановления");
+        ImGui::OpenPopup(TR("backup.restore_confirm_title"));
     }
     if (show_delete_confirm_) {
-        ImGui::OpenPopup("Подтверждение удаления");
+        ImGui::OpenPopup(TR("backup.delete_confirm_title"));
     }
 
-    if (!ImGui::Begin("Резервные копии", &is_open_)) {
+    if (!ImGui::Begin(TR("backup.title"), &is_open_)) {
         ImGui::End();
         return;
     }
 
     // === Информация ===
-    ImGui::Text("Резервные копии настроек:");
+    ImGui::Text(TR("backup.info"));
     ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f),
-                       "Расположение: %s", config_manager_.getProfilesDirectory().c_str());
+                       TR("backup.location"), config_manager_.getProfilesDirectory().c_str());
     ImGui::Separator();
 
     // === Список резервных копий ===
@@ -82,7 +83,7 @@ void BackupManagerDialog::renderBackupList() {
     ImGui::BeginChild("BackupList", ImVec2(0, 250), true);
     
     if (backup_files_.empty()) {
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "Нет резервных копий");
+        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "%s", TR("backup.no_backups"));
     } else {
         for (size_t i = 0; i < backup_files_.size(); ++i) {
             const auto& file = backup_files_[i];
@@ -101,11 +102,11 @@ void BackupManagerDialog::renderBackupList() {
             
             // Контекстное меню
             if (ImGui::BeginPopupContextItem()) {
-                if (ImGui::MenuItem("Восстановить")) {
+                if (ImGui::MenuItem(TR("backup.restore_ctx"))) {
                     selected_backup_ = file;
                     show_restore_confirm_ = true;
                 }
-                if (ImGui::MenuItem("Удалить")) {
+                if (ImGui::MenuItem(TR("backup.delete_ctx"))) {
                     selected_backup_ = file;
                     show_delete_confirm_ = true;
                 }
@@ -118,13 +119,13 @@ void BackupManagerDialog::renderBackupList() {
 }
 
 void BackupManagerDialog::renderActionButtons() {
-    ImGui::Text("Действия:");
+    ImGui::Text(TR("backup.actions"));
     
     float button_width = (ImGui::GetContentRegionAvail().x - 10) / 3;
     
     // Кнопка создания
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
-    if (ImGui::Button("Создать копию", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("backup.create"), ImVec2(button_width, 0))) {
         std::string backup = config_manager_.createBackup();
         if (!backup.empty()) {
             showStatusMessage("Резервная копия создана: " + backup);
@@ -140,7 +141,7 @@ void BackupManagerDialog::renderActionButtons() {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.4f, 0.8f, 1.0f));
     bool can_restore = !selected_backup_.empty();
     ImGui::BeginDisabled(!can_restore);
-    if (ImGui::Button("Восстановить", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("backup.restore"), ImVec2(button_width, 0))) {
         show_restore_confirm_ = true;
     }
     ImGui::EndDisabled();
@@ -150,7 +151,7 @@ void BackupManagerDialog::renderActionButtons() {
     // Кнопка удаления
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.2f, 0.2f, 1.0f));
     ImGui::BeginDisabled(!can_restore);
-    if (ImGui::Button("Удалить", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("backup.delete"), ImVec2(button_width, 0))) {
         show_delete_confirm_ = true;
     }
     ImGui::EndDisabled();
@@ -158,7 +159,7 @@ void BackupManagerDialog::renderActionButtons() {
     
     // Кнопка обновления
     ImGui::Separator();
-    if (ImGui::Button("Обновить список", ImVec2(-1, 0))) {
+    if (ImGui::Button(TR("backup.refresh"), ImVec2(-1, 0))) {
         refresh_needed_ = true;
     }
 }
@@ -167,14 +168,13 @@ void BackupManagerDialog::renderRestoreConfirmDialog() {
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Подтверждение восстановления", &show_restore_confirm_,
+    if (ImGui::BeginPopupModal(TR("backup.restore_confirm_title"), &show_restore_confirm_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Восстановить настройки из резервной копии\n\"%s\"?", selected_backup_.c_str());
-        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f),
-                           "Текущие настройки будут заменены!");
+        ImGui::Text(TR("backup.restore_confirm_msg"), selected_backup_.c_str());
+        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "%s", TR("backup.restore_warning"));
         ImGui::Separator();
 
-        if (ImGui::Button("Восстановить", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("backup.btn_restore"), ImVec2(100, 0))) {
             std::string backup_path = "backups/configs/" + selected_backup_;
             if (config_manager_.restoreFromBackup(backup_path)) {
                 showStatusMessage("Настройки восстановлены");
@@ -184,7 +184,7 @@ void BackupManagerDialog::renderRestoreConfirmDialog() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("backup.btn_cancel"), ImVec2(100, 0))) {
             show_restore_confirm_ = false;
         }
 
@@ -196,12 +196,12 @@ void BackupManagerDialog::renderDeleteConfirmDialog() {
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Подтверждение удаления", &show_delete_confirm_,
+    if (ImGui::BeginPopupModal(TR("backup.delete_confirm_title"), &show_delete_confirm_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Удалить резервную копию\n\"%s\"?", selected_backup_.c_str());
+        ImGui::Text(TR("backup.delete_confirm_msg"), selected_backup_.c_str());
         ImGui::Separator();
 
-        if (ImGui::Button("Удалить", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("backup.btn_delete"), ImVec2(100, 0))) {
             std::string backup_path = "backups/configs/" + selected_backup_;
             try {
                 if (std::filesystem::remove(backup_path)) {
@@ -217,7 +217,7 @@ void BackupManagerDialog::renderDeleteConfirmDialog() {
             show_delete_confirm_ = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("backup.btn_cancel"), ImVec2(100, 0))) {
             show_delete_confirm_ = false;
         }
         

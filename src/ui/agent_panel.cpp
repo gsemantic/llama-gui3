@@ -157,8 +157,7 @@ void AgentPanel::render_agent_item(const AgentInfoUI& info) {
     ImGui::SameLine();
     
     // Toggle включения/выключения
-    char toggle_label[32];
-    snprintf(toggle_label, sizeof(toggle_label), "%s", info.is_enabled ? "Disable" : "Enable");
+    const char* toggle_label = info.is_enabled ? TR("button.disable") : TR("button.enable");
     
     if (ImGui::Button(toggle_label, ImVec2(80, 0))) {
         set_agent_enabled(info.name, !info.is_enabled);
@@ -278,11 +277,11 @@ void AgentPanel::set_visible(bool visible) {
 
 const char* AgentPanel::status_to_string(AgentStatusUI status) const {
     switch (status) {
-        case AgentStatusUI::Ready:    return "Ready";
-        case AgentStatusUI::Busy:     return "Busy";
-        case AgentStatusUI::Disabled: return "Disabled";
-        case AgentStatusUI::Error:    return "Error";
-        default:                      return "Unknown";
+        case AgentStatusUI::Ready:    return TR("agents.status_ready");
+        case AgentStatusUI::Busy:     return TR("agents.status_busy");
+        case AgentStatusUI::Disabled: return TR("agents.status_disabled");
+        case AgentStatusUI::Error:    return TR("agents.status_error");
+        default:                      return TR("agents.status_unknown");
     }
 }
 

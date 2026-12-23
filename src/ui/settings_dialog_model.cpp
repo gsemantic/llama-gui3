@@ -215,7 +215,7 @@ void ModelSettingsDialog::render() {
     // LoRA Section
     // =========================================================================
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("LoRA")) {
+    if (ImGui::CollapsingHeader(TR("performance.lora_finetuning"))) {
         ImGui::Indent();
 
         // LoRA base
@@ -255,7 +255,7 @@ void ModelSettingsDialog::render() {
     // Multimodal Section
     // =========================================================================
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("Multimodal")) {
+    if (ImGui::CollapsingHeader(TR("performance.multimodal_grammar"))) {
         ImGui::Indent();
 
         // MMProj path

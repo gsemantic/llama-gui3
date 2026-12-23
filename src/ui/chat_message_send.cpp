@@ -490,6 +490,52 @@ void ChatInterface::send_message() {
                     }
                 }
 
+                // --- Context monitoring & compression ---
+                {
+                    // Устанавливаем порог сжатия из настроек
+                    monitor->set_compression_threshold(
+                        settings_ptr->rag().context_compression_threshold);
+
+                    // Собираем строки для монитора
+                    std::vector<std::string> monitor_texts;
+                    monitor_texts.reserve(messages.size());
+                    for (const auto& m : messages) {
+                        monitor_texts.push_back(m.content);
+                    }
+
+                    // Актуальный контекст модели: n_ctx из настроек чата
+                    int max_ctx = settings_ptr->chat().n_ctx;
+                    if (max_ctx <= 0) max_ctx = 4096;
+
+                    monitor->update(monitor_texts,
+                                    system_prompt,
+                                    "" /* rag_context */,
+                                    max_ctx);
+
+                    if (monitor->needs_compression()) {
+                        int to_summarize = monitor->get_messages_to_summarize(
+                            settings_ptr->rag().keep_recent_messages);
+                        if (to_summarize > 0) {
+                            // Конвертируем ChatMessage → pair<role, content>
+                            std::vector<std::pair<std::string, std::string>> pairs;
+                            pairs.reserve(messages.size());
+                            auto role_to_str = [](llama_gui::core::MessageRole r) -> std::string {
+                                switch (r) {
+                                    case llama_gui::core::MessageRole::User:      return "user";
+                                    case llama_gui::core::MessageRole::Assistant: return "assistant";
+                                    case llama_gui::core::MessageRole::System:    return "system";
+                                    case llama_gui::core::MessageRole::Tool:      return "tool";
+                                }
+                                return "user";
+                            };
+                            for (const auto& m : messages) {
+                                pairs.emplace_back(role_to_str(m.role), m.content);
+                            }
+                            compressor->summarize_messages(pairs, conv_id);
+                        }
+                    }
+                }
+
                 // --- Build request ---
                 llama_gui::core::ChatCompletionRequest request;
                 std::string model_path = settings_ptr->get_model_path();

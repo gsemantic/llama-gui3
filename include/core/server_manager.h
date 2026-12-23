@@ -42,6 +42,9 @@ public:
     bool is_server_ready() const;  // Check if server is responding
     std::string get_server_status() const;
     std::string get_server_output() const;
+    /// Очистить накопленный лог сервера (перед новым запуском, чтобы старые
+    /// ошибки не выглядели ошибками текущей загрузки).
+    void clear_server_output();
 
     // Configuration
     void set_model_path(const std::string& model_path);

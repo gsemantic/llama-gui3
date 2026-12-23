@@ -39,35 +39,35 @@ void SettingsDialog::render_server_settings() {
     // OpenRouter / Cloud Services
     // Настройки перенесены в отдельный диалог "Облачные сервисы"
     // =========================================================================
-    ImGui::Text("Cloud Provider / Облачный провайдер");
+    ImGui::Text(TR("server_chat.cloud_provider"));
     ImGui::Separator();
     
-    ImGui::Text("Настройки облачных провайдеров (OpenAI-совместимые) доступны в отдельном окне.");
+    ImGui::Text(TR("server_chat.cloud_disclaimer"));
     ImGui::Spacing();
     
     auto& cp = settings_.cloud_provider();
     
     // Индикатор текущего состояния
-    ImGui::Text("Текущее состояние:");
+    ImGui::Text(TR("server_chat.current_state"));
     ImGui::SameLine();
     if (cp.enabled && !cp.model_id.empty()) {
-        ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Cloud active: %s", cp.model_id.c_str());
+        ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), TR("server_chat.cloud_active"), cp.model_id.c_str());
     } else if (cp.enabled) {
-        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), "Cloud provider enabled, no model selected");
+        ImGui::TextColored(ImVec4(1.0f, 1.0f, 0.0f, 1.0f), TR("server_chat.cloud_no_model"));
     } else {
-        ImGui::Text("Using local server");
+        ImGui::Text(TR("server_chat.using_local"));
     }
     
     ImGui::Spacing();
     
     // Кнопка для открытия диалога облачных сервисов
-    if (ImGui::Button("Открыть настройки облачных сервисов...", ImVec2(250, 0))) {
+    if (ImGui::Button(TR("server_chat.open_cloud"), ImVec2(250, 0))) {
         if (cloud_services_dialog_) {
             cloud_services_dialog_->open();
         }
     }
     ImGui::SameLine();
-    HelpMarker("Открыть диалог настройки облачных сервисов (OpenRouter API, выбор модели, статистика использования)");
+    HelpMarker(TR("server_chat.open_cloud_help"));
     
     ImGui::Separator();
 
@@ -118,7 +118,7 @@ void SettingsDialog::render_chat_settings() {
     auto& chat_settings = settings_.chat();
 
     // System Prompt (Normal mode — прямой облачный режим без агента)
-    ImGui::Text("System Prompt (Normal mode):");
+    ImGui::Text(TR("server_chat.system_prompt_normal"));
     static char system_prompt_buf[1024];
     static bool sp_initialized = false;
     if (!sp_initialized) {
@@ -134,7 +134,8 @@ void SettingsDialog::render_chat_settings() {
                                    ImVec2(-FLT_MIN, 80.0f))) {
         chat_settings.default_system_prompt = system_prompt_buf;
     }
-    ImGui::TextDisabled("Промпт для прямого облачного режима (без WP Agent). По умолчанию: 'You are a helpful assistant.'");
+    ImGui::TextDisabled("%s",
+    TRF("server_chat.system_prompt_hint", "Prompt for direct cloud mode (without WP Agent). Default: 'You are a helpful assistant.'"));
     ImGui::Separator();
 
     ImGui::Text(TR("chat.generation"));

@@ -1,5 +1,6 @@
 #include "../include/ui/profile_manager_dialog.h"
 #include "../external/imgui/imgui.h"
+#include "../include/ui/localization_manager.h"
 #include <cstring>
 #include <ctime>
 #include <sstream>
@@ -30,7 +31,7 @@ void ProfileManagerDialog::render() {
         return;
     }
 
-    if (!ImGui::Begin("Управление профилями", &is_open_)) {
+    if (!ImGui::Begin(TR("window.profile_manager"), &is_open_)) {
         ImGui::End();
         return;
     }
@@ -67,7 +68,7 @@ void ProfileManagerDialog::render() {
 
     // === Информация о текущем профиле ===
     std::string current_profile = config_manager_.getCurrentProfileName();
-    ImGui::Text("Текущий профиль: %s", current_profile.empty() ? "(по умолчанию)" : current_profile.c_str());
+    ImGui::Text(TR("profile.current"), current_profile.empty() ? "(default)" : current_profile.c_str());
 
     // === Статус сообщение ===
     renderStatusMessage();
@@ -84,7 +85,7 @@ void ProfileManagerDialog::render() {
 }
 
 void ProfileManagerDialog::renderProfileList() {
-    ImGui::Text("Доступные профили:");
+    ImGui::Text(TR("profile.available"));
 
     auto profiles = config_manager_.listProfiles();
     std::string current = config_manager_.getCurrentProfileName();
@@ -122,12 +123,12 @@ void ProfileManagerDialog::renderProfileList() {
 
         // Контекстное меню по правой кнопке
         if (ImGui::BeginPopupContextItem()) {
-            if (ImGui::MenuItem("Переименовать")) {
+            if (ImGui::MenuItem(TR("profile.rename_ctx"))) {
                 show_rename_dialog_ = true;
                 request_focus_rename_dialog_ = true;
                 std::strncpy(profile_name_buffer_, profile.c_str(), sizeof(profile_name_buffer_) - 1);
             }
-            if (ImGui::MenuItem("Удалить", nullptr, false, !is_current)) {
+            if (ImGui::MenuItem(TR("profile.delete_ctx"), nullptr, false, !is_current)) {
                 selected_profile_ = profile;
                 show_delete_confirm_ = true;
             }
@@ -137,19 +138,19 @@ void ProfileManagerDialog::renderProfileList() {
 
     if (profiles.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
-        ImGui::Text("Нет сохранённых профилей");
+        ImGui::Text(TR("profile.no_saved"));
         ImGui::PopStyleColor();
     }
 }
 
 void ProfileManagerDialog::renderActionButtons() {
-    ImGui::Text("Действия:");
+    ImGui::Text(TR("profile.actions"));
     
     float button_width = (ImGui::GetContentRegionAvail().x - 10) / 3;
     
     // Кнопка загрузки
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
-    if (ImGui::Button("Загрузить", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("profile.load"), ImVec2(button_width, 0))) {
         if (!selected_profile_.empty()) {
             std::string current = config_manager_.getCurrentProfileName();
             
@@ -172,7 +173,7 @@ void ProfileManagerDialog::renderActionButtons() {
     
     // Кнопка сохранения
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.4f, 0.8f, 1.0f));
-    if (ImGui::Button("Сохранить в", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("profile.save_to"), ImVec2(button_width, 0))) {
         if (!selected_profile_.empty()) {
             if (config_manager_.saveProfile(selected_profile_)) {
                 showStatusMessage("Профиль сохранён: " + selected_profile_);
@@ -188,7 +189,7 @@ void ProfileManagerDialog::renderActionButtons() {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.8f, 0.2f, 0.2f, 1.0f));
     bool can_delete = !selected_profile_.empty();
     ImGui::BeginDisabled(!can_delete);
-    if (ImGui::Button("Удалить", ImVec2(button_width, 0))) {
+    if (ImGui::Button(TR("profile.delete"), ImVec2(button_width, 0))) {
         if (!selected_profile_.empty()) {
             show_delete_confirm_ = true;
         }
@@ -199,14 +200,14 @@ void ProfileManagerDialog::renderActionButtons() {
     ImGui::Separator();
     
     // Кнопка создания нового
-    if (ImGui::Button("Создать новый профиль", ImVec2(-1, 0))) {
+    if (ImGui::Button(TR("profile.create_new"), ImVec2(-1, 0))) {
         show_create_dialog_ = true;
         std::memset(new_profile_name_, 0, sizeof(new_profile_name_));
     }
     
     // Кнопка сохранения текущего
     ImGui::Separator();
-    if (ImGui::Button("Сохранить текущие настройки", ImVec2(-1, 0))) {
+    if (ImGui::Button(TR("profile.save_current"), ImVec2(-1, 0))) {
         std::string current = config_manager_.getCurrentProfileName();
         if (current.empty()) {
             show_create_dialog_ = true;
@@ -222,14 +223,14 @@ void ProfileManagerDialog::renderCreateDialog() {
     if (!show_create_dialog_) return;
 
     // Вызываем OpenPopup непосредственно перед BeginPopupModal - это критично!
-    ImGui::OpenPopup("Создать новый профиль");
+    ImGui::OpenPopup(TR("profile.create_dialog_title"));
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Создать новый профиль", &show_create_dialog_,
+    if (ImGui::BeginPopupModal(TR("profile.create_dialog_title"), &show_create_dialog_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Введите имя нового профиля:");
+        ImGui::Text(TR("profile.create_name_prompt"));
         ImGui::Separator();
 
         ImGui::SetNextItemWidth(250);
@@ -244,7 +245,7 @@ void ProfileManagerDialog::renderCreateDialog() {
 
         ImGui::Separator();
 
-        if (ImGui::Button("Создать", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_create"), ImVec2(100, 0))) {
             std::string name(new_profile_name_);
             if (!name.empty()) {
                 if (config_manager_.saveProfile(name)) {
@@ -258,7 +259,7 @@ void ProfileManagerDialog::renderCreateDialog() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_cancel"), ImVec2(100, 0))) {
             show_create_dialog_ = false;
             std::memset(new_profile_name_, 0, sizeof(new_profile_name_));
         }
@@ -271,18 +272,18 @@ void ProfileManagerDialog::renderDeleteConfirmDialog() {
     if (!show_delete_confirm_) return;
 
     // Вызываем OpenPopup непосредственно перед BeginPopupModal - это критично!
-    ImGui::OpenPopup("Подтверждение удаления");
+    ImGui::OpenPopup(TR("profile.delete_confirm_title"));
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Подтверждение удаления", &show_delete_confirm_,
+    if (ImGui::BeginPopupModal(TR("profile.delete_confirm_title"), &show_delete_confirm_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Вы уверены, что хотите удалить профиль\n\"%s\"?", selected_profile_.c_str());
-        ImGui::TextColored(ImVec4(1.0f, 0.0f, 0.0f, 1.0f), "Это действие нельзя отменить!");
+        ImGui::Text(TR("profile.delete_confirm_msg"), selected_profile_.c_str());
+
         ImGui::Separator();
 
-        if (ImGui::Button("Удалить", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_delete"), ImVec2(100, 0))) {
             std::string profile_to_delete = selected_profile_;
             std::string profiles_dir = config_manager_.getProfilesDirectory();
             std::string path = profiles_dir + "/" + profile_to_delete + ".json";
@@ -300,7 +301,7 @@ void ProfileManagerDialog::renderDeleteConfirmDialog() {
             show_delete_confirm_ = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_cancel"), ImVec2(100, 0))) {
             show_delete_confirm_ = false;
         }
 
@@ -312,14 +313,14 @@ void ProfileManagerDialog::renderRenameDialog() {
     if (!show_rename_dialog_) return;
 
     // Вызываем OpenPopup непосредственно перед BeginPopupModal - это критично!
-    ImGui::OpenPopup("Переименовать профиль");
+    ImGui::OpenPopup(TR("profile.rename_dialog_title"));
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Переименовать профиль", &show_rename_dialog_,
+    if (ImGui::BeginPopupModal(TR("profile.rename_dialog_title"), &show_rename_dialog_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Новое имя профиля:");
+        ImGui::Text(TR("profile.rename_name_prompt"));
         ImGui::Separator();
 
         ImGui::SetNextItemWidth(250);
@@ -334,7 +335,7 @@ void ProfileManagerDialog::renderRenameDialog() {
 
         ImGui::Separator();
 
-        if (ImGui::Button("Переименовать", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_rename"), ImVec2(100, 0))) {
             std::string new_name(profile_name_buffer_);
             if (!new_name.empty() && new_name != selected_profile_) {
                 // Копируем файл профиля
@@ -356,7 +357,7 @@ void ProfileManagerDialog::renderRenameDialog() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_cancel"), ImVec2(100, 0))) {
             show_rename_dialog_ = false;
         }
 
@@ -366,11 +367,11 @@ void ProfileManagerDialog::renderRenameDialog() {
 
 void ProfileManagerDialog::renderTransferSection() {
     ImGui::Separator();
-    ImGui::Text("Перенос настроек (снимок в файл):");
+    ImGui::Text(TR("profile.transfer_title"));
 
     float transfer_width = (ImGui::GetContentRegionAvail().x - 10) / 2;
 
-    if (ImGui::Button("Экспорт в файл...", ImVec2(transfer_width, 0))) {
+    if (ImGui::Button(TR("profile.export"), ImVec2(transfer_width, 0))) {
         export_include_secrets_ = false;
         show_export_dialog_ = true;
     }
@@ -378,7 +379,7 @@ void ProfileManagerDialog::renderTransferSection() {
 
     ImGui::SameLine();
 
-    if (ImGui::Button("Импорт из файла...", ImVec2(-1, 0))) {
+    if (ImGui::Button(TR("profile.import"), ImVec2(-1, 0))) {
         std::string selected_path;
         if (file_dialog_helper_.open_file_dialog_sync("Импорт настроек", selected_path, "json")) {
             import_info_ = core::SettingsSnapshot::inspect_file(selected_path);
@@ -398,23 +399,23 @@ void ProfileManagerDialog::renderExportDialog() {
     if (!show_export_dialog_) return;
 
     // Вызываем OpenPopup непосредственно перед BeginPopupModal - это критично!
-    ImGui::OpenPopup("Экспорт настроек в файл");
+    ImGui::OpenPopup(TR("profile.export_dialog_title"));
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Экспорт настроек в файл", &show_export_dialog_,
+    if (ImGui::BeginPopupModal(TR("profile.export_dialog_title"), &show_export_dialog_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("В снимок войдут:");
-        ImGui::BulletText("текущие настройки");
-        ImGui::BulletText("все профили (%zu шт.) в переносимом виде",
+        ImGui::Text(TR("profile.export_included"));
+        ImGui::BulletText(TR("profile.export_current"));
+        ImGui::BulletText(TR("profile.export_profiles"),
                           config_manager_.listProfiles().size());
         ImGui::BulletText(
             "без геометрии окна, путей к локальным моделям и runtime-метрик");
         ImGui::Separator();
 
         bool secrets = export_include_secrets_;
-        if (ImGui::Checkbox("Включить секреты", &secrets)) {
+        if (ImGui::Checkbox(TR("profile.export_include_secrets"), &secrets)) {
             export_include_secrets_ = secrets;
         }
         ImGui::SetItemTooltip("API-ключи облаков (profiles/.env)\nи токен доступа к llama-серверу");
@@ -424,12 +425,12 @@ void ProfileManagerDialog::renderExportDialog() {
                                "Не передавайте его по открытым каналам.");
             ImGui::PopStyleColor();
         } else {
-            ImGui::TextDisabled("Секреты будут вычищены из настроек и профилей.");
+            ImGui::TextDisabled("%s", TR("profile.export_secrets_hint"));
         }
 
         ImGui::Separator();
 
-        if (ImGui::Button("Выбрать файл и сохранить", ImVec2(200, 0))) {
+        if (ImGui::Button(TR("profile.export_choose_save"), ImVec2(200, 0))) {
             // Имя файла по умолчанию: llama-gui-settings-YYYYMMDD_HHMM.json
             std::time_t t = std::time(nullptr);
             std::tm tm_local{};
@@ -452,7 +453,7 @@ void ProfileManagerDialog::renderExportDialog() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_cancel"), ImVec2(100, 0))) {
             show_export_dialog_ = false;
         }
 
@@ -464,24 +465,24 @@ void ProfileManagerDialog::renderImportDialog() {
     if (!show_import_confirm_requested_) return;
 
     // Вызываем OpenPopup непосредственно перед BeginPopupModal - это критично!
-    ImGui::OpenPopup("Импорт настроек из файла");
+    ImGui::OpenPopup(TR("profile.import_dialog_title"));
 
     ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 
-    if (ImGui::BeginPopupModal("Импорт настроек из файла", &show_import_confirm_requested_,
+    if (ImGui::BeginPopupModal(TR("profile.import_dialog_title"), &show_import_confirm_requested_,
                                 ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped("%s", import_file_path_.c_str());
         ImGui::Separator();
 
-        ImGui::Text("Создан:      %s",
-                    import_info_.created_utc.empty() ? "(неизвестно)" : import_info_.created_utc.c_str());
-        ImGui::Text("Версия прил.: %s",
-                    import_info_.app_version.empty() ? "(неизвестно)" : import_info_.app_version.c_str());
-        ImGui::Text("Профилей:     %zu", import_info_.profile_names.size());
+        ImGui::Text(TR("profile.import_created"),
+                    import_info_.created_utc.empty() ? "(unknown)" : import_info_.created_utc.c_str());
+        ImGui::Text(TR("profile.import_version"),
+                    import_info_.app_version.empty() ? "(unknown)" : import_info_.app_version.c_str());
+        ImGui::Text(TR("profile.import_profiles"), import_info_.profile_names.size());
         for (const auto& name : import_info_.profile_names) {
             ImGui::BulletText("%s%s", name.c_str(),
-                              name == import_info_.active_profile ? "  (активный)" : "");
+                              name == import_info_.active_profile ? TRF("profile.active_suffix", "  (active)") : "");
         }
 
         ImGui::Separator();
@@ -489,7 +490,7 @@ void ProfileManagerDialog::renderImportDialog() {
         bool has_secrets = import_info_.secrets_count > 0;
         bool secrets = import_include_secrets_;
         if (!has_secrets) ImGui::BeginDisabled();
-        if (ImGui::Checkbox("Перенести секреты", &secrets)) {
+        if (ImGui::Checkbox(TR("profile.import_include_secrets"), &secrets)) {
             import_include_secrets_ = secrets;
         }
         if (!has_secrets) {
@@ -501,12 +502,12 @@ void ProfileManagerDialog::renderImportDialog() {
             ImGui::TextDisabled("(%zu)", import_info_.secrets_count);
         }
         if (!import_include_secrets_) {
-            ImGui::TextDisabled("Секреты из файла переноситься не будут.");
+            ImGui::TextDisabled("%s", TR("profile.import_secrets_hint"));
         }
 
         ImGui::Separator();
 
-        if (ImGui::Button("Импортировать", ImVec2(140, 0))) {
+        if (ImGui::Button(TR("profile.btn_import"), ImVec2(140, 0))) {
             std::string error;
             int count = core::SettingsSnapshot::import_from_file(
                 import_file_path_, config_manager_, import_include_secrets_, error);
@@ -531,7 +532,7 @@ void ProfileManagerDialog::renderImportDialog() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Отмена", ImVec2(100, 0))) {
+        if (ImGui::Button(TR("profile.btn_cancel"), ImVec2(100, 0))) {
             show_import_confirm_requested_ = false;
         }
 

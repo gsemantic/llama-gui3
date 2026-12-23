@@ -4,6 +4,7 @@
 #include <headless_browser/headless_browser.h>
 
 #include "chat_interface.h"
+#include "../include/ui/localization_manager.h"
 
 namespace llama_gui {
 namespace ui {
@@ -19,7 +20,7 @@ HeadlessBrowserPanel::~HeadlessBrowserPanel() = default;
 void HeadlessBrowserPanel::do_render() {
     std::string url = url_;
     if (url.empty()) {
-        status_ = "Введите URL для рендеринга.";
+        status_ = TRF("headless.enter_url", "Enter URL to render.");
         return;
     }
 
@@ -30,8 +31,12 @@ void HeadlessBrowserPanel::do_render() {
     opts.virtual_time_budget_ms = virtual_time_budget_ms_;
 
     if (!headless_browser::available(opts)) {
-        error_ = "Браузер не найден: " + opts.browser_path +
-                 ". Установите chromium и укажите путь.";
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.browser_not_found",
+                     "Browser not found: %s. Install chromium and set path."),
+                 opts.browser_path.c_str());
+        error_ = buf;
         status_ = error_;
         have_result_ = false;
         return;
@@ -40,7 +45,10 @@ void HeadlessBrowserPanel::do_render() {
     std::string err;
     std::string dom = headless_browser::render_dom(url, opts, &err);
     if (dom.empty()) {
-        error_ = "Ошибка рендеринга: " + err;
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.render_error", "Render error: %s"), err.c_str());
+        error_ = buf;
         status_ = error_;
         have_result_ = false;
         return;
@@ -50,13 +58,20 @@ void HeadlessBrowserPanel::do_render() {
     result_buf_.assign(dom.begin(), dom.end());
     result_buf_.push_back('\0');
     have_result_ = true;
-    status_ = "DOM получен (" + std::to_string(dom.size()) + " байт).";
+    {
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.dom_received", "DOM received (%zu bytes)."),
+                 dom.size());
+        status_ = buf;
+    }
 }
 
 void HeadlessBrowserPanel::do_screenshot() {
     std::string url = url_;
     if (url.empty()) {
-        status_ = "Введите URL для скриншота.";
+        status_ = TRF("headless.enter_url_screenshot",
+                      "Enter URL for screenshot.");
         return;
     }
 
@@ -66,43 +81,57 @@ void HeadlessBrowserPanel::do_screenshot() {
     opts.timeout_ms = timeout_ms_;
 
     if (!headless_browser::available(opts)) {
-        error_ = "Браузер не найден: " + opts.browser_path;
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.browser_not_found",
+                     "Browser not found: %s. Install chromium and set path."),
+                 opts.browser_path.c_str());
+        error_ = buf;
         status_ = error_;
         return;
     }
 
     std::string err;
     if (headless_browser::screenshot(url, screenshot_path_, opts, &err)) {
-        status_ = "Скриншот сохранён: " + std::string(screenshot_path_);
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.screenshot_saved", "Screenshot saved: %s"),
+                 screenshot_path_);
+        status_ = buf;
     } else {
-        error_ = "Ошибка скриншота: " + err;
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("headless.screenshot_error", "Screenshot error: %s"),
+                 err.c_str());
+        error_ = buf;
         status_ = error_;
     }
 }
 
 void HeadlessBrowserPanel::render(bool* p_open) {
-    if (!ImGui::Begin("Headless-браузер", p_open)) {
+    if (!ImGui::Begin(TR("headless.title"), p_open)) {
         ImGui::End();
         return;
     }
 
-    ImGui::TextWrapped(
-        "Рендеринг веб-страниц через headless-браузер (Chromium). Это НЕ "
-        "серверный режим приложения, а отдельный браузер для получения DOM/скриншота.");
+    ImGui::TextWrapped("%s", TR("headless.desc"));
     ImGui::Separator();
 
-    ImGui::InputText("URL", url_, sizeof(url_));
-    ImGui::InputText("Путь к браузеру", browser_path_, sizeof(browser_path_));
-    ImGui::InputText("User-Agent (пусто = по умолчанию)", user_agent_,
+    ImGui::InputText(TR("headless.url"), url_, sizeof(url_));
+    ImGui::InputText(TR("headless.browser_path"), browser_path_,
+                     sizeof(browser_path_));
+    ImGui::InputText(TR("headless.user_agent"), user_agent_,
                      sizeof(user_agent_));
-    ImGui::InputInt("Таймаут, мс", &timeout_ms_);
-    ImGui::InputInt("Virtual time budget, мс", &virtual_time_budget_ms_);
+    ImGui::InputInt(TR("headless.timeout_ms"), &timeout_ms_);
+    ImGui::InputInt(TR("headless.virtual_time_budget"),
+                    &virtual_time_budget_ms_);
 
-    if (ImGui::Button("Рендерить DOM")) do_render();
+    if (ImGui::Button(TR("headless.render_dom"))) do_render();
     ImGui::SameLine();
-    if (ImGui::Button("Скриншот")) do_screenshot();
+    if (ImGui::Button(TR("headless.screenshot"))) do_screenshot();
 
-    ImGui::InputText("Путь скриншота", screenshot_path_, sizeof(screenshot_path_));
+    ImGui::InputText(TR("headless.screenshot_path"), screenshot_path_,
+                     sizeof(screenshot_path_));
 
     if (!status_.empty()) {
         ImGui::TextWrapped("%s", status_.c_str());
@@ -134,16 +163,16 @@ void HeadlessBrowserPanel::render(bool* p_open) {
             [](ImGuiInputTextCallbackData*) { return 0; });
     } else {
         ImGui::BeginChild("##hb_result_empty", ImVec2(0, -30), true);
-        ImGui::TextDisabled("Здесь появится отрендеренный DOM страницы.");
+        ImGui::TextDisabled("%s", TR("headless.empty_dom"));
         ImGui::EndChild();
     }
 
-    if (ImGui::Button("Отправить в чат") && have_result_ && chat_) {
+    if (ImGui::Button(TR("headless.send_to_chat")) && have_result_ && chat_) {
         chat_->set_input_text(result_);
         chat_->focus_input();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Копировать") && have_result_) {
+    if (ImGui::Button(TR("headless.copy")) && have_result_) {
         ImGui::SetClipboardText(result_.c_str());
     }
 

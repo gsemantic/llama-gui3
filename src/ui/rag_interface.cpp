@@ -30,7 +30,7 @@ RagInterface::~RagInterface() = default;
 
 void RagInterface::show_profile_selector() {
     if (!rag_manager_) {
-        ImGui::Text("RAG manager not initialized");
+        ImGui::Text("%s", TRF("rag.manager_not_init", "RAG manager not initialized"));
         return;
     }
 
@@ -38,7 +38,7 @@ void RagInterface::show_profile_selector() {
     std::vector<std::string> profiles = rag_manager_->get_index_profile_names();
     
     // ComboBox для выбора профиля
-    ImGui::Text("Index Profile:");
+    ImGui::Text("%s", TRF("rag.index_profile", "Index Profile:"));
     ImGui::SameLine();
 
     // Создаём массив C-string для ComboBox
@@ -68,7 +68,11 @@ void RagInterface::show_profile_selector() {
         // Переключаем профиль при выборе
         if (current_item >= 0 && current_item < static_cast<int>(profiles.size())) {
             rag_manager_->switch_index_profile(profiles[current_item]);
-            status_message_ = "Switched to profile: " + profiles[current_item];
+            char buf[512];
+            snprintf(buf, sizeof(buf),
+                     TRF("rag.profile_switched", "Switched to profile: %s"),
+                     profiles[current_item].c_str());
+            status_message_ = buf;
         }
     }
 
@@ -77,46 +81,63 @@ void RagInterface::show_profile_selector() {
     std::string selected_profile = can_delete ? profiles[current_item] : "";
 
     ImGui::SameLine();
-    if (ImGui::Button("Create")) {
+    if (ImGui::Button(TRF("rag.button_create", "Create"))) {
         show_create_profile_dialog_ = true;
     }
 
     ImGui::SameLine();
     // Кнопка Delete - удаляет выбранный профиль (включая текущий, с авто-переключением)
-    if (ImGui::Button("Delete", ImVec2(0, 0)) && can_delete) {
+    if (ImGui::Button(TR("button.delete"), ImVec2(0, 0)) && can_delete) {
         if (rag_manager_->delete_index_profile(selected_profile, true)) {
-            status_message_ = "Deleted profile: " + selected_profile;
+            char buf[512];
+            snprintf(buf, sizeof(buf),
+                     TRF("rag.profile_deleted", "Deleted profile: %s"),
+                     selected_profile.c_str());
+            status_message_ = buf;
             current_item = -1;
         } else {
-            status_message_ = "Error: Cannot delete profile";
+            status_message_ = TRF("rag.error_cannot_delete", "Error: Cannot delete profile");
         }
     }
 
     ImGui::SameLine();
     // Кнопка Reindex - переиндексирует исходную директорию текущего профиля
-    if (ImGui::Button("Reindex", ImVec2(0, 0)) && can_delete) {
+    if (ImGui::Button(TRF("rag.button_reindex", "Reindex"), ImVec2(0, 0)) && can_delete) {
         std::string src_dir = rag_manager_->get_current_profile_source_directory();
         if (src_dir.empty()) {
-            status_message_ = "Error: Profile has no source directory";
+            status_message_ = TRF("rag.error_no_source_dir",
+                                   "Error: Profile has no source directory");
         } else {
             processing_ = true;
             indexing_active_.store(true);
-            status_message_ = "Reindexing: " + selected_profile + "...";
+            {
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                         TRF("rag.reindexing", "Reindexing: %s..."),
+                         selected_profile.c_str());
+                status_message_ = buf;
+            }
             std::thread([this, selected_profile]() {
                 rag_manager_->reindex_current_profile();
                 processing_ = false;
                 indexing_active_.store(false);
-                status_message_ = "Reindexed: " + selected_profile;
+                char buf[512];
+                snprintf(buf, sizeof(buf),
+                         TRF("rag.reindexed", "Reindexed: %s"),
+                         selected_profile.c_str());
+                status_message_ = buf;
             }).detach();
         }
     }
 
     // Диалог создания профиля
     if (show_create_profile_dialog_) {
-        ImGui::OpenPopup("Create Index Profile");
+        ImGui::OpenPopup(TRF("rag.create_profile_title", "Create Index Profile"));
     }
 
-    if (ImGui::BeginPopupModal("Create Index Profile", &show_create_profile_dialog_, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal(TRF("rag.create_profile_title", "Create Index Profile"),
+                               &show_create_profile_dialog_,
+                               ImGuiWindowFlags_AlwaysAutoResize)) {
         static char profile_name_buf[256] = "";
         static char source_dir_buf[512] = "";
 
@@ -127,15 +148,15 @@ void RagInterface::show_profile_selector() {
             s_pending_dir_path.clear();
         }
 
-        ImGui::Text("Profile Name:");
+        ImGui::Text("%s", TRF("rag.profile_name", "Profile Name:"));
         ImGui::InputText("##profile_name", profile_name_buf, sizeof(profile_name_buf));
         InputTextContextMenu();
 
-        ImGui::Text("Source Directory (optional):");
+        ImGui::Text("%s", TRF("rag.source_directory", "Source Directory (optional):"));
         ImGui::InputText("##source_dir", source_dir_buf, sizeof(source_dir_buf));
         InputTextContextMenu();
         ImGui::SameLine();
-        if (ImGui::Button("Browse...##dir", ImVec2(70, 0))) {
+        if (ImGui::Button(TRF("rag.browse_dir", "Browse..."), ImVec2(70, 0))) {
             if (file_dialog_manager_) {
                 file_dialog_manager_->pick_directory("Select documents folder", [](const std::string& path) {
                     s_pending_dir_path = path;
@@ -150,7 +171,7 @@ void RagInterface::show_profile_selector() {
 
         ImGui::Separator();
 
-        if (ImGui::Button("Create", ImVec2(120, 0))) {
+        if (ImGui::Button(TRF("rag.button_create", "Create"), ImVec2(120, 0))) {
             if (strlen(profile_name_buf) > 0) {
                 std::string name = profile_name_buf;
                 std::string dir = source_dir_buf;
@@ -162,12 +183,22 @@ void RagInterface::show_profile_selector() {
                 // Run indexing in background thread to avoid blocking UI
                 processing_ = true;
                 indexing_active_.store(true);
-                status_message_ = "Creating profile: " + name + "...";
+                {
+                    char buf[512];
+                    snprintf(buf, sizeof(buf),
+                             TRF("rag.status_creating", "Creating profile: %s..."),
+                             name.c_str());
+                    status_message_ = buf;
+                }
                 std::thread([this, name, dir]() {
                     rag_manager_->create_index_profile(name, dir);
                     processing_ = false;
                     indexing_active_.store(false);
-                    status_message_ = "Created profile: " + name;
+                    char buf[512];
+                    snprintf(buf, sizeof(buf),
+                             TRF("rag.status_created", "Created profile: %s"),
+                             name.c_str());
+                    status_message_ = buf;
                 }).detach();
                 return;
             }
@@ -176,7 +207,7 @@ void RagInterface::show_profile_selector() {
 
         ImGui::SameLine();
 
-        if (ImGui::Button("Cancel", ImVec2(120, 0))) {
+        if (ImGui::Button(TR("button.cancel"), ImVec2(120, 0))) {
             profile_name_buf[0] = '\0';
             source_dir_buf[0] = '\0';
             show_create_profile_dialog_ = false;
@@ -189,31 +220,40 @@ void RagInterface::show_profile_selector() {
 
 void RagInterface::reindex_with_notice() {
     if (!rag_manager_) {
-        status_message_ = "RAG manager not initialized";
+        status_message_ = TRF("rag.manager_not_init", "RAG manager not initialized");
         return;
     }
 
     std::string profile = rag_manager_->get_current_index_profile();
     if (profile.empty()) {
-        status_message_ = "Error: No current profile selected";
+        status_message_ = TRF("rag.error_no_profile", "Error: No current profile selected");
         return;
     }
 
     std::string src_dir = rag_manager_->get_current_profile_source_directory();
     std::vector<std::string> docs = rag_manager_->get_current_profile_documents();
     if (src_dir.empty() && docs.empty()) {
-        status_message_ = "Error: Profile has no source directory or documents";
+        status_message_ = TRF("rag.error_no_source_or_docs",
+                               "Error: Profile has no source directory or documents");
         return;
     }
 
     processing_ = true;
     indexing_active_.store(true);
-    status_message_ = "Reindexing: " + profile + "...";
+    {
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("rag.reindexing", "Reindexing: %s..."), profile.c_str());
+        status_message_ = buf;
+    }
     std::thread([this, profile]() {
         rag_manager_->reindex_current_profile();
         processing_ = false;
         indexing_active_.store(false);
-        status_message_ = "Reindexed: " + profile;
+        char buf[512];
+        snprintf(buf, sizeof(buf),
+                 TRF("rag.reindexed", "Reindexed: %s"), profile.c_str());
+        status_message_ = buf;
     }).detach();
 }
 
@@ -233,7 +273,7 @@ void RagInterface::sync_rag_state_with_chat() {
 void RagInterface::render_ui(bool* visible) {
     // Стандартное окно ImGui с заголовком и кнопками управления
     // Кнопка закрытия (×) и сворачивания (─) рисуются автоматически ImGui
-    if (!ImGui::Begin("RAG", visible, ImGuiWindowFlags_None)) {
+    if (!ImGui::Begin(TR("rag.title"), visible, ImGuiWindowFlags_None)) {
         ImGui::End();
         return;
     }
@@ -254,18 +294,17 @@ void RagInterface::render_ui(bool* visible) {
         ImGui::TextWrapped("⚠ %s", rag_manager_->get_reindex_reason().c_str());
         ImGui::PopStyleColor();
         ImGui::SameLine();
-        if (ImGui::Button("Reindex now")) {
+        if (ImGui::Button(TRF("rag.reindex_now", "Reindex now"))) {
             reindex_with_notice();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Переиндексирует текущий профиль активной моделью эмбеддингов.\n"
-                              "Профиль должен иметь source directory или документы.");
+            ImGui::SetTooltip("%s", TR("rag.reindex_tooltip"));
         }
         ImGui::Separator();
     }
 
     bool prev_rag_enabled = rag_enabled_;
-    ImGui::Checkbox("Enable RAG", &rag_enabled_);
+    ImGui::Checkbox(TR("rag.enable"), &rag_enabled_);
 
     // Если состояние изменилось, синхронизируем с ChatInterface и сохраняем настройки
     if (prev_rag_enabled != rag_enabled_ && chat_interface_) {
@@ -283,17 +322,17 @@ void RagInterface::render_ui(bool* visible) {
         }
     }
 
-    if (ImGui::Button("Load Documents")) {
+    if (ImGui::Button(TR("rag.load_docs"))) {
         handle_document_upload();
     }
 
     ImGui::SameLine();
-    if (ImGui::Button("Clear Documents")) {
+    if (ImGui::Button(TR("rag.clear_docs"))) {
         clear_documents();
     }
 
     ImGui::SameLine();
-    if (ImGui::Button("RAG Settings")) {
+    if (ImGui::Button(TR("rag.settings"))) {
         // Открываем диалог настроек RAG
         if (rag_settings_dialog_) {
             rag_settings_dialog_->set_visible(true);
@@ -355,7 +394,7 @@ void RagInterface::render_ui(bool* visible) {
     // Показываем загруженные документы
     if (!loaded_documents_.empty()) {
         ImGui::Separator();
-        ImGui::Text("Loaded Documents (%zu):", loaded_documents_.size());
+        ImGui::Text(TRF("rag.loaded_docs", "Loaded Documents (%zu):"), loaded_documents_.size());
 
         for (size_t i = 0; i < loaded_documents_.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
@@ -364,7 +403,7 @@ void RagInterface::render_ui(bool* visible) {
             ImGui::Text("%s", filename.c_str());
 
             ImGui::SameLine();
-            if (ImGui::SmallButton("Remove")) {
+            if (ImGui::SmallButton(TR("button.remove"))) {
                 handle_document_remove(static_cast<int>(i));
             }
 
@@ -528,30 +567,30 @@ void RagInterface::render_indexing_result() {
     ImGui::Separator();
 
     // Green success indicator
-    ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.3f, 1.0f), "Indexing Complete");
+    ImGui::TextColored(ImVec4(0.2f, 0.8f, 1.0f, 1.0f), "%s", TRF("rag.indexing_complete", "Indexing Complete"));
     ImGui::Spacing();
 
     ImGui::Indent(10.0f);
 
     // Stats
-    ImGui::Text("Files:   %d", result_file_count_);
-    ImGui::Text("Chunks:  %d", result_chunk_count_);
+    ImGui::Text(TRF("rag.result_files", "Files: %d"), result_file_count_);
+    ImGui::Text(TRF("rag.result_chunks", "Chunks: %d"), result_chunk_count_);
 
     int mins = static_cast<int>(result_elapsed_seconds_) / 60;
     int secs = static_cast<int>(result_elapsed_seconds_) % 60;
-    ImGui::Text("Time:    %dm %02ds", mins, secs);
+    ImGui::Text(TRF("rag.result_time", "Time: %dm %02ds"), mins, secs);
 
     // Index size: use actual chunk count and embedding dimension (384d float = 1536 bytes per vector)
     // Plus metadata overhead per chunk (~200 bytes for content + metadata)
     float estimated_size_mb = (result_chunk_count_ * (1536.0f + 200.0f)) / (1024.0f * 1024.0f);
-    ImGui::Text("Size:    ~%.2f MB", estimated_size_mb);
+    ImGui::Text(TRF("rag.result_size", "Size: ~%.2f MB"), estimated_size_mb);
 
     ImGui::Unindent(10.0f);
 
     ImGui::Spacing();
 
     // Dismiss button
-    if (ImGui::Button("OK")) {
+    if (ImGui::Button(TR("button.ok"))) {
         show_indexing_result_ = false;
     }
 }
@@ -559,27 +598,27 @@ void RagInterface::render_indexing_result() {
 void RagInterface::handle_document_remove(int index) {
     if (index >= 0 && index < static_cast<int>(loaded_documents_.size())) {
         loaded_documents_.erase(loaded_documents_.begin() + index);
-        status_message_ = "Document removed";
+        status_message_ = TRF("rag.status_document_removed", "Document removed");
     }
 }
 
 void RagInterface::clear_documents() {
     loaded_documents_.clear();
-    status_message_ = "Documents cleared";
+    status_message_ = TRF("rag.status_documents_cleared", "Documents cleared");
 }
 
 // === Персистентность: реализация методов управления индексом ===
 void RagInterface::save_index() {
     if (rag_manager_) {
         if (rag_manager_->save_index()) {
-            status_message_ = "Index saved successfully!";
+            status_message_ = TRF("rag.status_saved", "Index saved successfully!");
             std::cout << "[RAG UI] Index saved successfully" << std::endl;
         } else {
-            status_message_ = "Failed to save index";
+            status_message_ = TRF("rag.status_save_failed", "Failed to save index");
             std::cerr << "[RAG UI] Failed to save index" << std::endl;
         }
     } else {
-        status_message_ = "RAG manager not initialized";
+        status_message_ = TRF("rag.manager_not_init", "RAG manager not initialized");
         std::cerr << "[RAG UI] Cannot save index: RAG manager not initialized" << std::endl;
     }
 }
@@ -587,14 +626,15 @@ void RagInterface::save_index() {
 void RagInterface::load_index() {
     if (rag_manager_) {
         if (rag_manager_->load_index()) {
-            status_message_ = "Index loaded successfully!";
+            status_message_ = TRF("rag.status_loaded", "Index loaded successfully!");
             std::cout << "[RAG UI] Index loaded successfully" << std::endl;
         } else {
-            status_message_ = "Failed to load index (file may not exist)";
+            status_message_ = TRF("rag.status_load_failed",
+                                   "Failed to load index (file may not exist)");
             std::cerr << "[RAG UI] Failed to load index" << std::endl;
         }
     } else {
-        status_message_ = "RAG manager not initialized";
+        status_message_ = TRF("rag.manager_not_init", "RAG manager not initialized");
         std::cerr << "[RAG UI] Cannot load index: RAG manager not initialized" << std::endl;
     }
 }
@@ -602,10 +642,10 @@ void RagInterface::load_index() {
 void RagInterface::clear_index() {
     if (rag_manager_) {
         rag_manager_->clear_all_indexes();
-        status_message_ = "Index cleared";
+        status_message_ = TRF("rag.status_cleared", "Index cleared");
         std::cout << "[RAG UI] Index cleared" << std::endl;
     } else {
-        status_message_ = "RAG manager not initialized";
+        status_message_ = TRF("rag.manager_not_init", "RAG manager not initialized");
         std::cerr << "[RAG UI] Cannot clear index: RAG manager not initialized" << std::endl;
     }
 }
