@@ -746,6 +746,23 @@ int host_chat_add_message(LlamaPluginHost* host, const char* role, const char* c
     return 1;
 }
 
+int host_chat_inject_history(LlamaPluginHost* host, const char* history_json) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager || !history_json || !*history_json) return 0;
+    auto* ci = pd->manager->subsystems.chat_interface;
+    if (!ci) return 0;
+
+    return ci->inject_history(std::string(history_json)) ? 1 : 0;
+}
+
+void host_chat_scroll_to_bottom(LlamaPluginHost* host) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager) return;
+    auto* ci = pd->manager->subsystems.chat_interface;
+    if (!ci) return;
+    ci->scroll_to_bottom();
+}
+
 namespace {
 
 /* Роль по умолчанию для запросов без явной модели.
@@ -2933,6 +2950,11 @@ const LlamaHostApi& host_api_table() {
         /* Доступ к настройкам модели (D-abi). */
         a.settings_model_get = host_settings_model_get;
         a.settings_model_set = host_settings_model_set;
+
+        /* Инжект истории диалога (append-only): старый хост оставляет
+         * указатель нулевым; новый плагин проверяет offsetof против size. */
+        a.chat_inject_history = host_chat_inject_history;
+        a.chat_scroll_to_bottom = host_chat_scroll_to_bottom;
         return a;
     }();
     return api;

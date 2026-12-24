@@ -145,6 +145,39 @@ size_t trim_history_to_cap(Json& history, size_t cap) {
     return removed;
 }
 
+/** Инжектировать g_history в чат хоста через chat_inject_history API.
+ *  Вызывается после load_history() (при старте) и после resume_session(). */
+void inject_history_to_host() {
+    if (!g_api || !g_host) return;
+    if (!g_api->chat_inject_history) return;  // старый хост
+    if (!g_history.is_array() || g_history.size() == 0) return;
+
+    // Собираем JSON-массив для хоста: только user/assistant, без system/tool
+    Json filtered = Json::array();
+    for (size_t i = 0; i < g_history.size(); ++i) {
+        const Json& msg = g_history.at(i);
+        std::string role = msg.get("role").as_string_or("");
+        std::string content = msg.get("content").as_string_or("");
+        if (role.empty() || content.empty()) continue;
+        if (role == "system") continue;
+
+        Json entry = Json::object();
+        // Для tool-сообщений меняем роль на assistant (хост их не знает)
+        if (role == "tool") {
+            entry.set("role", Json(std::string("assistant")));
+        } else {
+            entry.set("role", Json(role));
+        }
+        entry.set("content", Json(content));
+        filtered.push_back(std::move(entry));
+    }
+    if (filtered.size() == 0) return;
+
+    const std::string json_str = filtered.dump();
+    g_api->chat_inject_history(g_host, json_str.c_str());
+    // Прокрутка вниз уже внутри inject_history
+}
+
 namespace {
 
 void save_plan_locked() {
@@ -1371,6 +1404,9 @@ ToolResult resume_session(const std::string& name, bool switch_project) {
         if (backup) backup << g_history.dump();
         g_history = restored;
     }
+    // Инжектируем восстановленную историю в чат хоста.
+    inject_history_to_host();
+
     // Без блокировки: раньше save_history() вызывался под g_history_mtx
     // и брал тот же мьютекс повторно (deadlock).
     save_history();

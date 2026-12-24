@@ -115,6 +115,10 @@ SessionLogInfo parse_session_log(const std::string& content);
 // Sessions после подтверждения пользователя).
 ToolResult resume_session(const std::string& name, bool switch_project = false);
 
+// Инжектировать g_history в чат хоста (пересоздать активную беседу с историей).
+// Вызывается после load_history() при старте и после resume_session().
+void inject_history_to_host();
+
 // Хост и API (заполняются plugin_main при init) — для dialog_input и т.п.
 extern LlamaPluginHost* g_host;
 extern const LlamaHostApi* g_api;

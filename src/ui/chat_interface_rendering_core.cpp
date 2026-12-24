@@ -133,6 +133,17 @@ void ChatInterface::render(bool* visible) {
     ImGui::End();
 }
 
+std::string ChatInterface::get_active_agent_mode_name() const {
+    if (!plugin_manager_ || active_agent_mode_index_ < 0) return std::string();
+    auto modes = plugin_manager_->get_agent_modes();
+    if (active_agent_mode_index_ >= static_cast<int>(modes.size())) return std::string();
+    const auto& m = modes[active_agent_mode_index_];
+    if (!m.mode) return std::string();
+    if (m.mode->display_name && *m.mode->display_name) return m.mode->display_name;
+    if (m.mode->name && *m.mode->name) return m.mode->name;
+    return std::string();
+}
+
 ChatInterface::ActiveAgentInfo ChatInterface::get_active_agent_info() const {
     ActiveAgentInfo info;
     if (!plugin_manager_ || active_agent_mode_index_ < 0) return info;

@@ -75,6 +75,7 @@ std::string StateManagerPersistence::serialize_to_json() const {
         json << "      \"created_at\": \"" << conv.created_at << "\",\n";
         json << "      \"updated_at\": \"" << conv.updated_at << "\",\n";
         json << "      \"is_active\": " << (conv.is_active ? "true" : "false") << ",\n";
+        json << "      \"agent_name\": \"" << conv.agent_name << "\",\n";
         json << "      \"messages\": [\n";
 
         bool first_msg = true;
@@ -293,6 +294,16 @@ bool StateManagerPersistence::deserialize_from_json(const std::string& json_data
                 } else {
                     conv.is_active = false;
                 }
+            }
+        }
+
+        // Parse agent_name
+        size_t agent_start = conv_json.find("\"agent_name\"");
+        if (agent_start != std::string::npos) {
+            size_t agent_val_start = find_unescaped_quote(conv_json, agent_start + 12);
+            size_t agent_val_end = find_unescaped_quote(conv_json, agent_val_start + 1);
+            if (agent_val_start != std::string::npos && agent_val_end != std::string::npos) {
+                conv.agent_name = conv_json.substr(agent_val_start + 1, agent_val_end - agent_val_start - 1);
             }
         }
 

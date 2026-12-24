@@ -56,12 +56,18 @@ public:
      */
     void tickDeferredApply();
 
+    /** Сохранённое имя активного режима агента (пусто = Normal). */
+    std::string saved_agent_mode() const { return saved_agent_mode_; }
+    /** Установить сохраняемый режим агента перед save(). */
+    void set_saved_agent_mode(const std::string& mode) { saved_agent_mode_ = mode; }
+
 private:
     WindowManager* window_manager_ = nullptr;
     std::string current_name_;
     std::string workspaces_dir_ = ".config/llama-gui/workspaces";
     std::string pending_imgui_ini_;   // ini-blob ImGui, ожидающий создания контекста
     std::vector<std::string> pending_z_order_;  // порядок окон (задний → передний)
+    std::string saved_agent_mode_;  // режим агента, сохранённый в профиле
 };
 
 } // namespace ui

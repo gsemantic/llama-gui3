@@ -653,6 +653,25 @@ bool MainWindow::initialize(int width, int height) {
         std::cerr << "ERROR initializing plugins: " << e.what() << std::endl;
     }
 
+    // Восстанавливаем сохранённый режим агента после загрузки плагинов.
+    // Плагины (tim_coder и др.) при инициализации инжектят свою историю в чат.
+    // Восстанавливаем режим агента, чтобы активная беседа соответствовала агенту.
+    {
+        const std::string saved_mode = workspace_layout_manager_.saved_agent_mode();
+        if (!saved_mode.empty() && chat_interface_) {
+            std::cerr << "[MainWindow] restoring agent mode: " << saved_mode << std::endl;
+            chat_interface_->set_active_agent_mode(saved_mode);
+        } else if (chat_interface_) {
+            // Даже если режим Normal, переключаемся на Normal-беседу
+            chat_interface_->switch_to_agent_conversation();
+        }
+        // Синхронизируем фильтр бесед в боковой панели
+        if (chat_interface_ && conversation_manager_) {
+            conversation_manager_->set_agent_filter(
+                chat_interface_->get_active_agent_mode_name());
+        }
+    }
+
     is_initialized_ = true;
     LOG_INFO("MainWindow инициализирован успешно");
 
@@ -1375,7 +1394,14 @@ void MainWindow::set_title(const std::string& title) {
 }
 
 void MainWindow::set_agent_mode(const std::string& name) {
-    if (chat_interface_) chat_interface_->set_active_agent_mode(name);
+    if (chat_interface_) {
+        chat_interface_->set_active_agent_mode(name);
+        // Синхронизируем фильтр бесед в боковой панели
+        if (conversation_manager_) {
+            std::string agent_name = chat_interface_->get_active_agent_mode_name();
+            conversation_manager_->set_agent_filter(agent_name);
+        }
+    }
 }
 
 void MainWindow::set_size(int width, int height) {
@@ -1464,6 +1490,11 @@ void MainWindow::on_server_control_command(ServerControlCommand::Action action) 
 }
 
 void MainWindow::save_workspace(const std::string& name) {
+    // Сохраняем текущий режим агента перед записью workspace
+    if (chat_interface_) {
+        workspace_layout_manager_.set_saved_agent_mode(
+            chat_interface_->get_active_agent_mode_name());
+    }
     workspace_layout_manager_.save(name);
 }
 
@@ -1851,6 +1882,16 @@ void MainWindow::initializePlugins() {
     // Передаём plugin_manager в ChatInterface для поддержки режимов агентов
     if (chat_interface_ && plugin_manager_) {
         chat_interface_->set_plugin_manager(plugin_manager_.get());
+    }
+
+    // Колбэк при смене режима агента: синхронизируем фильтр бесед в боковой панели
+    if (chat_interface_) {
+        chat_interface_->set_agent_mode_changed_callback(
+            [this](const std::string& mode_name) {
+                if (conversation_manager_) {
+                    conversation_manager_->set_agent_filter(mode_name);
+                }
+            });
     }
 }
 

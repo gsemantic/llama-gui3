@@ -227,6 +227,24 @@ public:
     /* Установить режим агента по имени (для команд/CLI без GUI). */
     void set_active_agent_mode(const std::string& name);
 
+    /** Колбэк при смене режима агента. Вызывается из set_active_agent_mode()
+     *  и при переключении через комбобокс. */
+    using AgentModeCallback = std::function<void(const std::string& mode_name)>;
+    void set_agent_mode_changed_callback(AgentModeCallback cb) {
+        agent_mode_changed_callback_ = std::move(cb);
+    }
+
+    /** Имя активного режима агента. Пустая строка = Normal-режим. */
+    std::string get_active_agent_mode_name() const;
+
+    /**
+     * @brief Переключить активную беседу в соответствии с текущим режимом агента.
+     * Вызывается после смены агента или загрузки сессии.
+     * Находит первую беседу, принадлежащую текущему агенту, и делает её активной.
+     * Если подходящей беседы нет — создаёт новую.
+     */
+    void switch_to_agent_conversation();
+
     /* Состояние активного режима агента-плагина.
      *
      * Нужно и индикатору ожидания в чате, и нижней строке состояния.
@@ -254,14 +272,28 @@ private:
     void send_message_via_openrouter();
     void send_message_to_agent(const std::string& message);
     void clear_input();
-    void scroll_to_bottom();
-    void scroll_to_top();
+
     /* Восстановить в поле ввода предыдущее сообщение пользователя и так
      * листать назад по всей беседе. */
     void recall_previous_user_message();
     void process_pending_responses();
 
 public:
+    /** Прокрутить ленту чата к последнему сообщению.
+     *  Использует deferred-запрос (pending_scroll_), чтобы сработать
+     *  внутри MessagesScroll, а не в текущем окне (InputArea). */
+    void scroll_to_bottom();
+    /** Прокрутить ленту чата к первому сообщению. */
+    void scroll_to_top();
+
+    /** Заменить историю активной беседы на переданный JSON-массив.
+     *  history_json — строка вида
+     *    [{"role":"user","content":"..."},{"role":"assistant","content":"..."}]
+     *  Системные сообщения и пустые строки пропускаются.
+     *  После замены лента прокручивается к последнему сообщению.
+     *  Возвращает true при успехе. */
+    bool inject_history(const std::string& history_json);
+
     /** Потокобезопасная очередь события агента для доставки в UI.
      *  Вызывается из фонового потока агента (host_agent_mode_push_event).
      *  Событие будет обработано на следующем кадре через process_pending_responses(). */
@@ -383,6 +415,7 @@ private:
     // Plugin manager (for agent modes)
     class llama_gui::plugin::PluginManager* plugin_manager_ = nullptr;
     int active_agent_mode_index_ = -1;  // -1 = Normal, >=0 = plugin agent mode
+    AgentModeCallback agent_mode_changed_callback_;
 
     // Context extension components
     llama_gui::core::ContextMonitor context_monitor_;

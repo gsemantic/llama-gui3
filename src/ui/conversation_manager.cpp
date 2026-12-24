@@ -78,6 +78,9 @@ void ConversationManager::render_conversation_list() {
 
     for (const auto* conv : conversations) {
         if (conv) {
+            // Фильтруем беседы по агенту: показываем только те, что
+            // принадлежат текущему агенту (или Normal, если фильтр пуст)
+            if (conv->agent_name != agent_filter_) continue;
             render_conversation_item(conv);
         }
     }

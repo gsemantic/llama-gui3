@@ -33,6 +33,11 @@ public:
     // Search and filtering
     void set_search_query(const std::string& query);
     void clear_search() { search_query_ = ""; }
+    
+    /** Установить фильтр по агенту. Пустая строка = Normal (показывать
+     *  только беседы без агента). */
+    void set_agent_filter(const std::string& agent_name) { agent_filter_ = agent_name; }
+    std::string get_agent_filter() const { return agent_filter_; }
 
     // Display options
     void set_show_timestamps(bool show) { show_timestamps_ = show; }
@@ -55,6 +60,9 @@ private:
     bool sort_by_name_ = true;
     bool show_context_menu_ = false;
     std::string context_menu_conversation_id_;
+    
+    // Фильтр по агенту: показывать только беседы этого агента (пусто = Normal)
+    std::string agent_filter_;
 
     // References
     StateManager& state_manager_;

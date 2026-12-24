@@ -994,6 +994,10 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     // История активного проекта (session_state.json) и реестр проектов.
     tim::switch_project_history(get_setting("tim_coder.project_root", "."));
 
+    // Инжектируем историю в чат хоста, чтобы пользователь видел,
+    // на чём остановилась работа.
+    tim::inject_history_to_host();
+
     // Прокидываем RAG хоста в инструменты (если поддерживается).
     if (api->rag_search_ex)
         tim::rag_search_ex = [host, api](const std::string& scope,

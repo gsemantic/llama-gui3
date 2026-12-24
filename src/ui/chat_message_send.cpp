@@ -29,10 +29,15 @@ void ChatInterface::add_user_message(const std::string& content) {
     llama_gui::core::Conversation* active_conv = state_manager_.get_active_conversation();
 
     if (!active_conv) {
-        std::string new_conv_id = state_manager_.create_conversation("New Chat");
+        std::string title = "New Chat";
+        std::string agent = get_active_agent_mode_name();
+        if (!agent.empty()) title = agent;
+        std::string new_conv_id = state_manager_.create_conversation(title);
         active_conv = state_manager_.get_conversation(new_conv_id);
         if (!active_conv) return;
         state_manager_.set_active_conversation(new_conv_id);
+        // Помечаем беседу текущим агентом (пусто = Normal)
+        active_conv->agent_name = agent;
     }
 
     llama_gui::core::Message user_msg("user", content);
@@ -52,15 +57,83 @@ void ChatInterface::add_assistant_message(const std::string& content) {
     llama_gui::core::Conversation* active_conv = state_manager_.get_active_conversation();
 
     if (!active_conv) {
-        std::string new_conv_id = state_manager_.create_conversation("New Chat");
+        std::string title = "New Chat";
+        std::string agent = get_active_agent_mode_name();
+        if (!agent.empty()) title = agent;
+        std::string new_conv_id = state_manager_.create_conversation(title);
         active_conv = state_manager_.get_conversation(new_conv_id);
         if (!active_conv) return;
         state_manager_.set_active_conversation(new_conv_id);
+        // Помечаем беседу текущим агентом (пусто = Normal)
+        active_conv->agent_name = agent;
     }
 
     llama_gui::core::Message assistant_msg("assistant", content);
     state_manager_.add_message(active_conv->id, assistant_msg);
     invalidate_cache_for_conversation(active_conv->id);
+}
+
+bool ChatInterface::inject_history(const std::string& history_json) {
+    if (history_json.empty()) return false;
+
+    nlohmann::json msgs;
+    try {
+        msgs = nlohmann::json::parse(history_json);
+    } catch (...) {
+        return false;
+    }
+    if (!msgs.is_array() || msgs.empty()) return false;
+
+    // Убеждаемся, что активная беседа существует
+    llama_gui::core::Conversation* active_conv = state_manager_.get_active_conversation();
+    if (!active_conv) {
+        std::string new_conv_id = state_manager_.create_conversation("Tim Coder");
+        active_conv = state_manager_.get_conversation(new_conv_id);
+        if (!active_conv) return false;
+        state_manager_.set_active_conversation(new_conv_id);
+    }
+
+    // Помечаем беседу именем агента, которому она принадлежит.
+    // Если agent_name уже установлен — сохраняем его (возможно, переключились
+    // между агентами). Если пуст — устанавливаем из текущего режима или заголовка.
+    if (active_conv->agent_name.empty()) {
+        std::string agent_name = get_active_agent_mode_name();
+        if (!agent_name.empty()) {
+            active_conv->agent_name = agent_name;
+        } else {
+            // Если режим Normal, используем заголовок беседы как имя агента.
+            active_conv->agent_name = active_conv->title;
+        }
+    }
+
+    // Очищаем старые сообщения и заменяем новыми
+    active_conv->messages.clear();
+
+    for (const auto& item : msgs) {
+        if (!item.is_object()) continue;
+        auto role_it = item.find("role");
+        auto content_it = item.find("content");
+        if (role_it == item.end() || content_it == item.end()) continue;
+
+        std::string role = role_it->get<std::string>();
+        std::string content = content_it->get<std::string>();
+
+        if (content.empty()) continue;
+        if (role == "system") continue;  // системные — внутренние
+
+        // Маппинг ролей: "tool" → "assistant" для хоста
+        std::string host_role = (role == "user") ? "user" : "assistant";
+
+        llama_gui::core::Message msg(host_role, content);
+        active_conv->messages.push_back(std::move(msg));
+    }
+
+    invalidate_cache_for_conversation(active_conv->id);
+
+    // Прокручиваем к последнему сообщению
+    scroll_to_bottom();
+
+    return true;
 }
 
 void ChatInterface::enqueue_pending_response(const std::string& content) {

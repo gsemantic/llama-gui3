@@ -788,6 +788,25 @@ struct LlamaHostApi {
                                         const char* mode_name,
                                         const char* reason,
                                         const char* re_dispatch_message);
+
+    /* --- Инжект истории диалога (append-only) ---
+     *
+     * Заменяет все сообщения активной беседы на массив из JSON-строки.
+     * history_json — JSON-массив вида:
+     *   [{"role":"user","content":"..."},{"role":"assistant","content":"..."}]
+     * Системные сообщения и пустые строки пропускаются.
+     * После инжекта лента прокручивается к последнему сообщению.
+     *
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, chat_inject_history) + sizeof против api->size.
+     */
+    int (*chat_inject_history)(LlamaPluginHost* host, const char* history_json);
+
+    /* Прокрутить ленту чата к последнему сообщению.
+     * Старый хост оставляет указатель нулевым; новый плагин проверяет
+     * offsetof(LlamaHostApi, chat_scroll_to_bottom) + sizeof против api->size.
+     */
+    void (*chat_scroll_to_bottom)(LlamaPluginHost* host);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

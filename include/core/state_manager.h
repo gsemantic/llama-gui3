@@ -64,6 +64,10 @@ struct Conversation {
     std::string created_at;
     std::string updated_at;
     bool is_active = false;
+    /** Имя агента, которому принадлежит беседа.
+     *  Пустая строка = Normal-режим (локальная LLM / облако).
+     *  Непустое = режим плагинного агента (tim_coder, wp_coder и т.п.). */
+    std::string agent_name;
     
     Conversation() = default;
     explicit Conversation(const std::string& title) : title(title) {
@@ -109,6 +113,7 @@ public:
      * могли оставить включённым у нескольких бесед, и тогда события
      * агента уезжали бы в чужую вкладку. */
     Conversation* get_active_conversation() const;
+    std::string get_active_conversation_id() const { return impl_->active_conversation_id_; }
     std::vector<Conversation*> get_all_conversations() const;
 
     // Управление сообщениями (делегирование StateManagerConversation)

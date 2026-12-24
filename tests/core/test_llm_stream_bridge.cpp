@@ -424,10 +424,27 @@ void test_new_host_api_fields_are_append_only() {
     /* Перехват терминала (append-only, после rag_embedding_info). */
     TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, terminal_log_read),
                       offsetof(LlamaHostApi, rag_embedding_info) + sizeof(void*));
+    /* Переключение режима агента (append-only, после terminal_log_read). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_request_switch),
+                      offsetof(LlamaHostApi, terminal_log_read) + sizeof(void*));
+    /* Доступ к настройкам модели (append-only, после agent_mode_request_switch). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, settings_model_get),
+                      offsetof(LlamaHostApi, agent_mode_request_switch) + sizeof(void*));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, settings_model_set),
+                      offsetof(LlamaHostApi, settings_model_get) + sizeof(void*));
+    /* Переключение с перенаправлением (append-only, после settings_model_set). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, agent_mode_request_switch_ex),
+                      offsetof(LlamaHostApi, settings_model_set) + sizeof(void*));
+    /* Инжект истории диалога (append-only, после agent_mode_request_switch_ex). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, chat_inject_history),
+                      offsetof(LlamaHostApi, agent_mode_request_switch_ex) + sizeof(void*));
+    /* Прокрутка к последнему сообщению (append-only, после chat_inject_history). */
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, chat_scroll_to_bottom),
+                      offsetof(LlamaHostApi, chat_inject_history) + sizeof(void*));
     /* Хвост структуры — последнее добавленное поле. Сюда же добавляется
      * assert для следующего поля; суть проверки — «ничего не вставлено
      * в середину». */
-    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, terminal_log_read) + sizeof(void*),
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, chat_scroll_to_bottom) + sizeof(void*),
                       sizeof(LlamaHostApi));
 }
 

@@ -83,6 +83,9 @@ bool WorkspaceLayoutManager::save(const std::string& name) {
         }
         config_json["windows"] = windows_json;
 
+        // Сохраняем активный режим агента (пустая строка = Normal)
+        config_json["agent_mode"] = saved_agent_mode_;
+
         // Полное состояние ImGui (collapsed, скроллы, ширины колонок и пр.)
         // как ini-blob внутри JSON. Раскладка окон при этом остаётся в
         // "windows" выше — blob лишь дополняет её служебными состояниями.
@@ -168,6 +171,9 @@ bool WorkspaceLayoutManager::load(const std::string& name) {
         }
 
         window_manager_->loadWorkspaceConfig(config);
+
+        // Восстанавливаем сохранённый режим агента
+        saved_agent_mode_ = config_json.value("agent_mode", std::string());
 
         // ini-blob ImGui: контекста при загрузке профиля ещё нет (load вызывается
         // из initialize() до run()) — откладываем применение до applyPendingImguiIni()

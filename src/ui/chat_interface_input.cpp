@@ -476,7 +476,15 @@ void ChatInterface::render_agent_mode_selector() {
 
     int idx = active_agent_mode_index_ + 1; // 0=Normal, 1+=plugin modes
     if (ImGui::Combo("##agent_mode", &idx, combo_buf.c_str())) {
+        const int old_idx = active_agent_mode_index_;
         active_agent_mode_index_ = idx - 1;
+        // Переключаемся на беседу, соответствующую выбранному агенту
+        switch_to_agent_conversation();
+        // Уведомляем MainWindow об изменении режима
+        if (agent_mode_changed_callback_) {
+            const std::string agent_name = get_active_agent_mode_name();
+            agent_mode_changed_callback_(agent_name);
+        }
     }
     ImGui::SameLine();
     if (active_agent_mode_index_ >= 0) {
@@ -497,11 +505,50 @@ void ChatInterface::set_active_agent_mode(const std::string& name) {
         if (nm == name || m.mode->name == name) {
             active_agent_mode_index_ = static_cast<int>(i);
             std::cerr << "[Chat] set_active_agent_mode -> " << nm << " (idx=" << i << ")" << std::endl;
+            // Переключаемся на беседу этого агента
+            switch_to_agent_conversation();
+            // Уведомляем MainWindow об изменении режима
+            if (agent_mode_changed_callback_) {
+                agent_mode_changed_callback_(nm);
+            }
             return;
         }
     }
     active_agent_mode_index_ = -1;
     std::cerr << "[Chat] set_active_agent_mode: mode '" << name << "' not found" << std::endl;
+    // Сбросили на Normal — переключаемся на Normal-беседу
+    switch_to_agent_conversation();
+    if (agent_mode_changed_callback_) {
+        agent_mode_changed_callback_(std::string());
+    }
+}
+
+void ChatInterface::switch_to_agent_conversation() {
+    const std::string current_agent = get_active_agent_mode_name();
+    auto all_convs = state_manager_.get_all_conversations();
+
+    // Ищем первую беседу, принадлежащую текущему агенту (или Normal, если агент не выбран)
+    for (auto* conv : all_convs) {
+        if (conv && conv->agent_name == current_agent) {
+            if (conv->id != state_manager_.get_active_conversation_id()) {
+                state_manager_.set_active_conversation(conv->id);
+                std::cerr << "[Chat] switched to " << current_agent
+                          << " conversation: " << conv->title << std::endl;
+            }
+            return;
+        }
+    }
+
+    // Если подходящей беседы нет — создаём новую
+    std::string title = current_agent.empty() ? "New Chat" : current_agent;
+    std::string new_id = state_manager_.create_conversation(title);
+    auto* new_conv = state_manager_.get_conversation(new_id);
+    if (new_conv) {
+        new_conv->agent_name = current_agent;
+        state_manager_.set_active_conversation(new_id);
+        std::cerr << "[Chat] created new " << (current_agent.empty() ? "Normal" : current_agent)
+                  << " conversation" << std::endl;
+    }
 }
 
 void ChatInterface::send_message_to_agent(const std::string& message) {
