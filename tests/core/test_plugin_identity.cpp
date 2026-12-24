@@ -68,7 +68,7 @@ void assert_sanitized(const std::string& input, const std::string& expected) {
 
 void test_valid_names() {
     assert_valid("a");
-    assert_valid("wp_coder");
+    assert_valid("tim_coder");
     assert_valid("hello_plugin");
     assert_valid("rag-agent");
     assert_valid("a1");
@@ -122,7 +122,7 @@ void test_invalid_names_unicode_digits() {
 // ============================================================================
 
 void test_sanitize_keeps_valid_names_untouched() {
-    assert_sanitized("wp_coder", "wp_coder");
+    assert_sanitized("tim_coder", "tim_coder");
     assert_sanitized("a", "a");
     assert_sanitized("rag-agent", "rag-agent");
 }
@@ -271,7 +271,7 @@ void test_sanitize_idempotent() {
     // имя, прошедшее через два потребителя (меню и RAG-скоуп),
     // разошлось бы само с собой.
     const char* names[] = {
-        "wp_coder", "WP Coder", "wp coder", "../etc/passwd", "",
+        "tim_coder", "WP Coder", "wp coder", "../etc/passwd", "",
         "!!!", "Плагин", "a", "wp..coder", "123plugin", "wp-_-coder",
     };
     for (const char* n : names) {

@@ -93,18 +93,18 @@ void test_resolve_scope_default_and_own() {
     std::string suffix = "не тронут";
     std::string error;
 
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "", suffix, error));
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "", suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string());
 
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "plugin:wp_coder", suffix, error));
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder", suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string());
 
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("archive"));
 
     /* Точка в суффиксе разрешена (домен: site.example.com). */
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "plugin:wp_coder:site.example.com",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:site.example.com",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("site.example.com"));
 }
@@ -114,19 +114,19 @@ void test_resolve_scope_rejects_foreign_and_broken() {
     std::string error;
 
     /* Чужой плагин. */
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "plugin:siteparser", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:siteparser", suffix, error));
     TEST_ASSERT_FALSE(error.empty());
 
     /* «Прилипание» к чужому имени: plugin:wp_coder_extra — не суффикс, а
      * другой плагин с похожим именем. */
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "plugin:wp_coder_extra", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder_extra", suffix, error));
 
     /* Выход из каталога. */
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "../../etc", suffix, error));
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "plugin:wp_coder:../x", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "../../etc", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder:../x", suffix, error));
 
     /* Пустой суффикс после двоеточия — опечатка, а не «по умолчанию». */
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "plugin:wp_coder:", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder:", suffix, error));
 
     /* Невалидное имя самого плагина (хост такого не пропустит, но
      * проверка должна быть и здесь: имя приходит из PluginInfo). */
@@ -140,7 +140,7 @@ void test_resolve_scope_rejects_foreign_and_broken() {
 void test_ex_respects_disabled_before_scope() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder", /*allowed=*/false);
+    const RagCallContext ctx = ctx_for(reg, "tim_coder", /*allowed=*/false);
 
     /* Выключенный RAG отвечает disabled ДАЖЕ на заведомо чужой скоуп:
      * иначе плагин по коду "bad_scope" решил бы, что дело в имени. */
@@ -152,7 +152,7 @@ void test_ex_unavailable_without_registry() {
     RagCallContext ctx;
     ctx.registry = nullptr;
     ctx.allowed = true;
-    ctx.plugin_name = "wp_coder";
+    ctx.plugin_name = "tim_coder";
 
     const json j = take_json(rag_scope_info_impl(ctx, ""));
     TEST_ASSERT_TRUE(has_code(j, "unavailable"));
@@ -161,7 +161,7 @@ void test_ex_unavailable_without_registry() {
 void test_ex_bad_scope_is_reported() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     const json j = take_json(rag_search_ex_impl(ctx, "plugin:siteparser", "q", 3, ""));
     TEST_ASSERT_TRUE(has_code(j, "bad_scope"));
@@ -175,7 +175,7 @@ void test_ex_bad_scope_is_reported() {
 void test_index_then_search_json() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     const std::string doc = (root / "doc.txt").string();
     const std::string text = "alpha unique marker for wp_coder scope";
@@ -205,7 +205,7 @@ void test_index_then_search_json() {
 void test_bad_request_codes() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     TEST_ASSERT_TRUE(has_code(take_json(rag_search_ex_impl(ctx, "", "", 5, "")),
                               "bad_request"));
@@ -222,7 +222,7 @@ void test_info_reports_unavailability_honestly() {
     /* Реестр БЕЗ эмбеддингов: index_document вернёт 0, а info обязан
      * сказать «нет эмбеддингов», а не «индекс пуст». */
     RagRegistry reg(root.string(), nullptr);
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     const json info = take_json(rag_scope_info_impl(ctx, ""));
     TEST_ASSERT_EQUAL(info.value("ok", false), true);
@@ -271,7 +271,7 @@ void test_two_plugins_do_not_see_each_other() {
 void test_remove_document_lets_index_again() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     const std::string doc = (root / "doc.txt").string();
     write_file(doc, "alpha unique marker\n");
@@ -301,7 +301,7 @@ void test_remove_document_lets_index_again() {
 void test_clear_and_flush_return_status() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     const std::string doc = (root / "doc.txt").string();
     write_file(doc, "alpha unique marker\n");
@@ -325,22 +325,22 @@ void test_resolve_scope_appends_extra_suffix() {
     std::string error;
 
     /* Пустой запрошенный суффикс + extra → extra. */
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "", suffix, error, "s1"));
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "", suffix, error, "s1"));
     TEST_ASSERT_EQUAL(suffix, std::string("s1"));
 
     /* Запрошенный "archive" + extra "s1" → "archives1": дописывается. */
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
                                    suffix, error, "s1"));
     TEST_ASSERT_EQUAL(suffix, std::string("archives1"));
 
     /* Без extra поведение прежнее. */
-    TEST_ASSERT_TRUE(resolve_scope("wp_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("archive"));
 
     /* Невалидный extra нормализуется вместе со скоупом → bad_scope, а не
      * запись «в никуда». */
-    TEST_ASSERT_FALSE(resolve_scope("wp_coder", "", suffix, error, "../x"));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "", suffix, error, "../x"));
     TEST_ASSERT_FALSE(error.empty());
 }
 
@@ -357,7 +357,7 @@ void test_scope_suffix_isolates_index() {
     write_file(doc, text + "\n");
 
     /* Индексируем в "plugin:wp_coder:archive" с суффиксом "s1" → "archives1". */
-    RagCallContext ctx = ctx_for(reg, "wp_coder");
+    RagCallContext ctx = ctx_for(reg, "tim_coder");
     ctx.scope_suffix = "s1";
     const json idx = take_json(
         rag_index_document_ex_impl(ctx, "plugin:wp_coder:archive", doc, ""));
@@ -373,7 +373,7 @@ void test_scope_suffix_isolates_index() {
     TEST_ASSERT(!hit["chunks"].empty());
 
     /* Поиск БЕЗ суффикса — другой скоуп, ничего не видит (изоляция). */
-    RagCallContext no_suffix = ctx_for(reg, "wp_coder");
+    RagCallContext no_suffix = ctx_for(reg, "tim_coder");
     const json miss = take_json(
         rag_search_ex_impl(no_suffix, "plugin:wp_coder:archive", text, 5, ""));
     TEST_ASSERT_EQUAL(miss.value("ok", false), true);
@@ -401,7 +401,7 @@ void test_scope_suffix_isolates_index() {
 void test_archive_live_example() {
     const auto root = temp_root();
     RagRegistry reg(root.string(), fallback_embeddings());
-    const RagCallContext ctx = ctx_for(reg, "wp_coder");
+    const RagCallContext ctx = ctx_for(reg, "tim_coder");
 
     /* Документ архива — ровно как его пишет archive_write: заголовок с
      * локатором session_id:call_id (+ file:line), затем полный текст. */

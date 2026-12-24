@@ -123,9 +123,9 @@ void test_plugin_config_defaults_to_enabled() {
     // Нет настройки — включено (§3.2). Иначе каждый плагин без plugin.json
     // был бы молча выключен.
     auto s = make_settings();
-    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "wp_coder").enabled);
+    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "tim_coder").enabled);
     /* Нет настроек вообще / пустое имя — тоже «включено по умолчанию». */
-    TEST_ASSERT_TRUE(plugin_rag_config(nullptr, "wp_coder").enabled);
+    TEST_ASSERT_TRUE(plugin_rag_config(nullptr, "tim_coder").enabled);
     TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "").enabled);
 }
 
@@ -133,14 +133,14 @@ void test_plugin_config_reads_and_toggles_live() {
     // Настройка читается на каждом вызове → правка без перезапуска.
     auto s = make_settings();
     s->set_custom_setting("plugin.wp_coder.rag.enabled", "false");
-    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "wp_coder").enabled);
+    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
 
     s->set_custom_setting("plugin.wp_coder.rag.enabled", "true");
-    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "wp_coder").enabled);
+    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "tim_coder").enabled);
 
     /* "1"/"0" — тоже валидные булевы значения. */
     s->set_custom_setting("plugin.wp_coder.rag.enabled", "0");
-    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "wp_coder").enabled);
+    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
 }
 
 void test_plugin_config_is_per_plugin() {
@@ -148,7 +148,7 @@ void test_plugin_config_is_per_plugin() {
     auto s = make_settings();
     s->set_custom_setting("plugin.wp_coder.rag.enabled", "false");
 
-    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "wp_coder").enabled);
+    TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
     TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "siteparser").enabled);
     /* «Прилипание» имени: wp_coder_extra — другой плагин. */
     TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "wp_coder_extra").enabled);

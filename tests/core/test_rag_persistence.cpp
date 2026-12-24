@@ -59,7 +59,7 @@ void test_index_survives_restart() {
 
     {
         RagRegistry reg(root.string(), fallback_embeddings());
-        auto store = reg.get("wp_coder");
+        auto store = reg.get("tim_coder");
         TEST_ASSERT(store != nullptr);
         TEST_ASSERT(store->index_document(doc) > 0);
         /* Без явного flush: индекс должен пережить выгрузку за счёт
@@ -69,7 +69,7 @@ void test_index_survives_restart() {
 
     {
         RagRegistry reg(root.string(), fallback_embeddings());
-        auto store = reg.get("wp_coder");
+        auto store = reg.get("tim_coder");
         TEST_ASSERT(store != nullptr);
 
         /* search открывает индекс с диска (info() этого не делает). */

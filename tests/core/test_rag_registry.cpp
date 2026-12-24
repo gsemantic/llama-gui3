@@ -70,7 +70,7 @@ std::shared_ptr<EmbeddingGenerator> fallback_embeddings() {
 
 void test_scope_valid_plugin_name() {
     std::string scope;
-    TEST_ASSERT_TRUE(normalize_scope("wp_coder", "", scope));
+    TEST_ASSERT_TRUE(normalize_scope("tim_coder", "", scope));
     TEST_ASSERT_EQUAL(scope, "plugin:wp_coder");
 
     TEST_ASSERT_TRUE(normalize_scope("a", "", scope));
@@ -101,16 +101,16 @@ void test_scope_rejects_bad_plugin_names() {
 
 void test_scope_rejects_bad_suffix() {
     std::string scope;
-    TEST_ASSERT_TRUE(normalize_scope("wp_coder", "archive", scope));
+    TEST_ASSERT_TRUE(normalize_scope("tim_coder", "archive", scope));
     TEST_ASSERT_EQUAL(scope, "plugin:wp_coder:archive");
 
-    TEST_ASSERT_TRUE(normalize_scope("wp_coder", "site-example.com", scope));
+    TEST_ASSERT_TRUE(normalize_scope("tim_coder", "site-example.com", scope));
     TEST_ASSERT_EQUAL(scope, "plugin:wp_coder:site-example.com");
 
     /* Двоеточие в суффиксе запрещено: это разделитель скоупа. */
-    TEST_ASSERT_FALSE(normalize_scope("wp_coder", "a:b", scope));
+    TEST_ASSERT_FALSE(normalize_scope("tim_coder", "a:b", scope));
     /* Путь тоже. */
-    TEST_ASSERT_FALSE(normalize_scope("wp_coder", "../archive", scope));
+    TEST_ASSERT_FALSE(normalize_scope("tim_coder", "../archive", scope));
 }
 
 void test_scope_long_name_rejected() {
@@ -289,7 +289,7 @@ void test_registry_get_creates_store() {
     const auto root = temp_root();
     RagRegistry reg(root.string());
 
-    auto store = reg.get("wp_coder");
+    auto store = reg.get("tim_coder");
     TEST_ASSERT(store != nullptr);
     TEST_ASSERT_EQUAL(store->scope(), "plugin:wp_coder");
 
@@ -336,8 +336,8 @@ void test_registry_same_plugin_same_store() {
  * иначе каждый вызов rag_search создавал бы новый пустой индекс. */
     const auto root = temp_root();
     RagRegistry reg(root.string());
-    auto a1 = reg.get("wp_coder");
-    auto a2 = reg.get("wp_coder");
+    auto a1 = reg.get("tim_coder");
+    auto a2 = reg.get("tim_coder");
     TEST_ASSERT(a1 == a2);
     TEST_ASSERT_EQUAL(reg.loaded_count(), 1u);
 }
@@ -345,8 +345,8 @@ void test_registry_same_plugin_same_store() {
 void test_registry_suffix_creates_distinct_store() {
     const auto root = temp_root();
     RagRegistry reg(root.string());
-    auto a = reg.get("wp_coder", "");
-    auto b = reg.get("wp_coder", "archive");
+    auto a = reg.get("tim_coder", "");
+    auto b = reg.get("tim_coder", "archive");
     TEST_ASSERT(a != b);
     TEST_ASSERT_EQUAL(a->scope(), "plugin:wp_coder");
     TEST_ASSERT_EQUAL(b->scope(), "plugin:wp_coder:archive");
@@ -401,7 +401,7 @@ void test_registry_lru_eviction_flushes() {
 void test_registry_list_includes_disk_dirs() {
     const auto root = temp_root();
     RagRegistry reg(root.string());
-    (void)reg.get("wp_coder");
+    (void)reg.get("tim_coder");
 
     /* Каталог на диске есть → list() обязан его видеть даже если бы
  * реестр был новым (после перезапуска процесса). */
@@ -409,7 +409,7 @@ void test_registry_list_includes_disk_dirs() {
     const auto names = fresh.list();
     bool found = false;
     for (const auto& n : names) {
-        if (n.find("wp_coder") != std::string::npos) found = true;
+        if (n.find("tim_coder") != std::string::npos) found = true;
     }
     TEST_ASSERT_TRUE(found);
 }
@@ -417,11 +417,11 @@ void test_registry_list_includes_disk_dirs() {
 void test_registry_remove_deletes_dir() {
     const auto root = temp_root();
     RagRegistry reg(root.string());
-    auto s = reg.get("wp_coder");
+    auto s = reg.get("tim_coder");
     const std::string path = s->info().path;
     TEST_ASSERT(std::filesystem::exists(path));
 
-    TEST_ASSERT_TRUE(reg.remove("wp_coder"));
+    TEST_ASSERT_TRUE(reg.remove("tim_coder"));
     TEST_ASSERT_FALSE(std::filesystem::exists(path));
 }
 
@@ -484,7 +484,7 @@ void test_registry_and_store_are_threadsafe() {
     std::vector<std::thread> threads;
     for (int t = 0; t < 2; ++t) {
         threads.emplace_back([&, t] {
-            const char* name = (t == 0) ? "wp_coder" : "siteparser";
+            const char* name = (t == 0) ? "tim_coder" : "siteparser";
             for (int i = 0; i < 40; ++i) {
                 auto store = reg.get(name);
                 if (!store) {

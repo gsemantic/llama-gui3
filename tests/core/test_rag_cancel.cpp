@@ -76,7 +76,7 @@ RagCallContext ctx_for(RagRegistry& reg, bool write = true) {
     RagCallContext ctx;
     ctx.registry = &reg;
     ctx.allowed = true;
-    ctx.plugin_name = "wp_coder";
+    ctx.plugin_name = "tim_coder";
     ctx.has_rag_access = true;
     ctx.has_rag_write = write;
     ctx.plugin_enabled = true;

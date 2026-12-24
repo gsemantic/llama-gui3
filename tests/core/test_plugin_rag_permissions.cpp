@@ -70,7 +70,7 @@ bool has_code(const json& j, const std::string& code) {
 
 /* Контекст с явными правами. По умолчанию оба false — «нет манифеста». */
 RagCallContext ctx_for(RagRegistry& reg, bool access, bool write,
-                       const std::string& plugin = "wp_coder") {
+                       const std::string& plugin = "tim_coder") {
     RagCallContext ctx;
     ctx.registry = &reg;
     ctx.allowed = true;
@@ -189,7 +189,7 @@ void test_disabled_and_unavailable_beat_denied() {
     RagCallContext off;
     off.registry = nullptr;
     off.allowed = false;
-    off.plugin_name = "wp_coder";
+    off.plugin_name = "tim_coder";
     off.has_rag_access = false;
     off.has_rag_write = false;
     TEST_ASSERT_TRUE(has_code(take_json(rag_search_ex_impl(off, "", "q", 3, "")),
@@ -199,7 +199,7 @@ void test_disabled_and_unavailable_beat_denied() {
     RagCallContext no_reg;
     no_reg.registry = nullptr;
     no_reg.allowed = true;
-    no_reg.plugin_name = "wp_coder";
+    no_reg.plugin_name = "tim_coder";
     no_reg.has_rag_access = true;
     no_reg.has_rag_write = true;
     TEST_ASSERT_TRUE(has_code(take_json(rag_search_ex_impl(no_reg, "", "q", 3, "")),
@@ -230,17 +230,17 @@ void test_settings_guard_own_vs_foreign() {
     using SD = SettingsWriteDecision;
 
     /* Своё — можно. */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder", "plugin.wp_coder.theme") ==
+    TEST_ASSERT(check_plugin_settings_write("tim_coder", "plugin.wp_coder.theme") ==
                 SD::Allowed);
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.wp_coder.window.x") ==
                 SD::Allowed);
     /* Свой суффикс, начинающийся с "rag", но не равный "rag" — можно. */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.wp_coder.rag_extra.on") ==
                 SD::Allowed);
     /* Обычные (не plugin.*) настройки — как раньше. */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder", "ui.theme") ==
+    TEST_ASSERT(check_plugin_settings_write("tim_coder", "ui.theme") ==
                 SD::Allowed);
 }
 
@@ -248,20 +248,20 @@ void test_settings_guard_host_owned_and_foreign_denied() {
     using SD = SettingsWriteDecision;
 
     /* Свой .rag.* — host-owned, писать нельзя. */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.wp_coder.rag.enabled") ==
                 SD::Denied);
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.wp_coder.rag") == SD::Denied);
     /* Чужой плагин — нельзя (и .rag., и обычный ключ). */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.siteparser.rag.enabled") ==
                 SD::Denied);
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.siteparser.theme") ==
                 SD::Denied);
     /* «Прилипание» к своему имени: plugin.wp_coder_extra — чужое. */
-    TEST_ASSERT(check_plugin_settings_write("wp_coder",
+    TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.wp_coder_extra.rag.enabled") ==
                 SD::Denied);
     /* Нет плагина (self пуст) → любой plugin.* запрещён. */
@@ -278,16 +278,16 @@ void test_legacy_warns_without_permission() {
 
     /* Нет rag_access → предупреждение непустое и называет плагин/право. */
     const std::string w =
-        legacy_rag_permission_warning("wp_coder", no_access, "rag_access",
+        legacy_rag_permission_warning("tim_coder", no_access, "rag_access",
                                       "rag_search");
     TEST_ASSERT(!w.empty());
-    TEST_ASSERT(w.find("wp_coder") != std::string::npos);
+    TEST_ASSERT(w.find("tim_coder") != std::string::npos);
     TEST_ASSERT(w.find("rag_access") != std::string::npos);
     TEST_ASSERT(w.find("rag_search") != std::string::npos);
 
     /* Есть право → предупреждать не о чем (пустая строка). */
     TEST_ASSERT(legacy_rag_permission_warning(
-                    "wp_coder", {"rag_access"}, "rag_access", "rag_search")
+                    "tim_coder", {"rag_access"}, "rag_access", "rag_search")
                     .empty());
 
     /* Нет манифеста (пусто) → предупреждение: легаси не имеет права, но

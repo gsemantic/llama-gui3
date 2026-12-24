@@ -273,6 +273,18 @@ std::string Agent::run(const std::string& user_message,
         const std::string base_request_json = request_json;
         request_json = with_model_role(base_request_json, cfg_.model_role);
 
+        /* max_tokens из адаптивного лимита вставляем в request_json.
+         * Хост парсит его и передаёт провайдеру. */
+        if (cfg_.max_output_tokens > 0) {
+            std::string token_field = ",\"max_tokens\":" +
+                std::to_string(cfg_.max_output_tokens);
+            /* Вставляем перед закрывающей } — либо в tools-объект,
+             * либо в пустой {}. */
+            if (request_json.size() > 1 && request_json.back() == '}') {
+                request_json.insert(request_json.size() - 1, token_field);
+            }
+        }
+
         LlmTurn turn;
         std::string streamed;
         bool ok = false;
@@ -461,6 +473,24 @@ std::string Agent::run(const std::string& user_message,
                 "Не повторяй уже написанное, не начинай заново.")));
             messages.push_back(n);
             continue;
+        }
+        /* Адаптивное снижение max_tokens на 20% после finish=length
+         * (без продолжения — значит модель упёрлась и не может завершить).
+         * Снижаем лимит, чтобы следующий ход был короче. */
+        if (finish_reason_truncated(turn.finish_reason)) {
+            long long current = cfg_.max_output_tokens;
+            if (current > 4096) {
+                cfg_.max_output_tokens =
+                    std::max<long long>(4096, current * 8 / 10);
+                if (cfg_.log) {
+                    cfg_.log("adaptive max_output: " +
+                             std::to_string(current) + " -> " +
+                             std::to_string(cfg_.max_output_tokens));
+                }
+            }
+        } else if (cfg_.max_output_tokens > 0) {
+            /* Успешный ход — восстанавливаем лимит. */
+            cfg_.max_output_tokens = 0;
         }
 
         if (turn.tool_calls.empty()) {
