@@ -213,6 +213,17 @@ void render_settings_sources([[maybe_unused]] UiDeps& deps, Config& draft) {
                               "подтверждения. Только для type=page.");
         }
         ImGui::SameLine();
+        // Per-source headless override.
+        bool src_headless = (s.headless_enabled == 1);
+        std::snprintf(label, sizeof(label), "HL##src_hl_%zu", i);
+        if (ImGui::Checkbox(label, &src_headless)) {
+            s.headless_enabled = src_headless ? 1 : 0;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Headless-рендер для этого источника "
+                              "(если сайт блокирует HTTP)");
+        }
+        ImGui::SameLine();
         std::snprintf(label, sizeof(label), "##src_type_%zu", i);
         ImGui::SetNextItemWidth(70.0f);
         combo_type(label, s.type);
@@ -260,7 +271,7 @@ void render_settings_sources([[maybe_unused]] UiDeps& deps, Config& draft) {
     ImGui::SameLine();
     llama_gui::ui::InputTextContextMenu();
     if (ImGui::Button("Добавить источник") && !new_url.empty()) {
-        draft.sources.push_back(SourceConfig{new_url, new_type, SourceExtract{}, true});
+        draft.sources.push_back(SourceConfig{new_url, new_type, SourceExtract{}, true, false, -1, "", "", ""});
         new_url.clear();
     }
 

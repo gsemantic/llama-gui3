@@ -97,6 +97,10 @@ inline std::vector<std::string> base_tool_groups(const std::string& name) {
     if (name == "ask_user") return {"ask_user"};
     if (name == "todo") return {"todo"};
     if (name == "switch_mode") return {"mode.switch"};
+    if (name == "delegate") return {"agent.delegate"};
+    if (name == "review") return {"agent.review"};
+    if (name == "review_loop") return {"agent.review"};
+    if (name == "role_info") return {"agent.delegate"};
     if (name == "settings_get" || name == "settings_diff" ||
         name == "settings_set")
         return {"settings.domain"};

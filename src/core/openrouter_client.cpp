@@ -551,7 +551,8 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
      * размышление здесь — не ответ. Если модель не выдала content и
      * вызовов, reasoning обязан уйти только в reasoning-канал, иначе
      * плагин примет обрывок мысли за итоговый отчёт и закроет задачу. */
-    const bool agent_request = !params.tools.empty() && on_reasoning != nullptr;
+    const bool agent_request =
+        (!params.tools.empty() || params.agent_mode) && on_reasoning != nullptr;
 
     // Стратегия ретраев:
     //  - до 3 попыток суммарно;
@@ -812,7 +813,8 @@ bool OpenRouterClient::complete_streaming_async(const OpenRouterRequestParams& p
          * примет обрезок мысли за финал. Для обычного чата (tools нет)
          * поведение прежнее: reasoning подставляется как текст. */
         const bool agent_reasoning_only =
-            fallback.content_from_reasoning && !params.tools.empty() &&
+            fallback.content_from_reasoning &&
+            (!params.tools.empty() || params.agent_mode) &&
             on_reasoning != nullptr;
         if (fallback.success && agent_reasoning_only) {
             acc_usage.prompt_tokens = fallback.prompt_tokens;

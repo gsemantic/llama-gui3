@@ -48,6 +48,15 @@ struct SourceConfig {
     // после явного одобрения извлечённый материал идёт в рерайт. Не ломает
     // обычный (без подтверждения) поток обхода.
     bool preview = false;
+    // Per-source override для network-настроек. Позволяет агенту запомнить,
+    // какие обходные сработали для конкретного источника:
+    //   - headless_enabled: -1 = use global, 0 = off, 1 = on
+    //   - user_agent:  пусто = use global
+    //   - extra_headers: пусто = use global
+    int headless_enabled = -1;
+    std::string user_agent;    // пусто = глобальный
+    std::string extra_headers; // пусто = глобальные (напр. Cookie, Referer)
+    std::string proxy;         // пусто = глобальный (Tor: socks5://127.0.0.1:9050)
 };
 
 // Копирайт-нормы для механического приведения (SeoReformer, Phase 2) и

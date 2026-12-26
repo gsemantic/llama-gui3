@@ -231,9 +231,34 @@ struct RoutingModel {
     double price_per_image = -1.0;   // < 0 = из models.dev / [image]
 };
 
+struct AgentPreset {
+    std::string name;          // fast-coder, thorough-debug...
+    std::string reasoning;     // off/low/medium/high; пусто = дефолт модели
+    double temperature = -1.0; // <= 0 = не менять
+    int max_tokens = 0;        // 0 = не менять
+    int max_steps = 0;         // 0 = не менять
+    std::string tool_groups;   // сужение tool_groups роли; пусто = не менять
+    std::string skills_mode;   // full/index/off; пусто = не менять
+    bool read_only = false;    // можно только включить, не выключить
+};
+
+struct AgentRoleProfile {
+    std::string behavior;      // orchestrator | worker | reviewer | planner | auditor
+    bool read_only = false;    // сильнее пресетов — вырезает мутации
+    std::string tool_groups;   // "full" или список
+    std::vector<std::string> delegate_to;   // только для orchestrator
+    std::string escalate_to;   // только для worker
+    std::string confirm;       // always | session | auto; пусто = always
+    int max_steps = 0;         // 0 = дефолт плагина/режима
+    int max_depth = 1;         // глубина вложенности
+    int max_delegations_per_turn = 4;  // макс. делегирований за один ход
+    std::vector<AgentPreset> presets;
+};
+
 struct RoutingRole {
     std::string name;          // session, fast, strong, compaction...
     std::string model;         // RoutingModel::name
+    AgentRoleProfile agent;    // необязательный профиль; пустой = обычный алиас
 };
 
 struct ModelRoutingSettings {
@@ -402,6 +427,7 @@ public:
     void deserializeOpenRouterSettings(const nlohmann::json& j);
     void deserializeImageSettings(const nlohmann::json& j);
     void deserializeModelRoutingSettings(const nlohmann::json& j);
+    void normalize_model_routing_settings();
 
     // Управление профилями
     std::vector<std::string> list_profiles() const;

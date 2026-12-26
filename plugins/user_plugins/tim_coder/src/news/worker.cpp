@@ -940,6 +940,25 @@ void Worker::process_run(const Config& cfg_in) {
     }
 }
 
+// Применяет per-source переопределения к глобальным сетевым настройкам.
+// Поля SourceConfig: headless_enabled (-1 = global), user_agent (пусто = global),
+// extra_headers (пусто = global). При переопределении extra_headers полностью
+// заменяет глобальные (не дополняет) — для случая сайтов, требующих конкретных
+// Cookie/Referer.
+static NetworkConfig effective_network(const NetworkConfig& base,
+                                      const SourceConfig& src) {
+    NetworkConfig net = base;
+    if (src.headless_enabled >= 0)
+        net.headless_enabled = (src.headless_enabled != 0);
+    if (!src.user_agent.empty())
+        net.user_agent = src.user_agent;
+    if (!src.extra_headers.empty())
+        net.extra_headers = src.extra_headers;
+    if (!src.proxy.empty())
+        net.proxy = src.proxy;
+    return net;
+}
+
 bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t retries) {
     auto make_source_article = [&]() {
         Article a;
@@ -962,7 +981,8 @@ bool Worker::process_source(const Config& cfg, const SourceConfig& src, uint32_t
         return true;   // постоянный сбой: ретраи бессмысленны
     }
 
-    const FetchResult res = fetcher_->fetch(src.url, src.type, cfg.network);
+    const FetchResult res = fetcher_->fetch(src.url, src.type,
+        effective_network(cfg.network, src));
     if (!res.ok) {
         Article a = make_source_article();
         a.status = TaskStatus::Error;

@@ -31,6 +31,8 @@ struct FetchResult {
     std::vector<FeedItem> items;         // для rss/atom
     bool permanent = false;              // сбой не повторяемый (ретраи бессмысленны)
     bool used_headless = false;          // HTML получен после рендера в Chromium
+    bool headless_attempted = false;     // headless пробовался, но не дал контента
+    std::string headless_error;          // ошибка headless-рендера (пусто = не пробовался)
 };
 
 // Интерфейс загрузки (внедряется в Worker; тесты подставляют фейк).

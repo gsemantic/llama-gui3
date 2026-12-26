@@ -20,8 +20,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 namespace llama_gui {
 namespace ui {
@@ -861,6 +864,177 @@ void CloudServicesDialog::render_registry_roles() {
                     break;
                 }
             }
+        }
+
+        if (ImGui::CollapsingHeader("Agent profile##rr_agent")) {
+            // Поведение роли.
+            static const char* behaviors[] = {
+                "(нет)", "orchestrator", "worker", "reviewer", "planner", "auditor"};
+            int bidx = 0;
+            for (int i = 1; i < 6; ++i) {
+                if (role.agent.behavior == behaviors[i]) { bidx = i; break; }
+            }
+            if (ImGui::Combo("Behavior##rr_bh", &bidx, behaviors, 6)) {
+                role.agent.behavior = (bidx == 0) ? "" : behaviors[bidx];
+                changed = true;
+            }
+            // Read-only.
+            bool ro = role.agent.read_only;
+            if (ImGui::Checkbox("Read-only##rr_ro", &ro)) {
+                role.agent.read_only = ro;
+                changed = true;
+            }
+            // Группы инструментов.
+            changed |= text_field("Tool groups##rr_tg", role.agent.tool_groups);
+            // Delegate to (через запятую).
+            std::string dto = "";
+            for (size_t i = 0; i < role.agent.delegate_to.size(); ++i) {
+                if (i) dto += ",";
+                dto += role.agent.delegate_to[i];
+            }
+            if (text_field("Delegate to (comma)##rr_dto", dto)) {
+                role.agent.delegate_to.clear();
+                size_t pos = 0;
+                while (pos < dto.size()) {
+                    size_t comma = dto.find(',', pos);
+                    std::string item = dto.substr(
+                        pos, comma == std::string::npos ? std::string::npos
+                                                        : comma - pos);
+                    // trim
+                    size_t b = item.find_first_not_of(" \t");
+                    size_t e = item.find_last_not_of(" \t");
+                    if (b != std::string::npos)
+                        item = item.substr(b, e - b + 1);
+                    else
+                        item.clear();
+                    if (!item.empty()) role.agent.delegate_to.push_back(item);
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+                changed = true;
+            }
+            // Escalate to.
+            changed |= text_field("Escalate to##rr_esc", role.agent.escalate_to);
+            // Confirm.
+            static const char* confirms[] = {"always", "session", "auto"};
+            int cidx = 0;
+            for (int i = 0; i < 3; ++i) {
+                if (role.agent.confirm == confirms[i]) { cidx = i; break; }
+            }
+            if (role.agent.confirm.empty()) cidx = 0;
+            if (ImGui::Combo("Confirm##rr_cf", &cidx, confirms, 3)) {
+                role.agent.confirm = confirms[cidx];
+                changed = true;
+            }
+            // Числовые лимиты.
+            int ms = role.agent.max_steps;
+            if (ImGui::InputInt("Max steps##rr_ms", &ms)) {
+                if (ms < 0) ms = 0;
+                role.agent.max_steps = ms;
+                changed = true;
+            }
+            int md = role.agent.max_depth;
+            if (ImGui::InputInt("Max depth##rr_md", &md)) {
+                if (md < 1) md = 1;
+                role.agent.max_depth = md;
+                changed = true;
+            }
+            int mdpt = role.agent.max_delegations_per_turn;
+            if (ImGui::InputInt("Max delegations/turn##rr_mdpt", &mdpt)) {
+                if (mdpt < 1) mdpt = 1;
+                role.agent.max_delegations_per_turn = mdpt;
+                changed = true;
+            }
+            ImGui::TextDisabled(
+                "Presets редактируются в JSON профиля (model_routing.roles[].agent.presets).");
+
+            ImGui::Separator();
+            ImGui::Text("Presets");
+            if (ImGui::SmallButton("Add preset##rr_preset_add")) {
+                core::AgentPreset pr;
+                std::string base = "preset-" + std::to_string(role.agent.presets.size() + 1);
+                std::string name = base;
+                int n = 2;
+                auto name_exists = [&](const std::string& cand) {
+                    for (const auto& pp : role.agent.presets)
+                        if (pp.name == cand) return true;
+                    return false;
+                };
+                while (name_exists(name)) {
+                    name = base + "-" + std::to_string(n++);
+                }
+                pr.name = name;
+                role.agent.presets.push_back(std::move(pr));
+                changed = true;
+            }
+            for (size_t pi = 0; pi < role.agent.presets.size();) {
+                auto& pr = role.agent.presets[pi];
+                ImGui::PushID(static_cast<int>(pi));
+                ImGui::Separator();
+                changed |= text_field("Name##rr_pn", pr.name);
+
+                static const char* reasoning_opts[] = {"", "off", "low", "medium", "high"};
+                int ridx = 0;
+                for (int i = 0; i < 5; ++i) {
+                    if (pr.reasoning == reasoning_opts[i]) { ridx = i; break; }
+                }
+                if (ImGui::Combo("Reasoning##rr_pr", &ridx, reasoning_opts, 5)) {
+                    pr.reasoning = reasoning_opts[ridx];
+                    changed = true;
+                }
+
+                double temp = pr.temperature;
+                if (ImGui::InputDouble("Temperature##rr_pt", &temp, 0.01, 0.1, "%.3f")) {
+                    if (temp < 0) temp = -1.0;
+                    pr.temperature = temp;
+                    changed = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("<= 0: не менять (дефолт модели)");
+                }
+
+                int mt = pr.max_tokens;
+                if (ImGui::InputInt("Max tokens##rr_pmt", &mt)) {
+                    if (mt < 0) mt = 0;
+                    pr.max_tokens = mt;
+                    changed = true;
+                }
+                int ms = pr.max_steps;
+                if (ImGui::InputInt("Max steps##rr_pms", &ms)) {
+                    if (ms < 0) ms = 0;
+                    pr.max_steps = ms;
+                    changed = true;
+                }
+
+                changed |= text_field("Tool groups##rr_ptg", pr.tool_groups);
+
+                static const char* skills_opts[] = {"", "full", "index", "off"};
+                int sidx = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (pr.skills_mode == skills_opts[i]) { sidx = i; break; }
+                }
+                if (ImGui::Combo("Skills mode##rr_psm", &sidx, skills_opts, 4)) {
+                    pr.skills_mode = skills_opts[sidx];
+                    changed = true;
+                }
+
+                bool ro = pr.read_only;
+                if (ImGui::Checkbox("Read-only##rr_pro", &ro)) {
+                    pr.read_only = ro;
+                    changed = true;
+                }
+
+                if (ImGui::SmallButton("Delete preset##rr_pdel")) {
+                    role.agent.presets.erase(role.agent.presets.begin() +
+                                            static_cast<std::ptrdiff_t>(pi));
+                    changed = true;
+                    ImGui::PopID();
+                    continue;
+                }
+                ImGui::PopID();
+                ++pi;
+            }
+
         }
 
         if (ImGui::SmallButton(TR("cloud.registry.delete_role"))) {

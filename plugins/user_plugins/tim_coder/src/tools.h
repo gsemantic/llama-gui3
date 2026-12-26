@@ -123,6 +123,18 @@ void inject_history_to_host();
 extern LlamaPluginHost* g_host;
 extern const LlamaHostApi* g_api;
 
+// Доступные роли агентов (заполняется plugin_main в начале хода).
+extern std::vector<std::string> g_available_agent_roles;
+
+// Мост к делегированию (A2): реализация в plugin_main. Возвращает JSON
+// результата делегированного хода (status/summary/changes/...).
+extern std::function<std::string(const std::string& role,
+                                const std::string& preset,
+                                const std::string& task,
+                                const std::string& context_json,
+                                const std::string& root)>
+    run_delegated_task;
+
 // История диалога (память между запросами) — общая для плагина.
 extern Json g_history;
 

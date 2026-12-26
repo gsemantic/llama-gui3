@@ -43,7 +43,49 @@ void Settings::serializeModelRoutingSettings(json& j) const {
 
     json roles = json::array();
     for (const auto& r : routing_settings_.roles) {
-        roles.push_back({{"name", r.name}, {"model", r.model}});
+        json jr = {{"name", r.name}, {"model", r.model}};
+        if (!r.agent.behavior.empty() || r.agent.read_only ||
+            !r.agent.tool_groups.empty() || !r.agent.delegate_to.empty() ||
+            !r.agent.escalate_to.empty()) {
+            json ja;
+            ja["behavior"] = r.agent.behavior;
+            ja["read_only"] = r.agent.read_only;
+            if (!r.agent.tool_groups.empty())
+                ja["tool_groups"] = r.agent.tool_groups;
+            if (!r.agent.delegate_to.empty()) {
+                json arr = json::array();
+                for (const auto& d : r.agent.delegate_to) arr.push_back(d);
+                ja["delegate_to"] = std::move(arr);
+            }
+            if (!r.agent.escalate_to.empty())
+                ja["escalate_to"] = r.agent.escalate_to;
+            if (!r.agent.confirm.empty())
+                ja["confirm"] = r.agent.confirm;
+            if (r.agent.max_steps > 0) ja["max_steps"] = r.agent.max_steps;
+            if (r.agent.max_depth > 0) ja["max_depth"] = r.agent.max_depth;
+            if (r.agent.max_delegations_per_turn != 4)
+                ja["max_delegations_per_turn"] = r.agent.max_delegations_per_turn;
+            if (!r.agent.presets.empty()) {
+                json presets = json::array();
+                for (const auto& p : r.agent.presets) {
+                    json jp;
+                    jp["name"] = p.name;
+                    if (!p.reasoning.empty()) jp["reasoning"] = p.reasoning;
+                    if (p.temperature > 0) jp["temperature"] = p.temperature;
+                    if (p.max_tokens > 0) jp["max_tokens"] = p.max_tokens;
+                    if (p.max_steps > 0) jp["max_steps"] = p.max_steps;
+                    if (!p.tool_groups.empty())
+                        jp["tool_groups"] = p.tool_groups;
+                    if (!p.skills_mode.empty())
+                        jp["skills_mode"] = p.skills_mode;
+                    if (p.read_only) jp["read_only"] = true;
+                    presets.push_back(std::move(jp));
+                }
+                ja["presets"] = std::move(presets);
+            }
+            jr["agent"] = std::move(ja);
+        }
+        roles.push_back(std::move(jr));
     }
     routing["roles"] = std::move(roles);
 
@@ -99,11 +141,128 @@ void Settings::deserializeModelRoutingSettings(const json& j) {
             RoutingRole r;
             r.name = item.value("name", "");
             r.model = item.value("model", "");
+            if (item.contains("agent") && item["agent"].is_object()) {
+                const auto& a = item["agent"];
+                r.agent.behavior = a.value("behavior", "");
+                r.agent.read_only = a.value("read_only", false);
+                r.agent.tool_groups = a.value("tool_groups", "");
+                r.agent.confirm = a.value("confirm", "");
+                r.agent.escalate_to = a.value("escalate_to", "");
+                r.agent.max_steps = a.value("max_steps", 0);
+                r.agent.max_depth = a.value("max_depth", 1);
+                r.agent.max_delegations_per_turn =
+                    a.value("max_delegations_per_turn", 4);
+                if (a.contains("delegate_to") && a["delegate_to"].is_array()) {
+                    for (const auto& d : a["delegate_to"])
+                        r.agent.delegate_to.push_back(d.get<std::string>());
+                }
+                if (a.contains("presets") && a["presets"].is_array()) {
+                    for (const auto& p : a["presets"]) {
+                        if (!p.is_object()) continue;
+                        AgentPreset preset;
+                        preset.name = p.value("name", "");
+                        preset.reasoning = p.value("reasoning", "");
+                        preset.temperature = p.value("temperature", -1.0);
+                        preset.max_tokens = p.value("max_tokens", 0);
+                        preset.max_steps = p.value("max_steps", 0);
+                        preset.tool_groups = p.value("tool_groups", "");
+                        preset.skills_mode = p.value("skills_mode", "");
+                        preset.read_only = p.value("read_only", false);
+                        if (!preset.name.empty())
+                            r.agent.presets.push_back(std::move(preset));
+                    }
+                }
+            }
             if (!r.name.empty() && !r.model.empty()) {
                 routing_settings_.roles.push_back(std::move(r));
             }
         }
     }
+    normalize_model_routing_settings();
+}
+
+void Settings::normalize_model_routing_settings() {
+    auto& r = routing_settings_;
+    if (r.default_role.empty()) r.default_role = "session";
+
+    // Убираем роли без имени/модели и дубликаты имён.
+    std::vector<RoutingRole> unique_roles;
+    std::vector<std::string> seen;
+    for (auto& role : r.roles) {
+        if (role.name.empty() || role.model.empty()) continue;
+        if (std::find(seen.begin(), seen.end(), role.name) != seen.end())
+            continue;
+        seen.push_back(role.name);
+        unique_roles.push_back(std::move(role));
+    }
+    r.roles = std::move(unique_roles);
+
+    auto valid_behavior = [](const std::string& b) {
+        return b.empty() || b == "orchestrator" || b == "worker" ||
+               b == "reviewer" || b == "planner" || b == "auditor";
+    };
+    auto valid_confirm = [](const std::string& c) {
+        return c.empty() || c == "always" || c == "session" || c == "auto";
+    };
+    auto valid_skills_mode = [](const std::string& m) {
+        return m.empty() || m == "full" || m == "index" || m == "off";
+    };
+
+    std::vector<std::string> role_names;
+    for (const auto& role : r.roles) role_names.push_back(role.name);
+
+    for (auto& role : r.roles) {
+        auto& a = role.agent;
+        if (!valid_behavior(a.behavior)) a.behavior.clear();
+        if (!valid_confirm(a.confirm)) a.confirm = "always";
+        if (a.max_depth < 1) a.max_depth = 1;
+        if (a.max_delegations_per_turn < 0) a.max_delegations_per_turn = 0;
+        if (a.max_steps < 0) a.max_steps = 0;
+        // Убираем ссылки на несуществующие роли.
+        std::vector<std::string> delegates;
+        for (const auto& d : a.delegate_to) {
+            if (std::find(role_names.begin(), role_names.end(), d) !=
+                    role_names.end() &&
+                d != role.name &&
+                std::find(delegates.begin(), delegates.end(), d) ==
+                    delegates.end())
+                delegates.push_back(d);
+        }
+        a.delegate_to = std::move(delegates);
+        if (!a.escalate_to.empty() &&
+            std::find(role_names.begin(), role_names.end(), a.escalate_to) ==
+                role_names.end())
+            a.escalate_to.clear();
+        // Оркестратор без делегирования — обычный агент.
+        if (a.behavior != "orchestrator") a.delegate_to.clear();
+
+        // Пресеты: уникальные имена, валидные значения.
+        std::vector<AgentPreset> unique_presets;
+        std::vector<std::string> preset_names;
+        for (auto& p : a.presets) {
+            if (p.name.empty()) continue;
+            if (std::find(preset_names.begin(), preset_names.end(), p.name) !=
+                preset_names.end())
+                continue;
+            if (p.temperature < 0) p.temperature = -1.0;
+            if (p.max_tokens < 0) p.max_tokens = 0;
+            if (p.max_steps < 0) p.max_steps = 0;
+            if (!valid_skills_mode(p.skills_mode)) p.skills_mode.clear();
+            preset_names.push_back(p.name);
+            unique_presets.push_back(std::move(p));
+        }
+        a.presets = std::move(unique_presets);
+    }
+
+    // default_role должен указывать на существующую роль/модель.
+    bool default_ok = false;
+    for (const auto& role : r.roles)
+        if (role.name == r.default_role) { default_ok = true; break; }
+    if (!default_ok) {
+        for (const auto& model : r.models)
+            if (model.name == r.default_role) { default_ok = true; break; }
+    }
+    if (!default_ok && !r.roles.empty()) r.default_role = r.roles.front().name;
 }
 
 } // namespace core

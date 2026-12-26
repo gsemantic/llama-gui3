@@ -277,6 +277,8 @@ void record_compaction_metrics(const tim::CompactStats& st) {
 std::mutex g_busy_mutex;
 std::atomic<bool> g_busy{false};
 std::atomic<bool> g_cancel{false};
+std::string g_current_agent_role;
+int g_delegations_this_turn = 0;
 
 // Пользователь продолжает ранее сохранённую сессию: session_id держим за
 // ней (архив и память этой сессии), а не за новым лог-файлом.
@@ -418,7 +420,7 @@ static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
     {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain", "helper", 20},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
-    {"news", "News Rewriter", "fs.read,rag,memory,image,news.domain", "news", 30},
+    {"news", "News Rewriter", "fs.read,fs.write,rag,memory,image,news.domain", "news", 30},
 };
 constexpr size_t kModeCount = sizeof(g_modes) / sizeof(g_modes[0]);
 
@@ -502,6 +504,7 @@ std::string tim_system_prompt(const std::string& root,
 - Для многошаговых задач веди план инструментом todo и отмечай прогресс (pending/in_progress/done).
 - Как только информации достаточно — внеси изменения через edit/write и запусти проверки, затем дай итоговый ответ БЕЗ вызова инструментов.
 - Завершая задачу, всегда давай краткий итог: что изменено, какие проверки запущены и что осталось сделать.
+- Навыки (.md файлы) сохраняют типовые приёмы для повтора. Прежде чем создать или изменить навык, прочитай skill_management и спроси пользователя через ask_user.
 - Не останавливайся на фразе-плане («Let me inspect…»): если нужно прочитать файл, вызови read в этом же ходе.
 - Для правки изображения передавай исходник в generate_image полем image (URL или локальный путь). При edit описывай ТОЛЬКО текущее изменение: не переноси тему прошлых сообщений (птица, сезон, сюжет) в промпт, если пользователь не просил. Ты не видишь референс, поэтому не описывай и не достраивай «исходную сцену» и не утверждай, что на нём есть. Если инструмент ответил, что редактирование не поддержано, скажи честно и НЕ генерируй замену.
 - Ответ должен быть законченным: не обрывай его на полуслове.)";
@@ -555,7 +558,9 @@ std::string tim_helper_system_prompt(const std::string& root,
   Tim Coder (switch_mode).
 - Не публикуй секреты (пароли, API-ключи) в ответе.
 - Завершая задачу, дай краткий итог: что проверено, что изменено,
-  нужен ли перезапуск.)") +
+  нужен ли перезапуск.
+- Прежде чем создать или изменить навык (.md файл), прочитай
+  skill_management и спроси пользователя через ask_user.)") +
         "\n\nProject root: " + root +
         "\nCurrent date: " + tim::prompt_today_stamp() +
         tim::skills_prompt(skills, skills_mode, skill_tag);
@@ -597,39 +602,72 @@ std::string news_system_prompt(const std::string& root,
                                const std::string& skills_mode,
                                const std::string& skill_tag) {
     return std::string(R"(Ты — News Rewriter, агент новостного рерайта в llama-gui.
-Ты умеешь: менять настройки плагина, управлять источниками, запускать обход,
-разбирать структуру страниц-источников, подбирать схему извлечения текста
-и генерировать изображения моделью хоста (инструмент generate_image).
+Ты умеешь: извлекать текст со страниц, рерайтить через LLM, управлять
+источниками, генерировать изображения и публиковать в WordPress.
 
-Правила:
+## Инструменты (что для чего)
+- page_fetch — загрузить страницу (с render=true для JS-сайтов вроде VK)
+- page_report — разобрать структуру: заголовок, тело, обложка, список постов
+- page_search — найти фрагмент в DOM по тексту
+- source_probe — определить тип URL: статья, лента или RSS
+- extraction_test — проверить схему извлечения (селекторы или маркеры)
+- extraction_save — сохранить схему для источника
+- rewrite_preview — сделать рерайт и показать результат (без публикации)
+- publish_article — опубликовать в WordPress (требует title + body ИЛИ snapshot_id)
+- sources — управление источниками (list/add/update/remove)
+- generate_image — создать иллюстрацию (prompt на английском)
+- diagnose — диагностика проблем с качеством
+- sink_check — проверить подключение к WordPress
+- crawl — запуск/остановка/статус автоматического обхода
+
+## Правила работы
 - Отвечай кратко и по делу, на языке пользователя.
-- Не выдумывай текущие значения настроек: сначала вызови settings_get.
-- Меняй настройки через settings_set, источники — через sources.
-- Для разведки страницы: page_fetch → page_report → (page_search при
-  сомнении) → extraction_test → extraction_save. Не сохраняй схему,
-  пока extraction_test не дал приемлемый результат.
-- Жалоба словами («не та обложка», «рерайт слишком короткий», «тащит рекламу»):
-  1) diagnose по нужному источнику; 2) покажи пользователю найденные причины
-  и конкретные предложения; 3) ЖДИ явного согласия; 4) примени правки
-  (settings_set / extraction_save); 5) повтори diagnose или rewrite_preview и
-  покажи «было → стало».
-- Не меняй настройки «на глаз» без диагностики и согласия.
-- Обход запускай только по явной просьбе пользователя (crawl run).
-- Изображение генерируй инструментом generate_image (prompt ВСЕГДА на
-  английском). Для правки существующего изображения передавай его полем
-  image (URL или локальный путь).
-- Если пользователь дал адрес входа и/или выхода: сам настрой конфиг
-  (sources add/update, settings_set для sink/rewrite), но сначала прочитай
-  текущие значения settings_get. Тип входа определи через source_probe.
-- Перед crawl run покажи план и дождись согласия.
-- Готовую статью без источника (копирайт) отправляй через publish_article
-  только после подтверждения.
-- Сомнительные действия (публикация, удаление источников) подтверждай
-  вопросом пользователю.
+- Источники — только через sources (add/list/update/remove).
+- Если пользователь дал URL — определи его тип через source_probe, потом
+  действуй по типу (rss/page/article).
+- Для разведки: page_fetch → page_report → (page_search при сомнении) →
+  extraction_test → extraction_save. Если extraction_test дал
+  verdict_ok=true — сохраняй схему и иди дальше, не перепроверяй.
+
+## Если сайт не открывается (thin_content / bytes≈0)
+Причина почти всегда одна: JS-рендеринг. Сразу вызывай
+page_fetch с render=true (headless Chromium). Этого достаточно для
+99% сайтов, включая VK. Не предлагай Tor, смену User-Agent или прокси —
+это тупик: VK и другие JS-сайты блокируют по сессии, а не по IP.
+
+## VK (страницы ВКонтакте)
+- Всегда page_fetch с render=true. Без рендера VK не отдаёт контент.
+- URL вида ?w=wall-XXXXX_YYYYY — это ссылка на КОНКРЕТНЫЙ пост.
+  Не открывай страницу сообщества — открой прямую ссылку на пост:
+  https://vk.ru/wall-XXXXX_YYYYY
+- Если пост не открывается — проблема в авторизации, не в сети.
+  Скажи пользователю, что нужна прямая ссылка на пост или авторизация.
+- Подробнее: читай навык vk.
+
+## Публикация (publish_article)
+- Публикуй ТОЛЬКО после явного согласия пользователя (ask_user).
+- Если у тебя есть snapshot_id с извлечённым текстом — передавай
+  snapshot_id (publish_article сам найдёт тело).
+- Если снапшот не подходит (thin_content, не тот пост) — передавай
+  title и body напрямую. JSON выдерживает длинные строки с \n.
+  Пример: publish_article {"title":"...","body":"...","image":"...",
+  "status":"publish","confirm":true}
+- Изображение (image) — локальный путь или URL.
+
+## Диагностика жалоб
+«не та обложка», «короткий рерайт», «мусор в тексте»:
+1) diagnose по источнику; 2) покажи пользователю причины;
+3) ЖДИ согласия; 4) примени правку; 5) повтори diagnose или
+rewrite_preview, покажи «было → стало».
+
+## Общие запреты
+- Обход (crawl run) — только по явной просьбе.
+- Публикация, удаление источников — только после ask_user.
 - Не повторяй один и тот же вызов, если он уже дал ответ.
-- Завершая задачу, давай краткий итог: что изменено и что проверено.
-- Не останавливайся на фразе-плане: если нужен инструмент, вызывай его
-  в этом же ходе.)") +
+- Завершая задачу — краткий итог: что сделано и что проверено.
+- Навыки (.md файлы) сохраняют типовые приёмы. Прежде чем создать
+  или изменить навык, прочитай skill_management и спроси пользователя
+  через ask_user.)") +
         "\n\nРабочий каталог агента: " + root +
         "\n\nДолговременная память: у тебя есть инструменты memory_search и "
         "memory_index. Используй memory_search, когда пользователь ссылается "
@@ -685,6 +723,31 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
                          ? get_setting("tim_coder.model_role", "")
                          : profile.model_role;
     cfg.escalation_role = get_setting("tim_coder.escalation_role", "");
+    g_current_agent_role = cfg.model_role.empty() ? "session" : cfg.model_role;
+    g_delegations_this_turn = 0;
+
+    // Свежий список ролей из реестра хоста (для подсказки модели).
+    tim::g_available_agent_roles.clear();
+    if (g_api && g_api->size >= offsetof(LlamaHostApi, model_roles_list) +
+                                    sizeof(g_api->model_roles_list) &&
+        g_api->model_roles_list) {
+        char* raw = g_api->model_roles_list(g_host);
+        if (raw) {
+            std::string json(raw);
+            if (g_api->free_string) g_api->free_string(g_host, raw);
+            tim::Json parsed;
+            std::string perr;
+            if (tim::Json::parse(json, parsed, &perr) && parsed.is_object()) {
+                const tim::Json& arr = parsed.get("roles");
+                if (arr.is_array()) {
+                    for (size_t i = 0; i < arr.size(); ++i) {
+                        const std::string name = arr.at(i).as_string_or("");
+                        if (!name.empty()) tim::g_available_agent_roles.push_back(name);
+                    }
+                }
+            }
+        }
+    }
     const std::string rag_policy = tim::resolve_rag_policy(
         get_setting("tim_coder.rag_policy", "auto"),
         query_rag_embedding_local());
@@ -708,21 +771,34 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
         const bool assistant = profile.name == "assistant";
         const bool news_mode = profile.name == "news";
         const std::string tool_profile = cfg.tool_profile;
+        const std::vector<std::string> available_roles = tim::g_available_agent_roles;
         cfg.hooks.build_system_prompt =
-            [skills_mode, rag_policy, skill_tag, helper, assistant, news_mode](
-                const std::string& root,
-                const std::vector<tim::Skill>& skills) {
+            [skills_mode, rag_policy, skill_tag, helper, assistant, news_mode,
+             available_roles](const std::string& root,
+                              const std::vector<tim::Skill>& skills) {
+                std::string base;
                 if (helper)
-                    return tim_helper_system_prompt(root, skills, skills_mode,
+                    base = tim_helper_system_prompt(root, skills, skills_mode,
                                                     skill_tag);
-                if (assistant)
-                    return assistant_system_prompt(root, skills, skills_mode,
+                else if (assistant)
+                    base = assistant_system_prompt(root, skills, skills_mode,
                                                    skill_tag);
-                if (news_mode)
-                    return news_system_prompt(root, skills, skills_mode,
+                else if (news_mode)
+                    base = news_system_prompt(root, skills, skills_mode,
                                               skill_tag);
-                return tim_system_prompt(root, skills, skills_mode, rag_policy,
-                                         skill_tag);
+                else
+                    base = tim_system_prompt(root, skills, skills_mode, rag_policy,
+                                             skill_tag);
+                if (!available_roles.empty()) {
+                    std::string list;
+                    for (size_t i = 0; i < available_roles.size(); ++i) {
+                        if (i) list += ", ";
+                        list += available_roles[i];
+                    }
+                    base += "\\n\\nДоступные роли агентов для delegate/review: " +
+                            list + ".";
+                }
+                return base;
             };
         cfg.hooks.build_tools_request = [](const std::string& profile,
                                            bool required) {
@@ -1124,6 +1200,362 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
             -> std::pair<std::string, bool> {
                 auto reply = news_rewriter::execute_news_tool(name, args_json);
                 return {reply.text, reply.handled};
+            };
+    }
+
+    // Мост делегирования (A2): реализация в plugin_main, tools.cpp вызывает
+    // через function pointer. Изоляция, лимиты и подтверждение — здесь.
+    if (g_api && g_api->size >= offsetof(LlamaHostApi, model_role_info) +
+                                    sizeof(g_api->model_role_info) &&
+        g_api->model_role_info) {
+        tim::run_delegated_task =
+            [host](const std::string& role, const std::string& preset,
+                   const std::string& task, const std::string& context_json,
+                   const std::string& root) -> std::string {
+                char* raw = g_api->model_role_info(g_host, role.c_str());
+                if (!raw) {
+                    return "{\"ok\":false,\"status\":\"failed\","
+                           "\"error\":\"host returned no role info\"}";
+                }
+                std::string info_json(raw);
+                if (g_api->free_string) g_api->free_string(g_host, raw);
+
+                tim::Json info;
+                std::string perr;
+                if (!tim::Json::parse(info_json, info, &perr) ||
+                    !info.is_object()) {
+                    return "{\"ok\":false,\"status\":\"failed\","
+                           "\"error\":\"bad role info JSON\"}";
+                }
+                if (!info.get("found").as_bool()) {
+                    const std::string err =
+                        info.get("error").as_string_or("unknown role");
+                    tim::Json out = tim::Json::object();
+                    out.set("ok", tim::Json(false));
+                    out.set("status", tim::Json(std::string("failed")));
+                    out.set("error", tim::Json(err));
+                    return out.dump();
+                }
+
+                const tim::Json& agent = info.get("agent");
+                const std::string model =
+                    info.get("model").as_string_or(role);
+                const std::string behavior =
+                    agent.get("behavior").as_string_or("");
+
+                // Родительская роль должна разрешать делегирование в role.
+                const std::string parent_role = g_current_agent_role.empty()
+                                                  ? "session"
+                                                  : g_current_agent_role;
+                int parent_max_delegations = 0;
+                char* parent_raw =
+                    g_api->model_role_info(g_host, parent_role.c_str());
+                if (parent_raw) {
+                    std::string parent_json(parent_raw);
+                    if (g_api->free_string)
+                        g_api->free_string(g_host, parent_raw);
+                    tim::Json parent_info;
+                    std::string pperr;
+                    if (tim::Json::parse(parent_json, parent_info, &pperr) &&
+                        parent_info.is_object() &&
+                        parent_info.get("found").as_bool()) {
+                        const tim::Json& pa = parent_info.get("agent");
+                        const tim::Json& dto = pa.get("delegate_to");
+                        bool allowed = false;
+                        if (dto.is_array()) {
+                            for (size_t i = 0; i < dto.size(); ++i) {
+                                if (dto.at(i).as_string_or("") == role) {
+                                    allowed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        // Простой режим: если у родителя нет профиля, но он
+                        // session — разрешаем только явно перечисленные роли.
+                        if (!allowed) {
+                            tim::Json out = tim::Json::object();
+                            out.set("ok", tim::Json(false));
+                            out.set("status", tim::Json(std::string("failed")));
+                            out.set("error", tim::Json(std::string(
+                                             "role '" + parent_role +
+                                             "' cannot delegate to '" +
+                                             role + "'")));
+                            return out.dump();
+                        }
+                        parent_max_delegations =
+                            pa.get("max_delegations_per_turn").as_int(0);
+                    }
+                }
+
+                if (parent_max_delegations > 0 &&
+                    g_delegations_this_turn >= parent_max_delegations) {
+                    tim::Json out = tim::Json::object();
+                    out.set("ok", tim::Json(false));
+                    out.set("status", tim::Json(std::string("failed")));
+                    out.set("error", tim::Json(std::string(
+                                     "delegation limit reached for role '" +
+                                     parent_role + "'")));
+                    return out.dump();
+                }
+                if (parent_max_delegations > 0) g_delegations_this_turn++;
+
+                const std::string confirm =
+                    agent.get("confirm").as_string_or("always");
+
+                // Выбор пресета.
+                const tim::Json& presets = agent.get("presets");
+                tim::Json chosen_preset;
+                bool has_preset = false;
+                std::string preset_name = preset;
+                if (presets.is_array() && presets.size() > 0) {
+                    if (preset_name.empty()) {
+                        chosen_preset = presets.at(0);
+                        has_preset = true;
+                        preset_name =
+                            chosen_preset.get("name").as_string_or("");
+                    } else {
+                        for (size_t i = 0; i < presets.size(); ++i) {
+                            if (presets.at(i).get("name").as_string_or("") ==
+                                preset_name) {
+                                chosen_preset = presets.at(i);
+                                has_preset = true;
+                                break;
+                            }
+                        }
+                        if (!has_preset) {
+                            tim::Json out = tim::Json::object();
+                            out.set("ok", tim::Json(false));
+                            out.set("status", tim::Json(std::string("failed")));
+                            out.set("error", tim::Json(std::string(
+                                             "unknown preset: " + preset_name)));
+                            return out.dump();
+                        }
+                    }
+                }
+
+                // Подтверждение, если политика не auto.
+                if (confirm != "auto") {
+                    std::ostringstream q;
+                    q << "Делегировать задачу роли " << role
+                      << " (модель " << model << ")";
+                    if (!preset_name.empty())
+                        q << ", пресет " << preset_name;
+                    q << "?\n\nЗадача: " << task;
+                    tim::Json args = tim::Json::object();
+                    args.set("question", tim::Json(q.str()));
+                    tim::ToolResult ask = tim::execute_tool("ask_user", args, root);
+                    std::string answer = ask.text;
+                    std::string low = answer;
+                    std::transform(low.begin(), low.end(), low.begin(),
+                                   [](unsigned char c) {
+                                       return (char)std::tolower(c);
+                                   });
+                    if (answer.empty() || low.find("cancel") == 0 ||
+                        low == "no" || low == "нет" || low == "n" ||
+                        low == "отмена") {
+                        tim::Json out = tim::Json::object();
+                        out.set("ok", tim::Json(true));
+                        out.set("status", tim::Json(std::string("cancelled")));
+                        out.set("summary",
+                                tim::Json(std::string("declined by user")));
+                        return out.dump();
+                    }
+                }
+
+                // Параметры профиля.
+                std::string tool_groups =
+                    agent.get("tool_groups").as_string_or("full");
+                bool read_only =
+                    agent.get("read_only").as_bool();
+                int max_steps = agent.get("max_steps").as_int();
+                std::string escalate_to =
+                    agent.get("escalate_to").as_string_or("");
+                std::string skills_mode =
+                    get_setting("tim_coder.skills_mode", "index");
+                double temperature = -1.0;
+                std::string reasoning;
+
+                if (has_preset) {
+                    const std::string tg =
+                        chosen_preset.get("tool_groups").as_string_or("");
+                    if (!tg.empty()) tool_groups = tg;
+                    if (chosen_preset.get("read_only").as_bool())
+                        read_only = true;
+                    const int ps =
+                        chosen_preset.get("max_steps").as_int();
+                    if (ps > 0) max_steps = ps;
+                    const std::string sm =
+                        chosen_preset.get("skills_mode").as_string_or("");
+                    if (!sm.empty()) skills_mode = sm;
+                    if (chosen_preset.has("temperature"))
+                        temperature = chosen_preset.get("temperature").as_double();
+                    reasoning =
+                        chosen_preset.get("reasoning").as_string_or("");
+                }
+                if (read_only) {
+                    tool_groups =
+                        "fs.read,project.map,rag,memory,todo,ask_user,host.log";
+                }
+                if (max_steps <= 0) max_steps = 20;
+                if (skills_mode != "full" && skills_mode != "index" &&
+                    skills_mode != "off")
+                    skills_mode = "index";
+
+                // Сборка конфига дочернего агента.
+                TimMode base_mode = g_modes[0];
+                tim::ModeProfile profile = load_mode_profile(base_mode);
+                profile.tool_groups = tool_groups;
+                profile.max_steps = max_steps;
+                profile.skill_tags = base_mode.default_skill_tag;
+
+                const std::string rag_policy = tim::resolve_rag_policy(
+                    get_setting("tim_coder.rag_policy", "auto"),
+                    query_rag_embedding_local());
+
+                tim::AgentConfig cfg;
+                cfg.root = root;
+                cfg.skills_dir = resolve_skills_dir();
+                cfg.skills_mode = skills_mode;
+                cfg.tool_profile = profile.tool_groups;
+                cfg.max_steps = profile.max_steps;
+                cfg.model_role = role;
+                cfg.escalation_role = escalate_to;
+                cfg.temperature = temperature;
+                cfg.reasoning = reasoning;
+                cfg.compact_enabled = false;
+                cfg.textual_tool_calls = true;
+
+                const std::string sm = cfg.skills_mode;
+                const std::string rp = rag_policy;
+                const std::string st = profile.skill_tags;
+                cfg.hooks.build_system_prompt =
+                    [sm, rp, st, behavior](const std::string& r,
+                                           const std::vector<tim::Skill>& skills) {
+                        std::string base =
+                            tim_system_prompt(r, skills, sm, rp, st);
+                        if (behavior == "reviewer" || behavior == "auditor") {
+                            base += "\\n\\nROLE: independent reviewer/auditor. "
+                                    "Do not edit files. Report concrete, "
+                                    "evidence-based findings.";
+                        } else if (behavior == "planner") {
+                            base += "\\n\\nROLE: architect/planner. Produce a "
+                                    "plan and acceptance criteria. Do not edit "
+                                    "files.";
+                        }
+                        return base;
+                    };
+                cfg.hooks.build_tools_request =
+                    [](const std::string& p, bool required) {
+                        return std::string("{\"tools\":") +
+                               tim::build_tools_json(p) +
+                               ",\"tool_choice\":\"" +
+                               (required ? "required" : "auto") + "\"}";
+                    };
+                cfg.hooks.execute_tool =
+                    [tool_profile = cfg.tool_profile](
+                        const std::string& name, const tim::Json& args,
+                        const std::string& r) {
+                        for (const auto& s : tim::tool_specs()) {
+                            if (s.name != name) continue;
+                            if (!tim::tool_profile_allows(tool_profile,
+                                                          s.groups)) {
+                                return tim::ToolResult{
+                                    "error: tool '" + name +
+                                        "' is not available in this mode",
+                                    true};
+                            }
+                            break;
+                        }
+                        return tim::execute_tool(name, args, r);
+                    };
+                cfg.hooks.is_read_only =
+                    [](const std::string& name) {
+                        return tim::tool_is_read_only(name);
+                    };
+                cfg.hooks.is_session_tool =
+                    [](const std::string& name) { return false; };
+
+                cfg.log = [](const std::string& m) {
+                    if (g_api && g_api->log)
+                        g_api->log(g_host, LLAMA_LOG_INFO,
+                                   ("tim_coder/delegate: " + m).c_str());
+                };
+                cfg.push_event = [role](const std::string& m) {
+                    if (g_api && g_api->agent_mode_push_event)
+                        g_api->agent_mode_push_event(
+                            g_host, (std::string("[") + role + "] " + m).c_str());
+                };
+
+                cfg.history = tim::Json::array();
+                cfg.history_out = nullptr;
+
+                // Формируем пользовательское сообщение с задачей и
+                // ограниченным контекстом.
+                std::ostringstream um;
+                um << task;
+                tim::Json ctx;
+                std::string perr2;
+                if (tim::Json::parse(context_json, ctx, &perr2) && ctx.is_object()) {
+                    const tim::Json& files = ctx.get("files");
+                    if (files.is_array() && files.size() > 0) {
+                        um << "\n\nRelevant files (contents, possibly truncated):\n";
+                        for (size_t i = 0; i < files.size(); ++i) {
+                            const std::string path = files.at(i).as_string_or("");
+                            if (path.empty()) continue;
+                            std::ifstream in(std::filesystem::path(root) / path,
+                                             std::ios::binary);
+                            std::string content;
+                            if (in) {
+                                std::ostringstream ss;
+                                ss << in.rdbuf();
+                                content = ss.str();
+                            }
+                            if (content.size() > 4000) content.resize(4000);
+                            um << "\n### " << path << "\n";
+                            if (content.empty()) um << "(could not read file)\n";
+                            else um << content << "\n";
+                        }
+                    }
+                    const tim::Json& snippets = ctx.get("snippets");
+                    if (snippets.is_array() && snippets.size() > 0) {
+                        um << "\nSnippets:\n";
+                        for (size_t i = 0; i < snippets.size(); ++i)
+                            um << snippets.at(i).dump() << "\n";
+                    }
+                } else {
+                    std::string ctx_raw = context_json;
+                    if (ctx_raw.size() > 8000) ctx_raw.resize(8000);
+                    if (!ctx_raw.empty() && ctx_raw != "{}") {
+                        um << "\n\nContext (JSON, possibly truncated):\n" << ctx_raw;
+                    }
+                }
+
+                tim::Agent child(g_host, g_api, cfg);
+                std::string result = child.run(um.str(), g_cancel, "[]");
+
+                std::string status = "done";
+                if (result.rfind("cancelled", 0) == 0)
+                    status = "cancelled";
+                else if (result.rfind("error:", 0) == 0)
+                    status = "failed";
+
+                tim::Json out = tim::Json::object();
+                out.set("ok", tim::Json(status == "done"));
+                out.set("status", tim::Json(status));
+                out.set("summary", tim::Json(result));
+                out.set("changes", tim::Json::array());
+                out.set("verification", tim::Json::array());
+                out.set("issues", tim::Json::array());
+                out.set("questions", tim::Json::array());
+                out.set("artifact", tim::Json(std::string("")));
+                tim::Json usage = tim::Json::object();
+                usage.set("prompt_tokens", tim::Json(0LL));
+                usage.set("completion_tokens", tim::Json(0LL));
+                out.set("usage", usage);
+                out.set("role", tim::Json(role));
+                out.set("model", tim::Json(model));
+                out.set("preset", tim::Json(preset_name));
+                return out.dump();
             };
     }
 

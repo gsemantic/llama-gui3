@@ -203,8 +203,93 @@ void test_key_resolution() {
     TEST_ASSERT_EQUAL(with_key.api_key, std::string("secret-value"));
 }
 
+void test_role_agent_profile_roundtrip() {
+    Settings s;
+    s.model_routing() = routing_fixture();
+    auto& fast = s.model_routing().roles[1];
+    fast.agent.behavior = "worker";
+    fast.agent.read_only = false;
+    fast.agent.tool_groups = "full";
+    fast.agent.delegate_to = {};
+    fast.agent.escalate_to = "session";
+    fast.agent.confirm = "always";
+    fast.agent.max_steps = 20;
+    fast.agent.max_depth = 1;
+    fast.agent.max_delegations_per_turn = 4;
+    AgentPreset p;
+    p.name = "fast-coder";
+    p.reasoning = "low";
+    p.temperature = 0.2;
+    p.max_tokens = 4096;
+    p.max_steps = 12;
+    p.tool_groups = "fs.read,fs.write,exec,todo";
+    p.skills_mode = "index";
+    p.read_only = false;
+    fast.agent.presets.push_back(p);
+
+    Settings restored;
+    TEST_ASSERT_TRUE(restored.deserialize_from_json(s.serialize_to_json()));
+    const auto& r = restored.model_routing().roles[1];
+    TEST_ASSERT_EQUAL(r.name, std::string("fast"));
+    TEST_ASSERT_EQUAL(r.agent.behavior, std::string("worker"));
+    TEST_ASSERT_EQUAL(r.agent.escalate_to, std::string("session"));
+    TEST_ASSERT_EQUAL(r.agent.max_steps, 20);
+    TEST_ASSERT_EQUAL(r.agent.presets.size(), size_t(1));
+    TEST_ASSERT_EQUAL(r.agent.presets[0].name, std::string("fast-coder"));
+    TEST_ASSERT_EQUAL(r.agent.presets[0].reasoning, std::string("low"));
+    TEST_ASSERT_TRUE(r.agent.presets[0].temperature == 0.2);
+    TEST_ASSERT_EQUAL(r.agent.presets[0].max_tokens, 4096);
+    TEST_ASSERT_EQUAL(r.agent.presets[0].max_steps, 12);
+    TEST_ASSERT_EQUAL(r.agent.presets[0].skills_mode, std::string("index"));
+}
+
+void test_role_normalization() {
+    Settings s;
+    s.model_routing() = routing_fixture();
+    // Добавляем роль с невалидным профилем и битыми ссылками.
+    RoutingRole bad;
+    bad.name = "bad";
+    bad.model = "fast";
+    bad.agent.behavior = "nope";
+    bad.agent.confirm = "maybe";
+    bad.agent.escalate_to = "missing";
+    bad.agent.delegate_to = {"missing", "fast"};
+    bad.agent.max_depth = 0;
+    bad.agent.max_delegations_per_turn = -5;
+    AgentPreset p1; p1.name = "dup"; p1.skills_mode = "bogus";
+    AgentPreset p2; p2.name = "dup";
+    bad.agent.presets = {p1, p2};
+    s.model_routing().roles.push_back(bad);
+    // default_role указывает на несуществующую запись.
+    s.model_routing().default_role = "nope";
+
+    s.normalize_model_routing_settings();
+
+    const auto& roles = s.model_routing().roles;
+    // Роль bad нормализована, а не удалена.
+    bool found = false;
+    for (const auto& r : roles) {
+        if (r.name != "bad") continue;
+        found = true;
+        TEST_ASSERT_TRUE(r.agent.behavior.empty());
+        TEST_ASSERT_EQUAL(r.agent.confirm, std::string("always"));
+        TEST_ASSERT_TRUE(r.agent.escalate_to.empty());
+        // delegate_to очищен: behavior != orchestrator.
+        TEST_ASSERT_TRUE(r.agent.delegate_to.empty());
+        TEST_ASSERT_EQUAL(r.agent.max_depth, 1);
+        TEST_ASSERT_EQUAL(r.agent.max_delegations_per_turn, 0);
+        TEST_ASSERT_EQUAL(r.agent.presets.size(), size_t(1));
+        TEST_ASSERT_TRUE(r.agent.presets[0].skills_mode.empty());
+    }
+    TEST_ASSERT_TRUE(found);
+    // default_role откатился на первую роль.
+    TEST_ASSERT_EQUAL(s.model_routing().default_role, roles.front().name);
+}
+
 int main() {
     REGISTER_TEST(test_settings_roundtrip);
+    REGISTER_TEST(test_role_agent_profile_roundtrip);
+    REGISTER_TEST(test_role_normalization);
     REGISTER_TEST(test_empty_or_disabled_is_not_a_route);
     REGISTER_TEST(test_resolves_role_and_model);
     REGISTER_TEST(test_role_wins_over_model_name);

@@ -26,8 +26,22 @@ const char* kDefaultUserAgent =
     "(KHTML, like Gecko) Chrome/126.0.0.0 YaBrowser/24.7.0.0 "
     "Yowser/2.5 Safari/537.36";
 
+// Распространённые имена headless-браузеров для автопоиска, когда
+// browser_path не указан явно или не найден.
+static const char* kBrowserNames[] = {
+    "chromium",          // Debian/Ubuntu, Arch и др.
+    "chromium-browser",  // Debian/Ubuntu (альтернативное имя)
+    "google-chrome",     // Google Chrome (стабильная)
+    "google-chrome-stable", // Google Chrome (явное имя)
+    "chrome",            // Краткое имя (некоторые дистрибутивы)
+    "chrome-browser",    // Ещё один вариант
+    nullptr,
+};
+
 // Разрешает browser_path в абсолютный путь к исполняемому файлу (поиск в PATH
-// для имени без слэшей). Возвращает false, если файл недоступен.
+// для имени без слэшей). Если настроенный browser_path не найден, пробует
+// распространённые альтернативы (chromium-browser, google-chrome, …).
+// Возвращает false, если ни один браузер не доступен.
 bool resolve_browser(const RenderOptions& opts, std::string& out_path) {
     const std::string bp = opts.browser_path.empty() ? "chromium" : opts.browser_path;
     if (bp.find('/') != std::string::npos) {
@@ -40,18 +54,30 @@ bool resolve_browser(const RenderOptions& opts, std::string& out_path) {
     const char* penv = std::getenv("PATH");
     if (!penv) return false;
     const std::string paths = penv;
-    std::size_t start = 0;
-    while (start <= paths.size()) {
-        const std::size_t col = paths.find(':', start);
-        const std::string dir =
-            paths.substr(start, col == std::string::npos ? std::string::npos : col - start);
-        const std::string cand = dir + "/" + bp;
-        if (access(cand.c_str(), X_OK) == 0) {
-            out_path = cand;
-            return true;
+
+    // Ищем сначала имя из конфига, потом все альтернативы.
+    auto try_name = [&](const std::string& name) -> bool {
+        std::size_t start = 0;
+        while (start <= paths.size()) {
+            const std::size_t col = paths.find(':', start);
+            const std::string dir = paths.substr(start,
+                col == std::string::npos ? std::string::npos : col - start);
+            const std::string cand = dir + "/" + name;
+            if (access(cand.c_str(), X_OK) == 0) {
+                out_path = cand;
+                return true;
+            }
+            if (col == std::string::npos) break;
+            start = col + 1;
         }
-        if (col == std::string::npos) break;
-        start = col + 1;
+        return false;
+    };
+
+    if (try_name(bp)) return true;
+    // Не нашли — пробуем альтернативные имена.
+    for (const char** alt = kBrowserNames; *alt; ++alt) {
+        if (bp == *alt) continue;  // уже пробовали
+        if (try_name(*alt)) return true;
     }
     return false;
 }

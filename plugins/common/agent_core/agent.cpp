@@ -179,6 +179,10 @@ std::string Agent::run(const std::string& user_message,
     bool dirty_since_check = false;
     bool verify_nudged = false;
     int incomplete_nudges = 0;
+    // Сколько шагов подряд модель вызывает только read-only инструменты
+    // (grep/read/glob/list без write/edit/bash).
+    int read_only_streak = 0;
+    int read_only_nudges = 0;
     std::map<std::string, std::string> failed_calls;  // сигнатура -> ошибка
     auto with_carried = [&](const std::string& t) {
         return carried_text.empty() ? t : merge_continuation(carried_text, t);
@@ -270,6 +274,16 @@ std::string Agent::run(const std::string& user_message,
         /* Маршрутизация: роль уходит в request_json, хост сам решает,
          * какой провайдер и модель за ней стоят. Пустая роль ничего не
          * меняет. */
+        /* Признак агентского запроса: даже когда tools отключены (финализация),
+         * хост не должен подставлять reasoning_content в content — иначе
+         * размышление модели уходит пользователю как итоговый ответ. */
+        if (request_json.size() > 1 && request_json.back() == '}') {
+            if (request_json == "{}")
+                request_json = "{\"agent\":true}";
+            else
+                request_json.insert(request_json.size() - 1,
+                                    ",\"agent\":true");
+        }
         const std::string base_request_json = request_json;
         request_json = with_model_role(base_request_json, cfg_.model_role);
 
@@ -282,6 +296,19 @@ std::string Agent::run(const std::string& user_message,
              * либо в пустой {}. */
             if (request_json.size() > 1 && request_json.back() == '}') {
                 request_json.insert(request_json.size() - 1, token_field);
+            }
+        }
+        if (cfg_.temperature > 0) {
+            std::string t_field = ",\"temperature\":" +
+                std::to_string(cfg_.temperature);
+            if (request_json.size() > 1 && request_json.back() == '}') {
+                request_json.insert(request_json.size() - 1, t_field);
+            }
+        }
+        if (!cfg_.reasoning.empty()) {
+            std::string r_field = ",\"reasoning_effort\":\"" + cfg_.reasoning + "\"";
+            if (request_json.size() > 1 && request_json.back() == '}') {
+                request_json.insert(request_json.size() - 1, r_field);
             }
         }
 
@@ -823,6 +850,20 @@ std::string Agent::run(const std::string& user_message,
             return switch_text;
         }
 
+        // Подсчёт подряд идущих read-only шагов. Если модель N шагов подряд
+        // только читает (grep/read/glob/list) и ни разу не пишет (write/edit)
+        // и не запускает bash — nudgen сменить подход.
+        {
+            bool all_read_only = (turn.tool_calls.size() > 0);
+            for (size_t k = 0; all_read_only && k < turn.tool_calls.size(); ++k) {
+                const bool ro = cfg_.hooks.is_read_only &&
+                    cfg_.hooks.is_read_only(turn.tool_calls[k].name);
+                if (!ro) all_read_only = false;
+            }
+            if (all_read_only) ++read_only_streak;
+            else read_only_streak = 0;
+        }
+
         // Две ошибки подряд: модель застряла. Просим прочитать ошибку и
         // сменить подход, но не выключаем инструменты.
         if (consecutive_errors >= 2 && error_nudges < 3 && step < max_steps) {
@@ -837,6 +878,25 @@ std::string Agent::run(const std::string& user_message,
                 "выхода, не повторяй тот же вызов; смени подход или сначала "
                 "проверь предположение.")));
             messages.push_back(n);
+        }
+
+        // Слишком много read-only шагов подряд: модель только читает, но
+        // не применяет изменения. После 8 шагов подряд — просим перейти к
+        // правкам или дать итоговый ответ.
+        if (read_only_streak >= 8 && read_only_nudges < 3 && step < max_steps) {
+            ++read_only_nudges;
+            if (cfg_.log)
+                cfg_.log("nudge: read-only streak " +
+                         std::to_string(read_only_streak) +
+                         ", asking to apply changes");
+            Json n = Json::object();
+            n.set("role", Json(std::string("user")));
+            n.set("content", Json(std::string(
+                "Ты уже " + std::to_string(read_only_streak) + " шагов подряд "
+                "только читаешь файлы. Пора применить изменения или дать "
+                "итоговый ответ пользователю.")));
+            messages.push_back(n);
+            continue;
         }
 
         // Защита от вырожденного цикла: одна и та же пачка вызовов повторяется

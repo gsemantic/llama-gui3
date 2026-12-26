@@ -80,7 +80,7 @@
             "yenisei",
             "agnes"
         ],
-        "max_output_tokens": 1024,
+        "max_output_tokens": 10024,
         "model_id": "reflection/beam-contributor",
         "price_input_per_1m": 0.0,
         "price_output_per_1m": 0.0,
@@ -332,8 +332,8 @@
             "avg_response_time_ms": 1105.03,
             "avg_tokens_generated": 97,
             "avg_tokens_per_second": 28.97,
-            "first_used": "Wed Dec 23 18:01:02 2026",
-            "last_used": "Wed Dec 23 18:01:02 2026",
+            "first_used": "Sat Dec 26 01:54:36 2026",
+            "last_used": "Sat Dec 26 01:54:36 2026",
             "model_name": "granite-3.1-3b-a800m-instruct-Q4_K_M",
             "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
             "total_context": 4096,
@@ -703,16 +703,89 @@
         ],
         "roles": [
             {
+                "agent": {
+                    "behavior": "orchestrator",
+                    "confirm": "always",
+                    "delegate_to": [
+                        "fast",
+                        "strong",
+                        "architect",
+                        "auditor"
+                    ],
+                    "max_delegations_per_turn": 4,
+                    "max_depth": 1
+                },
                 "model": "reflection/beam-contributor",
                 "name": "session"
             },
             {
+                "agent": {
+                    "behavior": "worker",
+                    "confirm": "session",
+                    "escalate_to": "strong",
+                    "max_delegations_per_turn": 0,
+                    "max_depth": 1,
+                    "max_steps": 20,
+                    "presets": [
+                        {
+                            "max_steps": 12,
+                            "name": "fast-coder",
+                            "reasoning": "low",
+                            "skills_mode": "index",
+                            "temperature": 0.2,
+                            "tool_groups": "fs.read,fs.write,exec,todo"
+                        },
+                        {
+                            "max_steps": 30,
+                            "name": "thorough-debug",
+                            "reasoning": "high",
+                            "temperature": 0.1,
+                            "tool_groups": "full"
+                        }
+                    ],
+                    "tool_groups": "full"
+                },
                 "model": "agnes-3.0-flash",
                 "name": "fast"
             },
             {
+                "agent": {
+                    "behavior": "reviewer",
+                    "confirm": "auto",
+                    "max_depth": 1,
+                    "max_delegations_per_turn": 0,
+                    "max_steps": 15,
+                    "read_only": true,
+                    "tool_groups": "fs.read,project.map,rag,memory"
+                },
                 "model": "agnes-2.5-pro-alpha",
                 "name": "strong"
+            },
+            {
+                "agent": {
+                    "behavior": "planner",
+                    "confirm": "auto",
+                    "max_depth": 1,
+                    "max_delegations_per_turn": 0,
+                    "max_steps": 15,
+                    "read_only": true,
+                    "tool_groups": "fs.read,project.map,rag,memory"
+                },
+                "model": "agnes-2.5-pro-alpha",
+                "name": "architect"
+            },
+            {
+                "agent": {
+                    "behavior": "auditor",
+                    "confirm": "auto",
+                    "max_depth": 1,
+                    "max_delegations_per_turn": 0,
+                    "max_steps": 15,
+                    "read_only": true,
+                    "tool_groups": "fs.read,project.map,rag,memory"
+                },
+                "model": "agnes-2.5-pro-alpha",
+                "name": "auditor"
             },
             {
                 "model": "@cf/black-forest-labs/flux-1-schnell",

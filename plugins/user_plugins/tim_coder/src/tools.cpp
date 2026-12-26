@@ -59,6 +59,13 @@ const char* kMemoryScope = "plugin:tim_coder:memory";
 LlamaPluginHost* g_host = nullptr;
 const LlamaHostApi* g_api = nullptr;
 
+std::vector<std::string> g_available_agent_roles;
+
+std::function<std::string(const std::string&, const std::string&,
+                          const std::string&, const std::string&,
+                          const std::string&)>
+    run_delegated_task;
+
 namespace {
 
 // Каталог активного режима. Базовый режим исторически лежит прямо в
@@ -2015,6 +2022,329 @@ static ToolResult tool_switch_mode(const Json& a) {
     return {"declined by user", false};
 }
 
+// Информация о роли из реестра хоста (A1/A2). Помогает модели выбрать
+// пресет и понять права/лимиты до делегирования.
+static ToolResult tool_role_info(const Json& a, const std::string& root) {
+    (void)root;
+    const std::string role = json_string(a, "role");
+    if (role.empty()) return {"error: missing role", true};
+    if (!g_api || g_api->size < offsetof(LlamaHostApi, model_role_info) +
+                                    sizeof(g_api->model_role_info) ||
+        !g_api->model_role_info) {
+        return {"error: role info is not available in this host version", true};
+    }
+    char* raw = g_api->model_role_info(g_host, role.c_str());
+    if (!raw) return {"error: host returned no role info", true};
+    std::string result(raw);
+    if (g_api->free_string) g_api->free_string(g_host, raw);
+    return {result, false};
+}
+
+// Делегирование задачи другой роли (A2). Реализация в plugin_main, через
+// мост run_delegated_task; tools.cpp только проверяет аргументы и вызывает
+// её. Изоляция, лимиты и подтверждение живут в plugin_main.
+static ToolResult tool_delegate(const Json& a, const std::string& root) {
+    const std::string role = json_string(a, "role");
+    const std::string preset = json_string(a, "preset");
+    const std::string task = json_string(a, "task");
+    if (role.empty()) return {"error: missing role", true};
+    if (task.empty()) return {"error: missing task", true};
+    if (!run_delegated_task) {
+        return {"error: delegation is not available in this host version", true};
+    }
+    std::string context_json = "{}";
+    if (a.has("context")) {
+        try { context_json = a.get("context").dump(); } catch (...) {}
+    }
+    if (context_json.empty()) context_json = "{}";
+    std::string result = run_delegated_task(role, preset, task, context_json, root);
+    if (result.empty()) return {"error: delegation returned no result", true};
+    bool is_error = false;
+    tim::Json parsed;
+    std::string perr;
+    if (tim::Json::parse(result, parsed, &perr) && parsed.is_object()) {
+        if (!parsed.get("ok").as_bool(true)) is_error = true;
+        const std::string status = parsed.get("status").as_string_or("");
+        if (status == "failed" || status == "cancelled") is_error = true;
+    }
+    return {result, is_error};
+}
+
+// Независимое ревью (A3): собирает git diff/проверки и запускает роль-
+// reviewer/auditor/architect в read-only режиме. Возвращает JSON-вердикт.
+static ToolResult tool_review(const Json& a, const std::string& root) {
+    const std::string role = json_string(a, "role").empty()
+                                 ? std::string("strong")
+                                 : json_string(a, "role");
+    const std::string preset = json_string(a, "preset");
+    const std::string task = json_string(a, "task");
+    if (task.empty()) return {"error: missing task", true};
+    if (!run_delegated_task) {
+        return {"error: delegation is not available in this host version", true};
+    }
+
+    std::vector<std::string> acceptance;
+    if (a.has("acceptance") && a.get("acceptance").is_array()) {
+        for (size_t i = 0; i < a.get("acceptance").size(); ++i)
+            acceptance.push_back(a.get("acceptance").at(i).as_string_or(""));
+    }
+    std::vector<std::string> files;
+    if (a.has("files") && a.get("files").is_array()) {
+        for (size_t i = 0; i < a.get("files").size(); ++i)
+            files.push_back(a.get("files").at(i).as_string_or(""));
+    }
+    const std::string test_cmd = json_string(a, "test_command");
+
+    // Собираем объективные данные: статус git, дифф, вывод проверки.
+    tim::Json bash_args = tim::Json::object();
+    bash_args.set("command", tim::Json(std::string("git status --short 2>/dev/null")));
+    tim::ToolResult status_r = tim::execute_tool("bash", bash_args, root);
+
+    tim::Json bash_diff = tim::Json::object();
+    bash_diff.set("command",
+                  tim::Json(std::string("git diff --stat 2>/dev/null")));
+    tim::ToolResult stat_r = tim::execute_tool("bash", bash_diff, root);
+
+    tim::Json bash_full = tim::Json::object();
+    bash_full.set("command",
+                  tim::Json(std::string("git diff 2>/dev/null | head -n 500")));
+    tim::ToolResult diff_r = tim::execute_tool("bash", bash_full, root);
+
+    std::string test_out;
+    if (!test_cmd.empty()) {
+        tim::Json bash_test = tim::Json::object();
+        bash_test.set("command", tim::Json(test_cmd));
+        tim::ToolResult tr = tim::execute_tool("bash", bash_test, root);
+        test_out = tr.text;
+        if (test_out.size() > 6000) test_out.resize(6000);
+    }
+
+    std::ostringstream review_task;
+    review_task << "You are an independent reviewer/auditor. Return ONLY valid "
+                   "JSON, no markdown, with keys: verdict "
+                   "(approve|changes_requested|reject), issues (array of objects "
+                   "{file,line,severity,message,suggestion}), required_checks "
+                   "(array of strings).\\n\\n";
+    review_task << "Task under review:\\n" << task << "\\n\\n";
+    if (!acceptance.empty()) {
+        review_task << "Acceptance criteria:\\n";
+        for (const auto& c : acceptance) review_task << "- " << c << "\\n";
+        review_task << "\\n";
+    }
+    if (!files.empty()) {
+        review_task << "Changed/related files:\\n";
+        for (const auto& f : files) review_task << "- " << f << "\\n";
+        review_task << "\\n";
+    }
+    review_task << "Git status:\\n" << status_r.text << "\\n\\n";
+    review_task << "Git diff stat:\\n" << stat_r.text << "\\n\\n";
+    review_task << "Git diff (truncated):\\n" << diff_r.text << "\\n\\n";
+    if (!test_out.empty()) {
+        review_task << "Test/build output:\\n" << test_out << "\\n\\n";
+    }
+    review_task << "Review the evidence. Do not edit files. Point out concrete "
+                   "issues with file and line when possible. Approve only if "
+                   "acceptance criteria and checks are satisfied.";
+
+    tim::Json ctx = tim::Json::object();
+    tim::Json files_arr = tim::Json::array();
+    for (const auto& f : files) files_arr.push_back(tim::Json(f));
+    ctx.set("files", files_arr);
+    ctx.set("max_chars", tim::Json(8000LL));
+    std::string context_json = ctx.dump();
+
+    std::string result = run_delegated_task(role, preset, review_task.str(),
+                                            context_json, root);
+    if (result.empty()) {
+        return {"error: review returned no result", true};
+    }
+
+    tim::Json parsed;
+    std::string perr;
+    if (!tim::Json::parse(result, parsed, &perr) || !parsed.is_object()) {
+        return {result, true};
+    }
+    const std::string summary = parsed.get("summary").as_string_or(result);
+
+    tim::Json verdict;
+    std::string vErr;
+    if (tim::Json::parse(summary, verdict, &vErr) && verdict.is_object()) {
+        if (!verdict.has("verdict")) verdict.set("verdict", tim::Json(std::string("changes_requested")));
+        if (!verdict.has("issues")) verdict.set("issues", tim::Json::array());
+        if (!verdict.has("required_checks")) verdict.set("required_checks", tim::Json::array());
+        // Добавляем служебные поля, чтобы родитель видел роль/модель.
+        verdict.set("role", tim::Json(role));
+        verdict.set("raw_summary", tim::Json(summary));
+        return {verdict.dump(), false};
+    }
+
+    // Если модель не вернула JSON, оборачиваем текст как замечание.
+    tim::Json fallback = tim::Json::object();
+    fallback.set("verdict", tim::Json(std::string("changes_requested")));
+    tim::Json issues = tim::Json::array();
+    tim::Json issue = tim::Json::object();
+    issue.set("severity", tim::Json(std::string("info")));
+    issue.set("message", tim::Json(summary));
+    issues.push_back(issue);
+    fallback.set("issues", issues);
+    fallback.set("required_checks", tim::Json::array());
+    fallback.set("role", tim::Json(role));
+    fallback.set("raw_summary", tim::Json(summary));
+    return {fallback.dump(), false};
+}
+
+// Автоцикл ревью (A3): review -> fix -> review, не более max_rounds.
+static ToolResult tool_review_loop(const Json& a, const std::string& root) {
+    const std::string worker_role =
+        json_string(a, "worker_role").empty()
+            ? std::string("fast")
+            : json_string(a, "worker_role");
+    const std::string worker_preset = json_string(a, "worker_preset");
+    const std::string reviewer_role =
+        json_string(a, "reviewer_role").empty()
+            ? std::string("strong")
+            : json_string(a, "reviewer_role");
+    const std::string reviewer_preset = json_string(a, "reviewer_preset");
+    const std::string task = json_string(a, "task");
+    if (task.empty()) return {"error: missing task", true};
+
+    std::vector<std::string> acceptance;
+    if (a.has("acceptance") && a.get("acceptance").is_array()) {
+        for (size_t i = 0; i < a.get("acceptance").size(); ++i)
+            acceptance.push_back(a.get("acceptance").at(i).as_string_or(""));
+    }
+    std::vector<std::string> files;
+    if (a.has("files") && a.get("files").is_array()) {
+        for (size_t i = 0; i < a.get("files").size(); ++i)
+            files.push_back(a.get("files").at(i).as_string_or(""));
+    }
+    const std::string test_cmd = json_string(a, "test_command");
+    int max_rounds = a.has("max_rounds") ? (int)a.get("max_rounds").as_int() : 2;
+    if (max_rounds < 1) max_rounds = 1;
+    if (max_rounds > 2) max_rounds = 2;
+
+    tim::Json rounds = tim::Json::array();
+    tim::Json final_review;
+    std::string final_verdict = "changes_requested";
+
+    for (int round = 1; round <= max_rounds; ++round) {
+        tim::Json review_args = tim::Json::object();
+        review_args.set("role", tim::Json(reviewer_role));
+        if (!reviewer_preset.empty())
+            review_args.set("preset", tim::Json(reviewer_preset));
+        review_args.set("task", tim::Json(task));
+        tim::Json acc = tim::Json::array();
+        for (const auto& c : acceptance) acc.push_back(tim::Json(c));
+        review_args.set("acceptance", acc);
+        tim::Json fs = tim::Json::array();
+        for (const auto& f : files) fs.push_back(tim::Json(f));
+        review_args.set("files", fs);
+        if (!test_cmd.empty())
+            review_args.set("test_command", tim::Json(test_cmd));
+
+        tim::ToolResult review_r =
+            tool_review(review_args, root);
+        tim::Json review_json;
+        std::string perr;
+        if (!tim::Json::parse(review_r.text, review_json, &perr) ||
+            !review_json.is_object()) {
+            tim::Json out = tim::Json::object();
+            out.set("status", tim::Json(std::string("failed")));
+            out.set("error", tim::Json(std::string("review returned bad JSON")));
+            out.set("round", tim::Json((long long)round));
+            out.set("raw", tim::Json(review_r.text));
+            return {out.dump(), true};
+        }
+
+        tim::Json round_obj = tim::Json::object();
+        round_obj.set("round", tim::Json((long long)round));
+        round_obj.set("review", review_json);
+        final_review = review_json;
+        final_verdict = review_json.get("verdict").as_string_or("changes_requested");
+
+        if (final_verdict == "approve" || final_verdict == "reject" ||
+            round == max_rounds) {
+            rounds.push_back(round_obj);
+            break;
+        }
+
+        // Собираем замечания для исправления.
+        std::ostringstream issues_text;
+        const tim::Json& issues = review_json.get("issues");
+        if (issues.is_array()) {
+            for (size_t i = 0; i < issues.size(); ++i) {
+                const tim::Json& it = issues.at(i);
+                issues_text << "- " << it.get("severity").as_string_or("issue")
+                            << ": " << it.get("message").as_string_or("") << "\\n";
+                const std::string file = it.get("file").as_string_or("");
+                const long long line = it.get("line").as_int(0);
+                if (!file.empty()) {
+                    issues_text << "  file: " << file;
+                    if (line > 0) issues_text << ":" << line;
+                    issues_text << "\\n";
+                }
+                const std::string sug = it.get("suggestion").as_string_or("");
+                if (!sug.empty()) issues_text << "  suggestion: " << sug << "\\n";
+            }
+        }
+
+        std::ostringstream fix_task;
+        fix_task << "Fix the review issues for this task. Make minimal changes "
+                    "and run relevant checks.\\n\\nOriginal task:\\n"
+                 << task << "\\n\\nAcceptance criteria:\\n";
+        for (const auto& c : acceptance) fix_task << "- " << c << "\\n";
+        fix_task << "\\nReview issues to fix:\\n" << issues_text.str();
+
+        tim::Json fix_args = tim::Json::object();
+        fix_args.set("role", tim::Json(worker_role));
+        if (!worker_preset.empty())
+            fix_args.set("preset", tim::Json(worker_preset));
+        fix_args.set("task", tim::Json(fix_task.str()));
+        tim::Json facc = tim::Json::array();
+        for (const auto& c : acceptance) facc.push_back(tim::Json(c));
+        fix_args.set("acceptance", facc);
+        tim::Json fctx = tim::Json::object();
+        tim::Json ffiles = tim::Json::array();
+        for (const auto& f : files) ffiles.push_back(tim::Json(f));
+        fctx.set("files", ffiles);
+        fctx.set("max_chars", tim::Json(8000LL));
+        fix_args.set("context", fctx);
+
+        tim::ToolResult fix_r = tool_delegate(fix_args, root);
+        tim::Json fix_json;
+        std::string fperr;
+        if (!tim::Json::parse(fix_r.text, fix_json, &fperr) ||
+            !fix_json.is_object()) {
+            round_obj.set("fix", tim::Json(fix_r.text));
+            rounds.push_back(round_obj);
+            tim::Json out = tim::Json::object();
+            out.set("status", tim::Json(std::string("failed")));
+            out.set("error", tim::Json(std::string("fix delegation returned bad JSON")));
+            out.set("rounds", rounds);
+            return {out.dump(), true};
+        }
+        round_obj.set("fix", fix_json);
+        rounds.push_back(round_obj);
+
+        const std::string fstatus = fix_json.get("status").as_string_or("");
+        if (fstatus == "failed" || fstatus == "cancelled") {
+            tim::Json out = tim::Json::object();
+            out.set("status", tim::Json(fstatus));
+            out.set("error", tim::Json(std::string("fix delegation failed")));
+            out.set("rounds", rounds);
+            return {out.dump(), true};
+        }
+    }
+
+    tim::Json out = tim::Json::object();
+    out.set("status", tim::Json(final_verdict == "approve" ? std::string("approved")
+                                                          : final_verdict));
+    out.set("final_verdict", tim::Json(final_verdict));
+    out.set("rounds", rounds);
+    out.set("final_review", final_review);
+    return {out.dump(), false};
+}
+
 // D-abi: прочитать секцию настроек модели. Возвращает JSON с текущими
 // значениями и confirm_token. Проверяет offsetof.
 static ToolResult tool_settings_get(const Json& a) {
@@ -2120,6 +2450,14 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"url":{"type":"string"},"actions":{"type":"array","items":{"type":"object"}},"timeout_ms":{"type":"integer"}}})"},
           {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
            R"({"type":"object","properties":{"prompt":{"type":"string"},"size":{"type":"string"},"caption":{"type":"string"},"image":{"type":"string"}},"required":["prompt"]})"},
+          {"role_info", "Inspect a model role from the host routing registry: real model, agent behavior, read-only flag, tools, delegate/escalate links, limits and presets. Use before delegate/review to choose a preset.",
+           R"({"type":"object","properties":{"role":{"type":"string"}},"required":["role"]})"},
+          {"delegate", "Delegate a bounded task to another agent role (e.g. fast) and get a structured result. Use for large mechanical work or an independent review. Fields: role (target role), preset (optional named preset from that role), task, acceptance (array of criteria), context ({files, snippets, max_chars}). Returns JSON with status, summary, changes, verification, issues, questions, artifact, usage.",
+           R"({"type":"object","properties":{"role":{"type":"string"},"preset":{"type":"string"},"task":{"type":"string"},"acceptance":{"type":"array","items":{"type":"string"}},"context":{"type":"object","properties":{"files":{"type":"array","items":{"type":"string"}},"snippets":{"type":"array","items":{"type":"object"}},"max_chars":{"type":"integer"}}}},"required":["role","task"]})"},
+          {"review", "Run an independent review/audit of a task or change. Collects git diff and optional test output, then runs a read-only reviewer role (default strong) and returns a JSON verdict: {verdict: approve|changes_requested|reject, issues:[{file,line,severity,message,suggestion}], required_checks:[...]}. Use after edits and before finalizing; limit review/fix cycles to two rounds.",
+           R"({"type":"object","properties":{"role":{"type":"string"},"preset":{"type":"string"},"task":{"type":"string"},"acceptance":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}},"test_command":{"type":"string"}},"required":["task"]})"},
+          {"review_loop", "Run up to max_rounds (default 2, max 3) of review -> fix -> review. reviewer_role reviews; worker_role applies fixes. Returns JSON with final_verdict and rounds (each review/fix). Use for non-trivial changes; confirmations still apply per delegation/review.",
+           R"({"type":"object","properties":{"worker_role":{"type":"string"},"worker_preset":{"type":"string"},"reviewer_role":{"type":"string"},"reviewer_preset":{"type":"string"},"task":{"type":"string"},"acceptance":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}},"test_command":{"type":"string"},"max_rounds":{"type":"integer"}},"required":["task"]})"},
           {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
            R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
           {"settings_get", "Read a model settings section. Returns JSON with current values and a confirm_token. Pass the token to settings_set to apply changes. Sections: model_loading, gpu, batch, chat, cache, rope, sampling.",\
@@ -2147,6 +2485,19 @@ std::vector<ToolSpec> tool_specs() {
                                  {"news.domain"}});
             }
         }
+    }
+    // Ролевые инструменты объявляем только тогда, когда в реестре хоста
+    // есть роли с agent-профилем: иначе модель звала бы delegate/review
+    // вслепую и получала бы отказ.
+    if (g_available_agent_roles.empty()) {
+        specs.erase(std::remove_if(specs.begin(), specs.end(),
+                                  [](const ToolSpec& s) {
+                                      return s.name == "delegate" ||
+                                             s.name == "review" ||
+                                             s.name == "review_loop" ||
+                                             s.name == "role_info";
+                                  }),
+                    specs.end());
     }
     for (auto& s : specs) s.groups = base_tool_groups(s.name);
     return specs;
@@ -2253,6 +2604,10 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "browser") r = tool_browser(args);
     else if (name == "generate_image") r = tool_generate_image(args, root);
     else if (name == "switch_mode") r = tool_switch_mode(args);
+    else if (name == "delegate") r = tool_delegate(args, root);
+    else if (name == "role_info") r = tool_role_info(args, root);
+    else if (name == "review") r = tool_review(args, root);
+    else if (name == "review_loop") r = tool_review_loop(args, root);
     else if (name == "settings_get") r = tool_settings_get(args);
     else if (name == "settings_diff") r = tool_settings_diff(args);
     else if (name == "settings_set") r = tool_settings_set(args);

@@ -241,6 +241,7 @@ void CloudServicesDialog::save_to_settings() {
         sync_session_role_with_connection();
     }
     settings_.model_routing() = routing_edit_;
+    settings_.normalize_model_routing_settings();
     settings_.image() = image_edit_;
 }
 
@@ -1298,7 +1299,7 @@ void CloudServicesDialog::render() {
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
+        if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##endpoint").c_str())) {
             const char* clip = ImGui::GetClipboardText();
             if (clip) {
                 std::strncpy(endpoint_url_buf_, clip, sizeof(endpoint_url_buf_) - 1);
@@ -1323,7 +1324,7 @@ void CloudServicesDialog::render() {
                 show_api_key_ = !show_api_key_;
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
+            if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##api_key").c_str())) {
                 const char* clip = ImGui::GetClipboardText();
                 if (clip) {
                     std::strncpy(api_key_buf_, clip, sizeof(api_key_buf_) - 1);
@@ -1342,7 +1343,7 @@ void CloudServicesDialog::render() {
         }
         InputTextContextMenu();
         ImGui::SameLine();
-        if (ImGui::SmallButton(TR("cloud.btn_paste"))) {
+        if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##model_id").c_str())) {
             const char* clip = ImGui::GetClipboardText();
             if (clip) {
                 std::strncpy(model_id_buf_, clip, sizeof(model_id_buf_) - 1);

@@ -239,7 +239,7 @@ void test_disabled_makes_no_request() {
     TEST_ASSERT_EQUAL(calls, 0);
 }
 
-void test_generates_b64_image_with_metadata() {
+void test_generates_b64_image_without_sidecar() {
     TempDir dir;
     auto config = base_config(dir);
     config.price_per_image = 0.02;
@@ -270,7 +270,7 @@ void test_generates_b64_image_with_metadata() {
     TEST_ASSERT_EQUAL(result.files[0].width, 3);
     TEST_ASSERT_EQUAL(result.files[0].height, 2);
     TEST_ASSERT_TRUE(fs::exists(result.files[0].path));
-    TEST_ASSERT_TRUE(fs::exists(result.files[0].path + ".json"));
+    TEST_ASSERT_FALSE(fs::exists(result.files[0].path + ".json"));
 
     TEST_ASSERT_TRUE(result.cost_usd.has_value());
     TEST_ASSERT_TRUE(*result.cost_usd == 0.02);
@@ -627,12 +627,7 @@ void test_reference_path_is_sent_as_data_url() {
     TEST_ASSERT_TRUE(seen_body.find("\"image\":\"data:image/png;base64,") !=
                      std::string::npos);
 
-    std::ifstream meta_in(result.files[0].path + ".json");
-    const std::string meta((std::istreambuf_iterator<char>(meta_in)),
-                           std::istreambuf_iterator<char>());
-    TEST_ASSERT_TRUE(meta.find("edit") != std::string::npos);
-    TEST_ASSERT_TRUE(meta.find("reference_sha256") != std::string::npos);
-    TEST_ASSERT_TRUE(meta.find("reference_source") != std::string::npos);
+    TEST_ASSERT_FALSE(fs::exists(result.files[0].path + ".json"));
 }
 
 void test_reference_url_is_downloaded_without_auth() {
@@ -743,7 +738,7 @@ int main() {
     REGISTER_TEST(test_cloudflare_native_rejects_reference);
     REGISTER_TEST(test_normalize_api_base_url);
     REGISTER_TEST(test_disabled_makes_no_request);
-    REGISTER_TEST(test_generates_b64_image_with_metadata);
+    REGISTER_TEST(test_generates_b64_image_without_sidecar);
     REGISTER_TEST(test_downloads_url_without_leaking_key);
     REGISTER_TEST(test_empty_b64_falls_back_to_url);
     REGISTER_TEST(test_usage_ledger_records_paid_calls_only);

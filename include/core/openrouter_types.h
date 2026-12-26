@@ -101,6 +101,11 @@ struct OpenRouterRequestParams {
     bool reasoning_enabled = false;
     int reasoning_budget = 0;  // Бюджет токенов на reasoning (0 = по умолчанию провайдера)
 
+    /* Агентский запрос (плагин). Даже если tools не переданы (финализация),
+     * reasoning_content — это не ответ пользователю: его нельзя подставлять
+     * в content, иначе рассуждения смешиваются с финальным текстом. */
+    bool agent_mode = false;
+
     // Системный промпт
     std::string system_prompt;
 

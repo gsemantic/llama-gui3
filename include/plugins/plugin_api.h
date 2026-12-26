@@ -807,6 +807,34 @@ struct LlamaHostApi {
      * offsetof(LlamaHostApi, chat_scroll_to_bottom) + sizeof против api->size.
      */
     void (*chat_scroll_to_bottom)(LlamaPluginHost* host);
+
+    /*
+     * Профиль роли из реестра маршрутизации (append-only).
+     *
+     * Возвращает malloc'd JSON (освобождать free_string):
+     *   {"ok":1,"found":true,"name":"fast","model":"fast",
+     *    "route":{... ModelRouteTarget ...},
+     *    "agent":{"behavior":"worker","read_only":false,...}}
+     *   {"ok":1,"found":false,"error":"..."}  (роль не найдена / routing выкл.)
+     *   {"ok":0,"error":"..."}               (хост недоступен)
+     *
+     * Поле добавлено в конец структуры; старый плагин его не читает и
+     * работает в простом режиме. Новый плагин проверяет
+     * offsetof(LlamaHostApi, model_role_info) против api->size.
+     */
+    char* (*model_role_info)(LlamaPluginHost* host, const char* role_name);
+
+    /*
+     * Список ролей из реестра маршрутизации (append-only).
+     *
+     * Возвращает malloc'd JSON (освобождать free_string):
+     *   {"ok":1,"roles":["session","fast",...]}
+     * или, при выключенном routing:
+     *   {"ok":1,"roles":[]}
+     *
+     * Старый хост поля не имеет; плагин проверяет offsetof.
+     */
+    char* (*model_roles_list)(LlamaPluginHost* host);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

@@ -1629,12 +1629,17 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
      * Разбирается ДО выбора локального пути: маршрут может указывать на
      * облако, и тогда локальный сервер нельзя предпочесть. */
     std::string requested_model;
+    bool agent_mode = false;
     if (request_json && request_json[0]) {
         const nlohmann::json req = nlohmann::json::parse(
             request_json, nullptr, /*allow_exceptions=*/false);
-        if (!req.is_discarded() && req.is_object() && req.contains("model") &&
-            req["model"].is_string()) {
-            requested_model = req["model"].get<std::string>();
+        if (!req.is_discarded() && req.is_object()) {
+            if (req.contains("model") && req["model"].is_string()) {
+                requested_model = req["model"].get<std::string>();
+            }
+            if (req.contains("agent") && req["agent"].is_boolean()) {
+                agent_mode = req["agent"].get<bool>();
+            }
         }
     }
     /* Пустая модель при включённом реестре = роль по умолчанию
@@ -1879,7 +1884,7 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
                  route, cloud_tools, cloud_tool_choice, user_data,
                  agent_max_tokens = local_req.max_tokens,
                  agent_max_tokens_sent,
-                 agent_temperature, agent_temperature_sent]() {
+                 agent_temperature, agent_temperature_sent, agent_mode]() {
         auto client = std::make_shared<core::OpenRouterClient>(effective_api_key);
         const auto& cp = settings->cloud_provider();
         client->set_timeout(route.found ? route.timeout_ms : cp.timeout_ms);
@@ -1943,6 +1948,7 @@ int host_llm_chat_stream(LlamaPluginHost* host, const char* system_prompt,
         }
         params.tools = cloud_tools;
         params.tool_choice = cloud_tool_choice;
+        params.agent_mode = agent_mode;
 
         core::OpenRouterCompletionResponse usage;
         /* Текст ошибки клиента (429/500) сохраняется отдельно: finish()
@@ -2768,6 +2774,131 @@ char* host_model_current(LlamaPluginHost* host) {
     return strdup(json.c_str());
 }
 
+/*
+ * host_model_role_info — профиль роли из реестра маршрутизации (A1).
+ *
+ * Возвращает malloc'd JSON (освобождать free_string):
+ *   {"ok":1,"found":true,"name":"fast","model":"fast",
+ *    "route":{"found":true,... ModelRouteTarget ...},
+ *    "agent":{... AgentRoleProfile ...}}
+ *   {"ok":1,"found":false,"error":"..."}
+ *   {"ok":0,"error":"host unavailable"}
+ *
+ * Старый хост поля не имеет; плагин проверяет offsetof(LlamaHostApi,
+ * model_role_info) против api->size.
+ */
+char* host_model_role_info(LlamaPluginHost* host, const char* role_name) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager) {
+        return strdup("{\"ok\":0,\"error\":\"host unavailable\"}");
+    }
+    auto* settings = pd->manager->subsystems.settings;
+    if (!settings) {
+        return strdup("{\"ok\":0,\"error\":\"settings unavailable\"}");
+    }
+    const std::string requested = (role_name && *role_name) ? std::string(role_name) : std::string();
+    const auto& routing = settings->model_routing();
+    if (!routing.enabled) {
+        nlohmann::json j;
+        j["ok"] = 1;
+        j["found"] = false;
+        j["error"] = "model routing disabled";
+        return strdup(j.dump().c_str());
+    }
+
+    const core::RoutingRole* role = nullptr;
+    for (const auto& r : routing.roles) {
+        if (r.name == requested) {
+            role = &r;
+            break;
+        }
+    }
+    if (!role) {
+        nlohmann::json j;
+        j["ok"] = 1;
+        j["found"] = false;
+        j["error"] = "unknown role: " + requested;
+        return strdup(j.dump().c_str());
+    }
+
+    nlohmann::json j;
+    j["ok"] = 1;
+    j["found"] = true;
+    j["name"] = role->name;
+    j["model"] = role->model;
+
+    const auto route = core::resolve_model_route(*settings, role->name);
+    nlohmann::json rj;
+    rj["found"] = route.found;
+    if (!route.error.empty()) rj["error"] = route.error;
+    rj["provider"] = route.provider;
+    rj["model_name"] = route.model_name;
+    rj["model_id"] = route.model_id;
+    rj["kind"] = route.kind;
+    rj["endpoint_url"] = route.endpoint_url;
+    rj["timeout_ms"] = route.timeout_ms;
+    rj["context"] = route.context;
+    rj["max_output"] = route.max_output;
+    rj["tools"] = route.tools;
+    rj["vision"] = route.vision;
+    rj["reasoning"] = route.reasoning;
+    rj["price_in_per_1m"] = route.price_in_per_1m;
+    rj["price_out_per_1m"] = route.price_out_per_1m;
+    rj["price_per_image"] = route.price_per_image;
+    j["route"] = std::move(rj);
+
+    const auto& a = role->agent;
+    nlohmann::json aj;
+    aj["behavior"] = a.behavior;
+    aj["read_only"] = a.read_only;
+    aj["tool_groups"] = a.tool_groups;
+    aj["delegate_to"] = a.delegate_to;
+    aj["escalate_to"] = a.escalate_to;
+    aj["confirm"] = a.confirm.empty() ? "always" : a.confirm;
+    aj["max_steps"] = a.max_steps;
+    aj["max_depth"] = a.max_depth;
+    aj["max_delegations_per_turn"] = a.max_delegations_per_turn;
+    nlohmann::json presets = nlohmann::json::array();
+    for (const auto& p : a.presets) {
+        nlohmann::json pj;
+        pj["name"] = p.name;
+        pj["reasoning"] = p.reasoning;
+        pj["temperature"] = p.temperature;
+        pj["max_tokens"] = p.max_tokens;
+        pj["max_steps"] = p.max_steps;
+        pj["tool_groups"] = p.tool_groups;
+        pj["skills_mode"] = p.skills_mode;
+        pj["read_only"] = p.read_only;
+        presets.push_back(std::move(pj));
+    }
+    aj["presets"] = std::move(presets);
+    j["agent"] = std::move(aj);
+
+    return strdup(j.dump().c_str());
+}
+
+char* host_model_roles_list(LlamaPluginHost* host) {
+    auto* pd = to_pd(host);
+    if (!pd || !pd->manager) {
+        return strdup("{\"ok\":0,\"error\":\"host unavailable\"}");
+    }
+    auto* settings = pd->manager->subsystems.settings;
+    if (!settings) {
+        return strdup("{\"ok\":0,\"error\":\"settings unavailable\"}");
+    }
+    const auto& routing = settings->model_routing();
+    nlohmann::json j;
+    j["ok"] = 1;
+    nlohmann::json arr = nlohmann::json::array();
+    if (routing.enabled) {
+        for (const auto& role : routing.roles) {
+            if (!role.name.empty()) arr.push_back(role.name);
+        }
+    }
+    j["roles"] = std::move(arr);
+    return strdup(j.dump().c_str());
+}
+
 LlamaPluginAgentMode* host_agent_mode_register(LlamaPluginHost* host,
                                                 const LlamaPluginAgentMode* mode) {
     auto* pd = to_pd(host);
@@ -2955,6 +3086,13 @@ const LlamaHostApi& host_api_table() {
          * указатель нулевым; новый плагин проверяет offsetof против size. */
         a.chat_inject_history = host_chat_inject_history;
         a.chat_scroll_to_bottom = host_chat_scroll_to_bottom;
+
+        /* Профиль роли из реестра (append-only): старый плагин поле не
+         * читает, новый проверяет offsetof(LlamaHostApi, model_role_info). */
+        a.model_role_info = host_model_role_info;
+
+        /* Список ролей из реестра (append-only). */
+        a.model_roles_list = host_model_roles_list;
         return a;
     }();
     return api;

@@ -333,8 +333,12 @@ FetchResult Fetcher::fetch(const std::string& url, const std::string& type,
             if (!dom.empty()) {
                 html = dom;  // Chromium сериализует DOM уже в UTF-8
                 result.used_headless = true;
+            } else {
+                result.headless_attempted = true;
+                result.headless_error = err.empty() ? "браузер вернул пустой DOM"
+                                                     : err;
+                // При неудаче оставляем обычный html (деградация без падения).
             }
-            // При неудаче оставляем обычный html (деградация без падения).
         }
         result.ok = true;
         result.html = html;

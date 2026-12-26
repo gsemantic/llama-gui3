@@ -125,19 +125,6 @@ void png_dimensions(const std::string& data, int& width, int& height) {
     height = static_cast<int>(be32(20));
 }
 
-std::string iso8601_now() {
-    const std::time_t now = std::time(nullptr);
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm, &now);
-#else
-    gmtime_r(&now, &tm);
-#endif
-    char buf[32] = {};
-    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    return std::string(buf);
-}
-
 /* data:image/png;base64,... */
 bool decode_data_url(const std::string& url, std::string& out) {
     if (url.rfind("data:", 0) != 0) return false;
@@ -146,14 +133,6 @@ bool decode_data_url(const std::string& url, std::string& out) {
     const std::string header = url.substr(0, comma);
     if (header.find(";base64") == std::string::npos) return false;
     return base64_decode(url.substr(comma + 1), out);
-}
-
-/* Источник референса для sidecar: "url", "path" или "data". Полный путь и
- * URL не сохраняются — это личные данные пользователя. */
-std::string reference_source_name(const ImageReference& reference) {
-    if (reference.source == ImageReference::Source::path) return "path";
-    if (reference.url.rfind("data:", 0) == 0) return "data";
-    return "url";
 }
 
 /* Вход принимает только форматы, которые реально понимают провайдеры.
@@ -551,28 +530,8 @@ bool ImageService::save_image(const std::string& directory,
         return false;
     }
 
-    json meta;
-    meta["prompt"] = request.prompt;
-    meta["negative_prompt"] = request.negative_prompt;
-    meta["model"] = model;
-    meta["provider"] = config_.provider_name;
-    meta["size"] = request.size;
-    meta["media_type"] = mime;
-    meta["bytes"] = data.size();
-    meta["created_at"] = iso8601_now();
-    meta["mode"] = request.reference.empty() ? "generate" : "edit";
-    if (!request.reference.empty()) {
-        meta["reference_sha256"] = sha256_hex(request.reference.bytes);
-        meta["reference_source"] = reference_source_name(request.reference);
-    }
-    if (!write_atomic(target.string() + ".json", meta.dump(2), &error)) {
-        std::error_code ignored;
-        fs::remove(target, ignored);
-        result.ok = false;
-        result.code = "io_error";
-        result.error = error;
-        return false;
-    }
+    /* Метаданные в выходной каталог не пишем: пользователю нужны только
+     * изображения, а .json-сайдкары рядом с ними засоряют папку. */
 
     ImageFileInfo info;
     info.path = target.string();
