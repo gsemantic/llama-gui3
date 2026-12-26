@@ -313,6 +313,7 @@ void ChatInterface::reset_performance_metrics() {
 }
 
 void ChatInterface::update_performance_metrics_from_agent(int prompt_tokens, int completion_tokens, double elapsed_seconds) {
+    try {
     current_metrics_.is_measuring = false;
     current_metrics_.response_time_seconds = elapsed_seconds > 0 ? elapsed_seconds : current_metrics_.response_time_seconds;
     if (completion_tokens > 0) {
@@ -340,6 +341,9 @@ void ChatInterface::update_performance_metrics_from_agent(int prompt_tokens, int
     }
     current_metrics_.remaining_context = std::max(0,
         current_metrics_.total_context - current_metrics_.context_used - current_metrics_.tokens_generated);
+    } catch (...) {
+        current_metrics_.is_measuring = false;
+    }
 }
 
 } // namespace ui

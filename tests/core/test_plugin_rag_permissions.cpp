@@ -230,14 +230,14 @@ void test_settings_guard_own_vs_foreign() {
     using SD = SettingsWriteDecision;
 
     /* Своё — можно. */
-    TEST_ASSERT(check_plugin_settings_write("tim_coder", "plugin.wp_coder.theme") ==
+    TEST_ASSERT(check_plugin_settings_write("tim_coder", "plugin.tim_coder.theme") ==
                 SD::Allowed);
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
-                                            "plugin.wp_coder.window.x") ==
+                                            "plugin.tim_coder.window.x") ==
                 SD::Allowed);
     /* Свой суффикс, начинающийся с "rag", но не равный "rag" — можно. */
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
-                                            "plugin.wp_coder.rag_extra.on") ==
+                                            "plugin.tim_coder.rag_extra.on") ==
                 SD::Allowed);
     /* Обычные (не plugin.*) настройки — как раньше. */
     TEST_ASSERT(check_plugin_settings_write("tim_coder", "ui.theme") ==
@@ -249,10 +249,10 @@ void test_settings_guard_host_owned_and_foreign_denied() {
 
     /* Свой .rag.* — host-owned, писать нельзя. */
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
-                                            "plugin.wp_coder.rag.enabled") ==
+                                            "plugin.tim_coder.rag.enabled") ==
                 SD::Denied);
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
-                                            "plugin.wp_coder.rag") == SD::Denied);
+                                            "plugin.tim_coder.rag") == SD::Denied);
     /* Чужой плагин — нельзя (и .rag., и обычный ключ). */
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.siteparser.rag.enabled") ==
@@ -260,12 +260,12 @@ void test_settings_guard_host_owned_and_foreign_denied() {
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
                                             "plugin.siteparser.theme") ==
                 SD::Denied);
-    /* «Прилипание» к своему имени: plugin.wp_coder_extra — чужое. */
+    /* «Прилипание» к своему имени: plugin.tim_coder_extra — чужое. */
     TEST_ASSERT(check_plugin_settings_write("tim_coder",
-                                            "plugin.wp_coder_extra.rag.enabled") ==
+                                            "plugin.tim_coder_extra.rag.enabled") ==
                 SD::Denied);
     /* Нет плагина (self пуст) → любой plugin.* запрещён. */
-    TEST_ASSERT(check_plugin_settings_write("", "plugin.wp_coder.theme") ==
+    TEST_ASSERT(check_plugin_settings_write("", "plugin.tim_coder.theme") ==
                 SD::Denied);
 }
 

@@ -71,7 +71,7 @@ std::shared_ptr<EmbeddingGenerator> fallback_embeddings() {
 void test_scope_valid_plugin_name() {
     std::string scope;
     TEST_ASSERT_TRUE(normalize_scope("tim_coder", "", scope));
-    TEST_ASSERT_EQUAL(scope, "plugin:wp_coder");
+    TEST_ASSERT_EQUAL(scope, "plugin:tim_coder");
 
     TEST_ASSERT_TRUE(normalize_scope("a", "", scope));
     TEST_ASSERT_EQUAL(scope, "plugin:a");
@@ -102,10 +102,10 @@ void test_scope_rejects_bad_plugin_names() {
 void test_scope_rejects_bad_suffix() {
     std::string scope;
     TEST_ASSERT_TRUE(normalize_scope("tim_coder", "archive", scope));
-    TEST_ASSERT_EQUAL(scope, "plugin:wp_coder:archive");
+    TEST_ASSERT_EQUAL(scope, "plugin:tim_coder:archive");
 
     TEST_ASSERT_TRUE(normalize_scope("tim_coder", "site-example.com", scope));
-    TEST_ASSERT_EQUAL(scope, "plugin:wp_coder:site-example.com");
+    TEST_ASSERT_EQUAL(scope, "plugin:tim_coder:site-example.com");
 
     /* Двоеточие в суффиксе запрещено: это разделитель скоупа. */
     TEST_ASSERT_FALSE(normalize_scope("tim_coder", "a:b", scope));
@@ -128,13 +128,13 @@ void test_scope_long_name_rejected() {
 
 void test_scope_dir_inside_root() {
     const std::string root = "/tmp/opencode/rag_root";
-    const std::string dir = scope_dir(root, "plugin:wp_coder");
+    const std::string dir = scope_dir(root, "plugin:tim_coder");
     TEST_ASSERT_FALSE(dir.empty());
     TEST_ASSERT(dir.rfind(root, 0) == 0);
     /* Двоеточие не должно попасть в имя каталога: на Windows это
      * недопустимый символ, а на Linux создаёт ложное «расширение». */
     TEST_ASSERT(dir.find(':') == std::string::npos);
-    TEST_ASSERT(dir.find("plugin_wp_coder") != std::string::npos);
+    TEST_ASSERT(dir.find("plugin_tim_coder") != std::string::npos);
 }
 
 void test_scope_dir_rejects_empty() {
@@ -291,11 +291,11 @@ void test_registry_get_creates_store() {
 
     auto store = reg.get("tim_coder");
     TEST_ASSERT(store != nullptr);
-    TEST_ASSERT_EQUAL(store->scope(), "plugin:wp_coder");
+    TEST_ASSERT_EQUAL(store->scope(), "plugin:tim_coder");
 
     const RagStoreInfo info = store->info();
-    TEST_ASSERT_EQUAL(info.scope, "plugin:wp_coder");
-    TEST_ASSERT(info.path.find("plugin_wp_coder") != std::string::npos);
+    TEST_ASSERT_EQUAL(info.scope, "plugin:tim_coder");
+    TEST_ASSERT(info.path.find("plugin_tim_coder") != std::string::npos);
     /* Без общего генератора эмбеддингов нет — стор обязан сказать это
  * прямо, а не притвориться готовым. */
     TEST_ASSERT_FALSE(info.embeddings);
@@ -348,8 +348,8 @@ void test_registry_suffix_creates_distinct_store() {
     auto a = reg.get("tim_coder", "");
     auto b = reg.get("tim_coder", "archive");
     TEST_ASSERT(a != b);
-    TEST_ASSERT_EQUAL(a->scope(), "plugin:wp_coder");
-    TEST_ASSERT_EQUAL(b->scope(), "plugin:wp_coder:archive");
+    TEST_ASSERT_EQUAL(a->scope(), "plugin:tim_coder");
+    TEST_ASSERT_EQUAL(b->scope(), "plugin:tim_coder:archive");
 }
 
 void test_registry_lru_eviction() {

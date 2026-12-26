@@ -902,8 +902,15 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     };
 
     tim::Agent agent(g_host, g_api, cfg);
-    std::string result = agent.run(
-        msg, g_cancel, attachments_json ? attachments_json : "[]");
+    std::string result;
+    try {
+        result = agent.run(
+            msg, g_cancel, attachments_json ? attachments_json : "[]");
+    } catch (const std::exception& e) {
+        result = "{\"ok\":false,\"error\":\"agent exception\"}";
+    } catch (...) {
+        result = "{\"ok\":false,\"error\":\"agent crashed\"}";
+    }
 
     // Сохраняем уже сжатую историю и финальный ответ. Так следующий ход
     // начинает с сводки/хвоста, а не с полного старого транскрипта.

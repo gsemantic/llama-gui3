@@ -97,7 +97,7 @@ void test_shipped_manifests_match_schema() {
     const json permissions_enum = schema["properties"]["permissions"]["items"]["enum"];
     const std::string name_pattern = schema["properties"]["name"]["pattern"];
 
-    const char* manifests[] = {"wp_coder.json", "news_rewriter.json"};
+    const char* manifests[] = {"tim_coder.json", "news_rewriter.json"};
     size_t checked = 0;
 
     for (const char* file : manifests) {

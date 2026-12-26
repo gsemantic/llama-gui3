@@ -69,7 +69,7 @@ set_target_properties(tim_coder PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins"
     POSITION_INDEPENDENT_CODE ON
 )
-target_compile_options(tim_coder PRIVATE -Wall -Wextra)
+target_compile_options(tim_coder PRIVATE -Wall -Wextra -fvisibility=hidden)
 
 # Манифест рядом с .so ПОД ИМЕНЕ ПЛАГИНА (find_manifest_path ищет <name>.json).
 add_custom_command(TARGET tim_coder POST_BUILD

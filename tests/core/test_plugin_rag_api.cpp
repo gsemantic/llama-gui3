@@ -96,15 +96,15 @@ void test_resolve_scope_default_and_own() {
     TEST_ASSERT_TRUE(resolve_scope("tim_coder", "", suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string());
 
-    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder", suffix, error));
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:tim_coder", suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string());
 
-    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:tim_coder:archive",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("archive"));
 
     /* Точка в суффиксе разрешена (домен: site.example.com). */
-    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:site.example.com",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:tim_coder:site.example.com",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("site.example.com"));
 }
@@ -117,16 +117,16 @@ void test_resolve_scope_rejects_foreign_and_broken() {
     TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:siteparser", suffix, error));
     TEST_ASSERT_FALSE(error.empty());
 
-    /* «Прилипание» к чужому имени: plugin:wp_coder_extra — не суффикс, а
+    /* «Прилипание» к чужому имени: plugin:tim_coder_extra — не суффикс, а
      * другой плагин с похожим именем. */
-    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder_extra", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:tim_coder_extra", suffix, error));
 
     /* Выход из каталога. */
     TEST_ASSERT_FALSE(resolve_scope("tim_coder", "../../etc", suffix, error));
-    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder:../x", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:tim_coder:../x", suffix, error));
 
     /* Пустой суффикс после двоеточия — опечатка, а не «по умолчанию». */
-    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:wp_coder:", suffix, error));
+    TEST_ASSERT_FALSE(resolve_scope("tim_coder", "plugin:tim_coder:", suffix, error));
 
     /* Невалидное имя самого плагина (хост такого не пропустит, но
      * проверка должна быть и здесь: имя приходит из PluginInfo). */
@@ -185,7 +185,7 @@ void test_index_then_search_json() {
         rag_index_document_ex_impl(ctx, "", doc, /*opts_json=*/""));
     TEST_ASSERT_EQUAL(idx.value("ok", false), true);
     TEST_ASSERT_EQUAL(idx.value("chunks", 0), 1);
-    TEST_ASSERT_EQUAL(idx.value("scope", std::string()), std::string("plugin:wp_coder"));
+    TEST_ASSERT_EQUAL(idx.value("scope", std::string()), std::string("plugin:tim_coder"));
 
     const json res = take_json(rag_search_ex_impl(ctx, "", text, 5, ""));
     TEST_ASSERT_EQUAL(res.value("ok", false), true);
@@ -329,12 +329,12 @@ void test_resolve_scope_appends_extra_suffix() {
     TEST_ASSERT_EQUAL(suffix, std::string("s1"));
 
     /* Запрошенный "archive" + extra "s1" → "archives1": дописывается. */
-    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:tim_coder:archive",
                                    suffix, error, "s1"));
     TEST_ASSERT_EQUAL(suffix, std::string("archives1"));
 
     /* Без extra поведение прежнее. */
-    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:wp_coder:archive",
+    TEST_ASSERT_TRUE(resolve_scope("tim_coder", "plugin:tim_coder:archive",
                                    suffix, error));
     TEST_ASSERT_EQUAL(suffix, std::string("archive"));
 
@@ -356,18 +356,18 @@ void test_scope_suffix_isolates_index() {
     const std::string text = "beta unique marker for scope suffix";
     write_file(doc, text + "\n");
 
-    /* Индексируем в "plugin:wp_coder:archive" с суффиксом "s1" → "archives1". */
+    /* Индексируем в "plugin:tim_coder:archive" с суффиксом "s1" → "archives1". */
     RagCallContext ctx = ctx_for(reg, "tim_coder");
     ctx.scope_suffix = "s1";
     const json idx = take_json(
-        rag_index_document_ex_impl(ctx, "plugin:wp_coder:archive", doc, ""));
+        rag_index_document_ex_impl(ctx, "plugin:tim_coder:archive", doc, ""));
     TEST_ASSERT_EQUAL(idx.value("ok", false), true);
     TEST_ASSERT_EQUAL(idx.value("scope", std::string()),
-                      std::string("plugin:wp_coder:archives1"));
+                      std::string("plugin:tim_coder:archives1"));
 
     /* Поиск с тем же суффиксом — находит. */
     const json hit = take_json(
-        rag_search_ex_impl(ctx, "plugin:wp_coder:archive", text, 5, ""));
+        rag_search_ex_impl(ctx, "plugin:tim_coder:archive", text, 5, ""));
     TEST_ASSERT_EQUAL(hit.value("ok", false), true);
     TEST_ASSERT(hit.contains("chunks"));
     TEST_ASSERT(!hit["chunks"].empty());
@@ -375,15 +375,15 @@ void test_scope_suffix_isolates_index() {
     /* Поиск БЕЗ суффикса — другой скоуп, ничего не видит (изоляция). */
     RagCallContext no_suffix = ctx_for(reg, "tim_coder");
     const json miss = take_json(
-        rag_search_ex_impl(no_suffix, "plugin:wp_coder:archive", text, 5, ""));
+        rag_search_ex_impl(no_suffix, "plugin:tim_coder:archive", text, 5, ""));
     TEST_ASSERT_EQUAL(miss.value("ok", false), true);
     TEST_ASSERT(miss["chunks"].empty());
 
     /* Инфо подтверждает имя скоупа с суффиксом. */
     const json info =
-        take_json(rag_scope_info_impl(ctx, "plugin:wp_coder:archive"));
+        take_json(rag_scope_info_impl(ctx, "plugin:tim_coder:archive"));
     TEST_ASSERT_EQUAL(info.value("scope", std::string()),
-                      std::string("plugin:wp_coder:archives1"));
+                      std::string("plugin:tim_coder:archives1"));
 }
 
 // ============================================================================
@@ -392,7 +392,7 @@ void test_scope_suffix_isolates_index() {
 //
 // Это НЕ мок: RagRegistry + RagStore + ABI _impl — настоящий путь, которым
 // ходят archive_write/archive_search плагина (тот же скоуп
-// plugin:wp_coder:archive и тот же заголовок-локатор). Проверяется полный
+// plugin:tim_coder:archive и тот же заголовок-локатор). Проверяется полный
 // жизненный цикл архива одной сессии:
 //   запись → поиск по call_id → поиск по содержимому → info → удаление
 //   документа → очистка скоупа.
@@ -413,7 +413,7 @@ void test_archive_live_example() {
 
     /* 1. Запись в архив. */
     const json idx = take_json(
-        rag_index_document_ex_impl(ctx, "plugin:wp_coder:archive", doc, ""));
+        rag_index_document_ex_impl(ctx, "plugin:tim_coder:archive", doc, ""));
     TEST_ASSERT_EQUAL(idx.value("ok", false), true);
     TEST_ASSERT(idx.value("chunks", 0) >= 1);
     std::cout << "  [live] index: scope=" << idx.value("scope", std::string())
@@ -422,7 +422,7 @@ void test_archive_live_example() {
 
     /* 2. Поиск по call_id — находит, в чанке есть локатор и тело. */
     const json by_call = take_json(
-        rag_search_ex_impl(ctx, "plugin:wp_coder:archive", "call42", 5, ""));
+        rag_search_ex_impl(ctx, "plugin:tim_coder:archive", "call42", 5, ""));
     TEST_ASSERT_EQUAL(by_call.value("ok", false), true);
     TEST_ASSERT(!by_call["chunks"].empty());
     {
@@ -439,12 +439,12 @@ void test_archive_live_example() {
 
     /* 3. Поиск по содержимому — тоже находит. */
     const json by_text = take_json(rag_search_ex_impl(
-        ctx, "plugin:wp_coder:archive", "ОГРОМНЫЙ_ВЫВОД_ИНСТРУМЕНТА", 5, ""));
+        ctx, "plugin:tim_coder:archive", "ОГРОМНЫЙ_ВЫВОД_ИНСТРУМЕНТА", 5, ""));
     TEST_ASSERT(!by_text["chunks"].empty());
 
     /* 4. info: индекс не пуст и готов. */
     const json info =
-        take_json(rag_scope_info_impl(ctx, "plugin:wp_coder:archive"));
+        take_json(rag_scope_info_impl(ctx, "plugin:tim_coder:archive"));
     TEST_ASSERT_EQUAL(info.value("ok", false), true);
     TEST_ASSERT(info.value("documents", 0) >= 1);
     TEST_ASSERT(info.value("chunks", 0) >= 1);
@@ -455,16 +455,16 @@ void test_archive_live_example() {
 
     /* 5. Удаление документа — индекс пустеет. */
     const json rm = take_json(
-        rag_scope_remove_document_impl(ctx, "plugin:wp_coder:archive", doc));
+        rag_scope_remove_document_impl(ctx, "plugin:tim_coder:archive", doc));
     TEST_ASSERT_EQUAL(rm.value("ok", false), true);
     const json after = take_json(
-        rag_search_ex_impl(ctx, "plugin:wp_coder:archive", "call42", 5, ""));
+        rag_search_ex_impl(ctx, "plugin:tim_coder:archive", "call42", 5, ""));
     TEST_ASSERT(after["chunks"].empty());
 
     /* 6. Очистка скоупа — статус 1 (как rag_scope_clear). */
-    TEST_ASSERT_EQUAL(rag_scope_clear_impl(ctx, "plugin:wp_coder:archive"), 1);
+    TEST_ASSERT_EQUAL(rag_scope_clear_impl(ctx, "plugin:tim_coder:archive"), 1);
     const json cleared =
-        take_json(rag_scope_info_impl(ctx, "plugin:wp_coder:archive"));
+        take_json(rag_scope_info_impl(ctx, "plugin:tim_coder:archive"));
     TEST_ASSERT_EQUAL(cleared.value("chunks", 0), 0);
     std::cout << "  [live] cleared: chunks=" << cleared.value("chunks", 0)
               << std::endl;

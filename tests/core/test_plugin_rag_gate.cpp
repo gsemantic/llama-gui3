@@ -132,26 +132,26 @@ void test_plugin_config_defaults_to_enabled() {
 void test_plugin_config_reads_and_toggles_live() {
     // Настройка читается на каждом вызове → правка без перезапуска.
     auto s = make_settings();
-    s->set_custom_setting("plugin.wp_coder.rag.enabled", "false");
+    s->set_custom_setting("plugin.tim_coder.rag.enabled", "false");
     TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
 
-    s->set_custom_setting("plugin.wp_coder.rag.enabled", "true");
+    s->set_custom_setting("plugin.tim_coder.rag.enabled", "true");
     TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "tim_coder").enabled);
 
     /* "1"/"0" — тоже валидные булевы значения. */
-    s->set_custom_setting("plugin.wp_coder.rag.enabled", "0");
+    s->set_custom_setting("plugin.tim_coder.rag.enabled", "0");
     TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
 }
 
 void test_plugin_config_is_per_plugin() {
     // Выключение одного плагина не трогает другой: ключ содержит имя.
     auto s = make_settings();
-    s->set_custom_setting("plugin.wp_coder.rag.enabled", "false");
+    s->set_custom_setting("plugin.tim_coder.rag.enabled", "false");
 
     TEST_ASSERT_FALSE(plugin_rag_config(s.get(), "tim_coder").enabled);
     TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "siteparser").enabled);
-    /* «Прилипание» имени: wp_coder_extra — другой плагин. */
-    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "wp_coder_extra").enabled);
+    /* «Прилипание» имени: tim_coder_extra — другой плагин. */
+    TEST_ASSERT_TRUE(plugin_rag_config(s.get(), "tim_coder_extra").enabled);
 }
 
 int main() {
