@@ -2461,11 +2461,11 @@ std::vector<ToolSpec> tool_specs() {
           {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
            R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
           {"settings_get", "Read a model settings section. Returns JSON with current values and a confirm_token. Pass the token to settings_set to apply changes. Sections: model_loading, gpu, batch, chat, cache, rope, sampling.",\
-           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling"]}},"required":["section"]})"},\
+           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling","model_routing"]}},"required":["section"]})"},\
           {"settings_diff", "Show a diff between two JSON settings values. Pass old and/or new as JSON strings. Use it to show the user what changes before applying.",\
            R"({"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}}})"},\
           {"settings_set", "Apply changes to a model settings section. patch is a JSON object with the new values (flat keys). confirm_token comes from settings_get. The host validates the token, makes a backup, and applies the change. Server restart may be needed afterwards.",\
-           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling"]},"patch":{"type":"string"},"confirm_token":{"type":"string"}},"required":["section","patch","confirm_token"]})"},
+           R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling","model_routing"]},"patch":{"type":"string"},"confirm_token":{"type":"string"}},"required":["section","patch","confirm_token"]})"},
     };
     // Группы возможностей: по ним режим решает, что объявлять модели.
 

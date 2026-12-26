@@ -542,7 +542,8 @@ std::string tim_helper_system_prompt(const std::string& root,
 
 У тебя есть инструменты для работы с настройками модели:
   - settings_get <section> — прочитать секцию (model_loading, gpu, batch, chat,
-    cache, rope, sampling). Возвращает JSON + confirm_token.
+    cache, rope, sampling, model_routing). Возвращает JSON + confirm_token.
+    model_routing содержит провайдеров, модели, роли, agent-профили и пресеты.
   - settings_diff <old> <new> — показать diff между двумя JSON.
   - settings_set <section> <patch> <confirm_token> — применить изменения.
     Хост делает backup и валидирует токен.

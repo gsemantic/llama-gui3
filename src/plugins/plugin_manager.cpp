@@ -2176,6 +2176,7 @@ int host_agent_mode_request_switch(LlamaPluginHost* host,
 /* D-abi: белый список секций настроек модели, доступных плагину. */
 static const char* const kModelSettingsSections[] = {
     "model_loading", "gpu", "batch", "chat", "cache", "rope", "sampling",
+    "model_routing",
 };
 static constexpr size_t kNumModelSettingsSections =
     sizeof(kModelSettingsSections) / sizeof(kModelSettingsSections[0]);
@@ -2197,6 +2198,7 @@ static char* serialize_settings_section(
     else if (section == "cache") settings.serializeCacheSettings(j);
     else if (section == "rope") settings.serializeRopeSettings(j);
     else if (section == "sampling") settings.serializeSamplingSettings(j);
+    else if (section == "model_routing") settings.serializeModelRoutingSettings(j);
     else return nullptr;
     return strdup(j.dump().c_str());
 }
@@ -2211,6 +2213,10 @@ static void deserialize_settings_section(
     else if (section == "cache") settings.deserializeCacheSettings(j);
     else if (section == "rope") settings.deserializeRopeSettings(j);
     else if (section == "sampling") settings.deserializeSamplingSettings(j);
+    else if (section == "model_routing") {
+        settings.deserializeModelRoutingSettings(j);
+        settings.normalize_model_routing_settings();
+    }
 }
 
 static std::string generate_confirm_token() {
@@ -2322,6 +2328,10 @@ int host_settings_model_set(LlamaPluginHost* host, const char* section,
     merged.update(patch);
     deserialize_settings_section(*s, sec, merged);
 
+    if (sec == "model_routing") s->normalize_model_routing_settings();
+
+    const std::string profile_name = s->get_current_profile_name();
+    s->save_profile(profile_name.empty() ? "default" : profile_name);
     if (!profile_path.empty()) s->save_to_file(profile_path);
     return 1;
 }
