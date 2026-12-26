@@ -1298,16 +1298,6 @@ void CloudServicesDialog::render() {
             models_loaded_ = false; // Invalidate model list on endpoint change
         }
         InputTextContextMenu();
-        ImGui::SameLine();
-        if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##endpoint").c_str())) {
-            const char* clip = ImGui::GetClipboardText();
-            if (clip) {
-                std::strncpy(endpoint_url_buf_, clip, sizeof(endpoint_url_buf_) - 1);
-                endpoint_url_buf_[sizeof(endpoint_url_buf_) - 1] = '\0';
-                settings_modified_ = true;
-                models_loaded_ = false;
-            }
-        }
 
         // API Key
         ImGui::Text(TR("cloud.api_key"));
@@ -1323,16 +1313,6 @@ void CloudServicesDialog::render() {
             if (ImGui::SmallButton(show_api_key_ ? TR("cloud.btn_hide") : TR("cloud.btn_show"))) {
                 show_api_key_ = !show_api_key_;
             }
-            ImGui::SameLine();
-            if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##api_key").c_str())) {
-                const char* clip = ImGui::GetClipboardText();
-                if (clip) {
-                    std::strncpy(api_key_buf_, clip, sizeof(api_key_buf_) - 1);
-                    api_key_buf_[sizeof(api_key_buf_) - 1] = '\0';
-                    settings_modified_ = true;
-                    models_loaded_ = false;
-                }
-            }
         }
 
         // Model ID
@@ -1342,16 +1322,6 @@ void CloudServicesDialog::render() {
             settings_modified_ = true;
         }
         InputTextContextMenu();
-        ImGui::SameLine();
-        if (ImGui::SmallButton((std::string(TR("cloud.btn_paste")) + "##model_id").c_str())) {
-            const char* clip = ImGui::GetClipboardText();
-            if (clip) {
-                std::strncpy(model_id_buf_, clip, sizeof(model_id_buf_) - 1);
-                model_id_buf_[sizeof(model_id_buf_) - 1] = '\0';
-                settings_modified_ = true;
-            }
-        }
-
         ImGui::SameLine();
         ImGui::BeginDisabled(model_id_buf_[0] == '\0' ||
                              looks_like_non_chat_model(model_id_buf_));

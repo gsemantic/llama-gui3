@@ -165,6 +165,7 @@ struct ToolCall {
 struct LlmTurn {
     bool ok = false;
     std::string content;
+    std::string reasoning;
     std::string finish_reason;
     std::string error;
     bool tools_rejected = false;

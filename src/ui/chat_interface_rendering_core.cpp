@@ -251,23 +251,31 @@ void ChatInterface::render_message_list() {
         }
     }
 
-    // Скролл-детекция ВНУТРИ дочернего окна MessagesScroll
+    // Пользователь прямо сейчас взаимодействует с прокруткой (колесо или
+    // перетаскивание ползунка/содержимого) — в этом кадре любую
+    // программную прокрутку отключаем, иначе лента борется с рукой и
+    // «отскакивает» при отпускании кнопки мыши.
+    const bool user_scrolling_now =
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+        (ImGui::GetIO().MouseWheel != 0.0f ||
+         ImGui::IsMouseDown(ImGuiMouseButton_Left));
+
+    // Скролл-детекция ВНУТРИ дочернего окна MessagesScroll.
+    // Автопрокрутка включена только тогда, когда лента реально у нижнего
+    // края. Любое заметное отлипание от низа (даже на один кадр) её
+    // выключает — иначе порог «10 px за кадр» не срабатывал при плавной
+    // прокрутке, и лента «отскакивала» обратно к низу при отпускании
+    // кнопки мыши.
     {
-        static float last_scroll_y = 0.0f;
         float current_scroll_y = ImGui::GetScrollY();
         float max_scroll_y = ImGui::GetScrollMaxY();
 
-        // Пользователь скроллит вверх — отключаем автопркрутку
-        if (last_scroll_y > 0 && current_scroll_y < last_scroll_y - 10.0f) {
-            auto_scroll_ = false;
-        }
-
-        // Пользователь долистал до самого низа — включаем обратно
-        if (max_scroll_y > 0 && current_scroll_y >= max_scroll_y - 10.0f) {
-            auto_scroll_ = true;
-        }
-
-        last_scroll_y = current_scroll_y;
+        const bool at_bottom = (max_scroll_y <= 0.0f) ||
+                               (current_scroll_y >= max_scroll_y - 10.0f);
+        // Пока пользователь крутит/тянет — не включаем автопрокрутку
+        // принудительно, даже если он у нижнего края: иначе SetScrollHereY
+        // в этот же кадр отменит его движение.
+        auto_scroll_ = at_bottom && !user_scrolling_now;
     }
 
     const llama_gui::core::Conversation* active_conversation = state_manager_.get_active_conversation();
@@ -301,6 +309,8 @@ void ChatInterface::render_message_list() {
     static const std::string AGENT_STATUS_ROLE = "Status";
     static const std::string AGENT_TOOL_ROLE = "Tool";
     static const std::string AGENT_ERROR_ROLE = "Error";
+     static const ImVec4 AGENT_REASONING_COLOR(0.6f, 0.6f, 0.6f, 1.0f);
+     static const std::string AGENT_REASONING_ROLE = "Reasoning";
 
     // Режим выделения действителен только для активной беседы и существующего индекса
     if (selectable_message_index_ >= 0 &&
@@ -340,6 +350,7 @@ void ChatInterface::render_message_list() {
                                        (message.role == "agent-status") ? AGENT_STATUS_COLOR :
                                        (message.role == "agent-tool") ? AGENT_TOOL_COLOR :
                                        (message.role == "agent-error") ? AGENT_ERROR_COLOR :
+                                       (message.role == "agent-reasoning") ? AGENT_REASONING_COLOR :
                                        DEFAULT_COLOR;
 
         ImGui::BeginGroup();
@@ -357,6 +368,7 @@ void ChatInterface::render_message_list() {
                                        (message.role == "agent-status") ? AGENT_STATUS_ROLE :
                                        (message.role == "agent-tool") ? AGENT_TOOL_ROLE :
                                        (message.role == "agent-error") ? AGENT_ERROR_ROLE :
+                                       (message.role == "agent-reasoning") ? AGENT_REASONING_ROLE :
                                        message.role;
 
         ImGui::TextColored(message_color, "%s:", role_text.c_str());
@@ -495,6 +507,15 @@ void ChatInterface::render_message_list() {
                 MarkdownRenderer::instance().render_with_thinking(
                     message.content, message_color);
                 ImGui::EndGroup();
+            } else if (message.role == "agent-reasoning") {
+                // Рассуждения модели: серым, сворачиваемым блоком.
+                ImGui::PushStyleColor(ImGuiCol_Text, AGENT_REASONING_COLOR);
+                std::string hid = "Reasoning##" + std::to_string(i);
+                if (ImGui::CollapsingHeader(hid.c_str())) {
+                    MarkdownRenderer::instance().render_with_thinking(
+                        message.content, AGENT_REASONING_COLOR);
+                }
+                ImGui::PopStyleColor();
             } else {
                 // Для user/system — обычный TextWrapped
                 ImGui::PushTextWrapPos(0.0f);
@@ -560,11 +581,16 @@ void ChatInterface::render_message_list() {
         ImGui::Spacing();
     }
 
-    if (auto_scroll_) {
-        // Автопркрутка только если пользователь уже у низа (чтобы не дёргало)
+    if (auto_scroll_ && !has_inline_prompt() && !user_scrolling_now) {
+        // Автопркрутка только если пользователь уже у низа (чтобы не дёргало).
+        // Порог согласован с детекцией выше (10 px): иначе в зоне 10–100 px
+        // от низа лента «дёргалась» бы к концу при каждом кадре.
+        // Когда активен вопрос агента, прокрутка к последнему сообщению
+        // уводила бы форму за нижний край — её держит отдельный вызов после
+        // render_inline_prompt().
         float scroll_pos = ImGui::GetScrollY();
         float scroll_max = ImGui::GetScrollMaxY();
-        if (scroll_max <= 0.0f || scroll_pos >= scroll_max - 100.0f) {
+        if (scroll_max <= 0.0f || scroll_pos >= scroll_max - 10.0f) {
             ImGui::SetScrollHereY(1.0f);
         }
     }
@@ -611,8 +637,9 @@ void ChatInterface::render_message_list() {
 
         ImGui::EndGroup();
 
-        // Принудительная прокрутка вниз при каждом кадре стриминга
-        ImGui::SetScrollHereY(1.0f);
+        // Принудительная прокрутка вниз при каждом кадре стриминга.
+        // Пока пользователь сам крутит ленту — не перебиваем его движение.
+        if (!user_scrolling_now) ImGui::SetScrollHereY(1.0f);
     } else if (agent_busy) {
         ImGui::BeginGroup();
 
@@ -629,13 +656,22 @@ void ChatInterface::render_message_list() {
         ImGui::EndGroup();
 
         /* Пока человек у низа ленты — держим индикатор в поле зрения.
-         * Если он сам ушёл выше, не дёргаем прокрутку (auto_scroll_). */
-        if (auto_scroll_) ImGui::SetScrollHereY(1.0f);
+         * Если он сам ушёл выше, не дёргаем прокрутку (auto_scroll_).
+         * Когда активен вопрос агента (форма выбора ответа), индикатор
+         * «размышляет» не должен уводить прокрутку выше формы: иначе
+         * форма уезжает за нижний край и «прячется» при отпускании мыши. */
+        if (auto_scroll_ && !has_inline_prompt() && !user_scrolling_now) ImGui::SetScrollHereY(1.0f);
     }
 
     /* Вопрос агента (ask_user) живёт в ленте, а не в модальном окне:
      * варианты-кнопки и поле своего ответа видны в контексте беседы. */
     render_inline_prompt();
+    /* Держим саму форму в поле зрения, пока пользователь у низа ленты:
+     * иначе автопрокрутка к последнему сообщению/индикатору оставляла
+     * форму ниже видимой области, и она «отскакивала» при перемотке. */
+    if (has_inline_prompt() && auto_scroll_ && !user_scrolling_now) {
+        ImGui::SetScrollHereY(1.0f);
+    }
 
     /* Запоминаем позицию для восстановления после сворачивания окна.
      * Делается ПОСЛЕДНИМ, чтобы в saved_scroll_y_ попало то, что

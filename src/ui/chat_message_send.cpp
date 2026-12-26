@@ -526,6 +526,7 @@ void ChatInterface::send_message() {
                     /* Картинка-артефакт в историю модели не идёт: она для
                      * человека, а путь к файлу был бы мусором в контексте. */
                     if (msg.role == "agent-image") continue;
+                    if (msg.role == "agent-reasoning") continue;
                     if (msg.content.find("Error:") == std::string::npos) {
                         llama_gui::core::MessageRole role_enum = llama_gui::core::MessageRole::User;
                         if (msg.role == "assistant" || msg.role == "agent-tool")

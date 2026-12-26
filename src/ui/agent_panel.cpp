@@ -171,7 +171,7 @@ void AgentPanel::render_agent_item(const AgentInfoUI& info) {
     // Описание (если выбран)
     if (is_selected) {
         ImGui::Indent();
-        ImGui::TextWrapped("  %s", info.description);
+        ImGui::TextWrapped("  %s", info.description.c_str());
 
         if (info.is_builtin) {
             ImGui::SameLine();

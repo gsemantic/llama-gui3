@@ -143,6 +143,9 @@ void ChatInterface::process_pending_responses() {
             } else if (text[0] == '\x03') {
                 role = "agent-error";
                 text.erase(0, 1);
+            } else if (text[0] == '\x04') {
+                role = "agent-reasoning";
+                text.erase(0, 1);
             }
             if (text.empty()) continue;
             // Add assistant response

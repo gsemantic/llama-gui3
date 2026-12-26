@@ -139,7 +139,8 @@ std::string Agent::run(const std::string& user_message,
         cfg_.log(ctx.str());
         cfg_.log("start: root=" + cfg_.root + ", skills=" +
                  std::to_string(skills.size()));
-        cfg_.log("user_message: " + user_message);
+        cfg_.log("model_role: " + (cfg_.model_role.empty() ? std::string("session (default)") : cfg_.model_role) + ", escalation_role: " + (cfg_.escalation_role.empty() ? std::string("(none)") : cfg_.escalation_role));
+cfg_.log("user_message: " + user_message);
         cfg_.log("system_prompt:\n" + system_prompt);
     }
 
@@ -276,13 +277,18 @@ std::string Agent::run(const std::string& user_message,
          * меняет. */
         /* Признак агентского запроса: даже когда tools отключены (финализация),
          * хост не должен подставлять reasoning_content в content — иначе
-         * размышление модели уходит пользователю как итоговый ответ. */
-        if (request_json.size() > 1 && request_json.back() == '}') {
-            if (request_json == "{}")
+         * размышление модели уходит пользователю как итоговый ответ.
+         * Ставим флаг через JSON, а не строковую вставку: так он не теряется
+         * из-за пробелов/переносов и гарантированно доходит до хоста. */
+        {
+            Json r;
+            std::string perr;
+            if (Json::parse(request_json, r, &perr) && r.is_object()) {
+                r.set("agent", Json(true));
+                request_json = r.dump();
+            } else if (request_json == "{}") {
                 request_json = "{\"agent\":true}";
-            else
-                request_json.insert(request_json.size() - 1,
-                                    ",\"agent\":true");
+            }
         }
         const std::string base_request_json = request_json;
         request_json = with_model_role(base_request_json, cfg_.model_role);
@@ -448,6 +454,16 @@ std::string Agent::run(const std::string& user_message,
         }
         if (!current_text.empty()) last_text = current_text;
 
+        // Рассуждение модели (если провайдер отдал его отдельным каналом)
+        // показываем в чате серым сворачиваемым блоком, а не как итоговый
+        // ответ. Оборачиваем в <think>…</think>, чтобы UI отрисовал его
+        // через тот же механизм, что и thinking-блоки.
+        if (!turn.reasoning.empty() && cfg_.push_event) {
+            std::string r = turn.reasoning;
+            if (r.size() > 4000) r = r.substr(0, 4000) + "\n…";
+            cfg_.push_event("\x04" + std::string("<think>") + r + "</think>");
+        }
+
         // Показываем рассуждение модели (если есть) как статус, чтобы
         // пользователь видел, что агент делает, а не только финальный ответ.
         if (!turn.content.empty() && !turn.tool_calls.empty()) {
@@ -557,10 +573,21 @@ std::string Agent::run(const std::string& user_message,
                 current_text.empty() ? last_text : current_text;
             const bool looks_like_stub =
                 answer.find("Let me") != std::string::npos ||
+                answer.find("let me") != std::string::npos ||
                 answer.find("inspect") != std::string::npos ||
+                answer.find("I'll") != std::string::npos ||
+                answer.find("I will") != std::string::npos ||
+                answer.find("Now I") != std::string::npos ||
+                answer.find("Давайте") != std::string::npos ||
+                answer.find("Анализирую") != std::string::npos ||
+                answer.find("Проверим") != std::string::npos ||
+                answer.find("Нужно") != std::string::npos ||
+                answer.find("Теперь") != std::string::npos ||
+                answer.find("Пользователь") != std::string::npos ||
+                answer.find("So answer") != std::string::npos ||
                 (!answer.empty() && answer.back() == ':') ||
                 (answer.size() < 80 && tool_calls_total == 0);
-            if (looks_like_stub && nudge_count < 5 && step < max_steps) {
+            if (looks_like_stub && step < max_steps) {
                 ++nudge_count;
                 require_tool_next = true;
                 if (cfg_.log) cfg_.log("nudge: model stopped with a stub, asking to apply changes");
@@ -598,7 +625,7 @@ std::string Agent::run(const std::string& user_message,
             }
             // Правки были, а проверки после них нет: один раз просим
             // запустить сборку/тесты, прежде чем принимать итоговый ответ.
-            if (dirty_since_check && !verify_nudged && nudge_count < 5 &&
+            if (dirty_since_check && !verify_nudged &&
                 step < max_steps) {
                 verify_nudged = true;
                 ++nudge_count;

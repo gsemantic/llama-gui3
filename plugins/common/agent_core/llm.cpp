@@ -19,6 +19,7 @@ struct Ctx {
 
     bool ok = false;
     std::string content;
+    std::string reasoning;
     std::string finish_reason;
     std::string error;
     bool tools_rejected = false;
@@ -34,14 +35,21 @@ struct Ctx {
 
 void on_delta_trampoline(void* ud, const char* text, int kind) {
     auto* c = static_cast<Ctx*>(ud);
-    if (!text || kind != 0) return;
+    if (!text) return;
     std::string t(text);
     if (t.empty()) return;
-    {
-        std::lock_guard<std::mutex> lk(c->mtx);
-        c->content += t;
+    if (kind == 0) {
+        {
+            std::lock_guard<std::mutex> lk(c->mtx);
+            c->content += t;
+        }
+        if (c->on_text) c->on_text(t);
+    } else if (kind == 1) {
+        {
+            std::lock_guard<std::mutex> lk(c->mtx);
+            c->reasoning += t;
+        }
     }
-    if (c->on_text) c->on_text(t);
 }
 
 void on_tool_trampoline(void* ud, const char* call_id, const char* tool_name,
@@ -146,6 +154,7 @@ bool Llm::run(const std::string& system_prompt,
 
     out.ok = c.ok;
     out.content = c.content;
+    out.reasoning = c.reasoning;
     out.finish_reason = c.finish_reason;
     out.error = c.error;
     out.tools_rejected = c.tools_rejected;

@@ -2368,7 +2368,13 @@ static ToolResult tool_settings_get(const Json& a) {
 // confirm_token — из ответа settings_get. Только с валидным токеном.
 static ToolResult tool_settings_set(const Json& a) {
     const std::string section = json_string(a, "section");
-    const std::string patch = json_string(a, "patch");
+    // patch может прийти как JSON-строка (по схеме) или как объект —
+    // модели часто передают объект напрямую. Принимаем оба варианта,
+    // иначе получаем ложную ошибку «missing ... patch».
+    std::string patch;
+    if (const Json* p = a.find_path("patch")) {
+        patch = p->is_string() ? p->as_string() : p->dump();
+    }
     const std::string token = json_string(a, "confirm_token");
     if (section.empty() || patch.empty() || token.empty()) {
         return {"error: missing section, patch or confirm_token", true};

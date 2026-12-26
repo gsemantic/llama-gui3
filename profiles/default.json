@@ -332,8 +332,8 @@
             "avg_response_time_ms": 1105.03,
             "avg_tokens_generated": 97,
             "avg_tokens_per_second": 28.97,
-            "first_used": "Sat Dec 26 01:54:36 2026",
-            "last_used": "Sat Dec 26 01:54:36 2026",
+            "first_used": "Sat Dec 26 16:29:55 2026",
+            "last_used": "Sat Dec 26 16:29:55 2026",
             "model_name": "granite-3.1-3b-a800m-instruct-Q4_K_M",
             "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
             "total_context": 4096,
@@ -712,8 +712,8 @@
                         "architect",
                         "auditor"
                     ],
-                    "max_delegations_per_turn": 4,
-                    "max_depth": 1
+                    "max_depth": 1,
+                    "read_only": false
                 },
                 "model": "reflection/beam-contributor",
                 "name": "session"
@@ -743,6 +743,7 @@
                             "tool_groups": "full"
                         }
                     ],
+                    "read_only": false,
                     "tool_groups": "full"
                 },
                 "model": "agnes-3.0-flash",
@@ -752,8 +753,8 @@
                 "agent": {
                     "behavior": "reviewer",
                     "confirm": "auto",
-                    "max_depth": 1,
                     "max_delegations_per_turn": 0,
+                    "max_depth": 1,
                     "max_steps": 15,
                     "read_only": true,
                     "tool_groups": "fs.read,project.map,rag,memory"
@@ -765,8 +766,8 @@
                 "agent": {
                     "behavior": "planner",
                     "confirm": "auto",
-                    "max_depth": 1,
                     "max_delegations_per_turn": 0,
+                    "max_depth": 1,
                     "max_steps": 15,
                     "read_only": true,
                     "tool_groups": "fs.read,project.map,rag,memory"
@@ -778,8 +779,8 @@
                 "agent": {
                     "behavior": "auditor",
                     "confirm": "auto",
-                    "max_depth": 1,
                     "max_delegations_per_turn": 0,
+                    "max_depth": 1,
                     "max_steps": 15,
                     "read_only": true,
                     "tool_groups": "fs.read,project.map,rag,memory"
