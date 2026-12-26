@@ -596,7 +596,7 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
         response.success = true;
 
     } catch (const json::parse_error& e) {
-        const std::string head = json_str.substr(0, 200);
+        const std::string head = json_str.substr(0, 2000);
         const auto is_html = [&json_str]() {
             const std::string h = json_str.substr(0, 1024);
             return h.find("<!DOCTYPE html") != std::string::npos ||
@@ -611,11 +611,11 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
              * неверный endpoint). Пользователю нужен не «парсинг JSON»,
              * а причина и что проверить. */
             response.error =
-                "Провайдер вернул HTML-страницу вместо JSON.\n\n"
-                "Обычно это HTTP 403/429, проверка Cloudflare или неверный "
-                "endpoint. Проверьте endpoint и API-ключ облачного "
-                "провайдера; если это лимит — подождите минуту.\n\n"
-                "Тело ответа: " + head;
+                "Тело ответа сервера (HTML):\n" + head + "\n\n"
+                "Провайдер вернул HTML-страницу вместо JSON. Обычно это "
+                "HTTP 403/429, проверка Cloudflare или неверный endpoint. "
+                "Проверьте endpoint и API-ключ облачного провайдера; если это "
+                "лимит — подождите минуту.";
             LOG_ERROR("[CloudParser] HTML вместо JSON: " +
                       (json_str.size() > 400 ? json_str.substr(0, 400) : json_str));
         } else {

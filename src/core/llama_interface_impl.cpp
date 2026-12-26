@@ -223,7 +223,7 @@ std::string error_text_from_body(const std::string& body, long http_code)
         /* Не JSON — отдаём как есть, ограничив длину: тело на 500 может
          * быть простынёй, и в ошибку агента она не должна уходить целиком. */
     }
-    return body.size() > 500 ? body.substr(0, 500) : body;
+    return body.size() > 2000 ? body.substr(0, 2000) : body;
 }
 
 } // namespace
