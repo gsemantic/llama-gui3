@@ -571,23 +571,43 @@ cfg_.log("user_message: " + user_message);
             // Короткий ответ после реальной работы («Готово.») планом не считаем.
             const std::string answer =
                 current_text.empty() ? last_text : current_text;
+            // Считаем ответ «заглушкой-планом» только если он реально похож
+            // на план без действий: начинается с типичной фразы-намерения
+            // или обрывается двоеточием. Обычные слова («Нужно», «Теперь»,
+            // «Проверим») внутри готового ответа не должны превращать его
+            // в план — иначе агент бесконечно nudges и не завершает ход.
+            // Короткий ответ после реальной работы («Готово.») планом не
+            // считаем; заглушкой считаем только очень короткий ответ при
+            // полном отсутствии вызовов инструментов.
+            // Только явные фразы-намерения, с которых начинается план без
+            // действий. Обычные слова («Готово», «Теперь», «Нужно», «Итог»),
+            // которыми модель начинает финальный отчёт, сюда НЕ входят —
+            // иначе агент принимал готовый ответ за заглушку и нуджил
+            // модель снова, что выглядело как «остановка на каждом шаге».
+            const bool starts_with_plan_phrase =
+                answer.rfind("Let me", 0) == 0 ||
+                answer.rfind("let me", 0) == 0 ||
+                answer.rfind("I'll", 0) == 0 ||
+                answer.rfind("I will", 0) == 0 ||
+                answer.rfind("Now I", 0) == 0 ||
+                answer.rfind("Давайте", 0) == 0 ||
+                answer.rfind("Анализирую", 0) == 0 ||
+                answer.rfind("Сейчас", 0) == 0 ||
+                answer.rfind("Начн", 0) == 0 ||
+                answer.rfind("Сначала", 0) == 0 ||
+                answer.rfind("Сперва", 0) == 0 ||
+                answer.rfind("Приступ", 0) == 0 ||
+                answer.rfind("So answer", 0) == 0;
+            // Короткий ответ без вызовов инструментов в этом ходе —
+            // вероятный план/заглушка, но только если агент ещё ничего не
+            // сделал в текущем ходе. После реальной работы короткий итог
+            // («Заголовок: …», «Готово.») — нормальный финал.
+            const bool has_done_work = (tool_calls_total > 0);
             const bool looks_like_stub =
-                answer.find("Let me") != std::string::npos ||
-                answer.find("let me") != std::string::npos ||
-                answer.find("inspect") != std::string::npos ||
-                answer.find("I'll") != std::string::npos ||
-                answer.find("I will") != std::string::npos ||
-                answer.find("Now I") != std::string::npos ||
-                answer.find("Давайте") != std::string::npos ||
-                answer.find("Анализирую") != std::string::npos ||
-                answer.find("Проверим") != std::string::npos ||
-                answer.find("Нужно") != std::string::npos ||
-                answer.find("Теперь") != std::string::npos ||
-                answer.find("Пользователь") != std::string::npos ||
-                answer.find("So answer") != std::string::npos ||
+                starts_with_plan_phrase ||
                 (!answer.empty() && answer.back() == ':') ||
-                (answer.size() < 80 && tool_calls_total == 0);
-            if (looks_like_stub && step < max_steps) {
+                (!has_done_work && answer.size() < 40);
+            if (looks_like_stub && step < max_steps && nudge_count < 6) {
                 ++nudge_count;
                 require_tool_next = true;
                 if (cfg_.log) cfg_.log("nudge: model stopped with a stub, asking to apply changes");
@@ -925,7 +945,6 @@ cfg_.log("user_message: " + user_message);
             messages.push_back(n);
             continue;
         }
-
         // Защита от вырожденного цикла: одна и та же пачка вызовов повторяется
         // третий раз подряд (порог 2), либо это последний шаг — финализируем.
         if (sig == last_sig) ++same_streak;
@@ -945,7 +964,8 @@ cfg_.log("user_message: " + user_message);
                 "Достаточно данных. Дай окончательный ответ пользователю. "
                 "Не вызывай инструменты.")));
             messages.push_back(n);
-        } else if (at_limit && max_steps < hard_limit) {
+        } else if (at_limit && max_steps < hard_limit &&
+                   !changed_files.empty()) {
             int new_limit = max_steps + initial_limit;
             if (new_limit > hard_limit) new_limit = hard_limit;
             if (cfg_.log)

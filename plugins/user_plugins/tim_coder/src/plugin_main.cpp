@@ -276,9 +276,13 @@ void record_compaction_metrics(const tim::CompactStats& st) {
 
 std::mutex g_busy_mutex;
 std::atomic<bool> g_busy{false};
+// Текущая модель/роль, которую агент использует прямо сейчас (для UI статуса).
+std::mutex g_current_model_mutex;
+std::string g_current_model;
 std::atomic<bool> g_cancel{false};
 std::string g_current_agent_role;
-int g_delegations_this_turn = 0;
+thread_local int g_delegations_this_turn = 0;
+thread_local int g_delegation_depth = 0;
 
 // Пользователь продолжает ранее сохранённую сессию: session_id держим за
 // ней (архив и память этой сессии), а не за новым лог-файлом.
@@ -418,7 +422,7 @@ struct TimMode {
 
 static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
-    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain", "helper", 20},
+    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log", "helper", 20},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
     {"news", "News Rewriter", "fs.read,fs.write,rag,memory,image,news.domain", "news", 30},
 };
@@ -452,12 +456,23 @@ tim::ModeProfile load_mode_profile(const TimMode& m) {
 // каждого режима свои (M4). Вызывается в начале хода, под g_busy_mutex.
 void enter_mode(const tim::ModeProfile& p) {
     if (tim::mode_name == p.name) return;
-    // Запоминаем открытый лог режима, чтобы вернувшись продолжить ту же
-    // сессию, а не начинать новую.
+    // Запоминаем открытый лог и идентификатор сессии режима, чтобы
+    // вернувшись продолжить ту же сессию (и её архив/память), а не
+    // начинать новую. Раньше сохранялся только путь лога, а session_id и
+    // флаг pinned сбрасывались в «default»/false — из-за этого после
+    // переключения режимов архив и память указывали не на ту сессию
+    // (tim_helper «путался» в сессиях tim_coder).
     static std::map<std::string, std::string> mode_logs;
+    static std::map<std::string, std::string> mode_session_ids;
+    static std::map<std::string, bool> mode_pinned;
     {
         const std::string cur = g_session_logger.log_path();
-        if (!cur.empty() && !tim::mode_name.empty()) mode_logs[tim::mode_name] = cur;
+        if (!cur.empty() && !tim::mode_name.empty()) {
+            mode_logs[tim::mode_name] = cur;
+            mode_session_ids[tim::mode_name] = tim::session_id;
+            mode_pinned[tim::mode_name] = g_session_pinned.load(
+                std::memory_order_relaxed);
+        }
     }
     tim::save_history();
     tim::mode_name = p.name;
@@ -467,8 +482,19 @@ void enter_mode(const tim::ModeProfile& p) {
         if (it != mode_logs.end() && !it->second.empty())
             g_session_logger.set_next_log(it->second);
     }
-    tim::session_id = "default";
-    g_session_pinned.store(false, std::memory_order_relaxed);
+    {
+        auto it = mode_session_ids.find(p.name);
+        if (it != mode_session_ids.end() && !it->second.empty())
+            tim::session_id = it->second;
+        else
+            tim::session_id = "default";
+    }
+    {
+        auto it = mode_pinned.find(p.name);
+        g_session_pinned.store(
+            it != mode_pinned.end() ? it->second : false,
+            std::memory_order_relaxed);
+    }
     tim::reset_project_state();
     tim::load_history();
     tim::load_plan();
@@ -495,6 +521,7 @@ std::string tim_system_prompt(const std::string& root,
 - Не выдумывай содержимое файлов: сначала прочитай.
 - Не повторяй один и тот же вызов инструмента, если он уже дал ответ.
 - Если команда упала: прочитай stderr и код выхода, исправь причину. Не повторяй тот же вызов с мелкими изменениями.
+- При AssertionError в патче: не повторяй тот же old-текст. Перечитай файл (read), найди актуальный фрагмент, адаптируй патч. Ограничься 2 попытками на один блок, затем спроси пользователя (ask_user) или предложи альтернативу. Не зацикливайся.
 - Для веб-страниц под логином, JS-рендеринга и консоли браузера (devtools) используй web_render (headless Chromium хоста), а не только curl.
 - Перед правкой локализуй корень: воспроизведи/проследи цепочку вызовов до места, где состояние портится. Для UI/событий проверь всю диспетчеризацию (контейнер → активный инструмент/обработчик → виджет), а не только один класс; для багов ввода/геометрии сверь ветки (кнопка/модификатор, rect vs path/маска, режим).
 - Проверяй результат инструментами: не заявляй успех, не запустив проверку. Зелёный прогон существующих тестов — только проверка регрессий, не доказательство фикса; подтверди фикс таргетной проверкой под симптом (или воспроизводящим сценарием). Если автоматизировать нельзя — явно напиши, что проверено, а что нет.
@@ -549,7 +576,8 @@ std::string tim_helper_system_prompt(const std::string& root,
     Хост делает backup и валидирует токен.
 
 Правила:
-- Отвечай кратко, на языке пользователя.
+- Отвечай кратко, на языке пользователя. Для вопросов по сессии/оркестратору:
+  2-4 строки: что проверено, что найдено, вывод. Не пересказывай лог.
 - Сначала прочитай текущие значения через settings_get, не выдумывай их.
 - Предлагай изменение как diff «было → стало» и объясняй причину.
 - Применяй изменение (settings_set) только после явного подтверждения
@@ -561,7 +589,29 @@ std::string tim_helper_system_prompt(const std::string& root,
 - Завершая задачу, дай краткий итог: что проверено, что изменено,
   нужен ли перезапуск.
 - Прежде чем создать или изменить навык (.md файл), прочитай
-  skill_management и спроси пользователя через ask_user.)") +
+  skill_management и спроси пользователя через ask_user.
+
+Сессии и оркестратор:
+- Логи сессий УЖЕ ведутся и лежат в <data_dir>/tim_coder/<mode>/sessions/*.log
+  (tim_coder — оркестратор, tim_helper — этот режим, news, assistant).
+  Это НЕ файлы проекта root — не ищи их через glob/grep/read в project root.
+  Не проси «включить логи» — сначала проверь их через session_list.
+- Для вопроса «что делал оркестратор / вызывал ли fast»: ОБЯЗАТЕЛЬНО
+  session_list(mode="tim_coder" или mode="all", root="<имя проекта>" если вопрос
+  по конкретному проекту), затем read по [path: ...] нужного лога и ищи строки
+  "delegate", "role: fast", "TURN RESULT". Отвечай по фактам лога.
+- Если в текущем режиме нет нужных логов — посмотри другие режимы через mode="all",
+  не делай вывод «логов нет» без проверки.
+- При вопросе по сессии tim_coder отвечай на ВСЕ подвопросы пользователя
+  (был ли delegate fast, обратно в session, почему не справился). Не ограничивайся
+  одной находкой.
+- В логе ищи не только delegate/role fast, но и tool calls, ошибки
+  (AssertionError, NameError, cancelled), TURN RESULT. Читай релевантные части
+  (grep по ошибкам, offset/limit), а не только начало.
+- Если delegate fast отсутствует — это нормально для простой одиночной правки:
+  оркестратор работает сам, делегирование не обязательно. Поясни это пользователю,
+  а не говори просто «нет строк».
+- Краткость: назови сессию, 2-4 факта, итог.)") +
         "\n\nProject root: " + root +
         "\nCurrent date: " + tim::prompt_today_stamp() +
         tim::skills_prompt(skills, skills_mode, skill_tag);
@@ -720,12 +770,34 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     if (cfg.tool_profile.empty()) cfg.tool_profile = "full";
     cfg.max_steps = profile.max_steps;
     if (cfg.max_steps <= 0) cfg.max_steps = 30;
+    if (cfg.max_steps > 200) cfg.max_steps = 200;
     cfg.model_role = profile.model_role.empty()
                          ? get_setting("tim_coder.model_role", "")
                          : profile.model_role;
     cfg.escalation_role = get_setting("tim_coder.escalation_role", "");
     g_current_agent_role = cfg.model_role.empty() ? "session" : cfg.model_role;
+    // Текущая модель для UI статуса.
+    {
+        std::string cur = g_current_agent_role;
+        if (g_api && g_api->model_role_info) {
+            char* raw = g_api->model_role_info(g_host, cur.c_str());
+            if (raw) {
+                std::string j(raw);
+                if (g_api->free_string) g_api->free_string(g_host, raw);
+                tim::Json info;
+                std::string perr;
+                if (tim::Json::parse(j, info, &perr) && info.is_object() &&
+                    info.get("found").as_bool()) {
+                    const std::string m = info.get("model").as_string_or("");
+                    if (!m.empty()) cur = m;
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lk(g_current_model_mutex);
+        g_current_model = cur;
+    }
     g_delegations_this_turn = 0;
+    g_delegation_depth = 0;
 
     // Свежий список ролей из реестра хоста (для подсказки модели).
     tim::g_available_agent_roles.clear();
@@ -982,6 +1054,17 @@ int is_busy(LlamaPluginHost* host, void* user_data) {
     return g_busy.load() ? 1 : 0;
 }
 
+void get_current_model(LlamaPluginHost* host, void* user_data, char* buf,
+                       size_t buf_size) {
+    (void)host; (void)user_data;
+    if (!buf || buf_size == 0) return;
+    buf[0] = '\0';
+    std::lock_guard<std::mutex> lk(g_current_model_mutex);
+    if (g_current_model.empty()) return;
+    std::strncpy(buf, g_current_model.c_str(), buf_size - 1);
+    buf[buf_size - 1] = '\0';
+}
+
 } // namespace
 
 extern "C" {
@@ -1189,6 +1272,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         mode.on_message_ex = on_message_ex;
         mode.on_stop = on_stop;
         mode.is_busy = is_busy;
+        mode.get_current_model = get_current_model;
         mode.user_data = const_cast<TimMode*>(&m);
         if (api->agent_mode_register) api->agent_mode_register(host, &mode);
     }
@@ -1255,7 +1339,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
                 const std::string parent_role = g_current_agent_role.empty()
                                                   ? "session"
                                                   : g_current_agent_role;
-                int parent_max_delegations = 0;
+                int parent_max_delegations = 4;
                 char* parent_raw =
                     g_api->model_role_info(g_host, parent_role.c_str());
                 if (parent_raw) {
@@ -1290,8 +1374,29 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
                                              role + "'")));
                             return out.dump();
                         }
+                        // Ограничение глубины вложенности делегирования:
+                        // без него цикл ролей (A->B->A) или слишком глубокая
+                        // цепочка могли уйти в бесконечную рекурсию и
+                        // «повесить» приложение.
+                        const int role_max_depth =
+                            agent.get("max_depth").as_int(1);
+                        const int safe_max_depth =
+                            (role_max_depth < 1) ? 1 : role_max_depth;
+                        if (g_delegation_depth >= safe_max_depth) {
+                            tim::Json out = tim::Json::object();
+                            out.set("ok", tim::Json(false));
+                            out.set("status", tim::Json(std::string("failed")));
+                            out.set("error", tim::Json(std::string(
+                                             "delegation depth limit reached for role '" +
+                                             role + "'")));
+                            return out.dump();
+                        }
                         parent_max_delegations =
                             pa.get("max_delegations_per_turn").as_int(0);
+                        if (parent_max_delegations <= 0)
+                            parent_max_delegations = 4;
+                        if (parent_max_delegations > 20)
+                            parent_max_delegations = 20;
                     }
                 }
 
@@ -1405,6 +1510,7 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
                         "fs.read,project.map,rag,memory,todo,ask_user,host.log";
                 }
                 if (max_steps <= 0) max_steps = 20;
+                if (max_steps > 200) max_steps = 200;
                 if (skills_mode != "full" && skills_mode != "index" &&
                     skills_mode != "off")
                     skills_mode = "index";
@@ -1538,8 +1644,32 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
                     }
                 }
 
+                // Учитываем глубину вложенности для защиты от рекурсии.
+                const int prev_delegation_depth = g_delegation_depth;
+                g_delegation_depth++;
+                std::string prev_model;
+                {
+                    std::lock_guard<std::mutex> lk(g_current_model_mutex);
+                    prev_model = g_current_model;
+                    g_current_model = model;
+                }
                 tim::Agent child(g_host, g_api, cfg);
-                std::string result = child.run(um.str(), g_cancel, "[]");
+                std::string result;
+                try {
+                    result = child.run(um.str(), g_cancel, "[]");
+                } catch (...) {
+                    g_delegation_depth = prev_delegation_depth;
+                    {
+                        std::lock_guard<std::mutex> lk(g_current_model_mutex);
+                        g_current_model = prev_model;
+                    }
+                    throw;
+                }
+                g_delegation_depth = prev_delegation_depth;
+                {
+                    std::lock_guard<std::mutex> lk(g_current_model_mutex);
+                    g_current_model = prev_model;
+                }
 
                 std::string status = "done";
                 if (result.rfind("cancelled", 0) == 0)
