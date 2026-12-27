@@ -421,8 +421,8 @@ struct TimMode {
 };
 
 static const TimMode g_modes[] = {
-    {"tim_coder", "Tim Coder", "full", "tim_coder", 30},
-    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log", "helper", 20},
+    {"tim_coder", "Tim Coder", "full", "tim_coder", 60},
+    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log", "helper", 40},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
     {"news", "News Rewriter", "fs.read,fs.write,rag,memory,image,news.domain", "news", 30},
 };

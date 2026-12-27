@@ -66,7 +66,7 @@
     },
     "cloud_provider": {
         "auto_price": false,
-        "context_length": 1048576,
+        "context_length": 0,
         "enabled": true,
         "endpoint_url": "https://api.kilo.ai/api/gateway",
         "free_models_only": false,
@@ -332,8 +332,8 @@
             "avg_response_time_ms": 1105.03,
             "avg_tokens_generated": 97,
             "avg_tokens_per_second": 28.97,
-            "first_used": "Sat Dec 26 16:29:55 2026",
-            "last_used": "Sat Dec 26 16:29:55 2026",
+            "first_used": "Sun Dec 27 12:49:29 2026",
+            "last_used": "Sun Dec 27 12:49:29 2026",
             "model_name": "granite-3.1-3b-a800m-instruct-Q4_K_M",
             "model_path": "/home/alex/projects/gguf/granite-3.1-3b-a800m-instruct-Q4_K_M.gguf",
             "total_context": 4096,
@@ -712,6 +712,7 @@
                         "architect",
                         "auditor"
                     ],
+                    "max_delegations_per_turn": 5,
                     "max_depth": 1,
                     "read_only": false
                 },
@@ -728,7 +729,7 @@
                     "max_steps": 20,
                     "presets": [
                         {
-                            "max_steps": 12,
+                            "max_steps": 24,
                             "name": "fast-coder",
                             "reasoning": "low",
                             "skills_mode": "index",
@@ -736,7 +737,7 @@
                             "tool_groups": "fs.read,fs.write,exec,todo"
                         },
                         {
-                            "max_steps": 30,
+                            "max_steps": 60,
                             "name": "thorough-debug",
                             "reasoning": "high",
                             "temperature": 0.1,
@@ -746,7 +747,7 @@
                     "read_only": false,
                     "tool_groups": "full"
                 },
-                "model": "agnes-3.0-flash",
+                "model": "agnes-2.5-flash",
                 "name": "fast"
             },
             {
