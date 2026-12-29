@@ -231,6 +231,9 @@ static LlamaPluginMenu* g_menu = nullptr;
 struct TimMetrics {
     std::atomic<long long> prompt_tokens{0};
     std::atomic<long long> completion_tokens{0};
+    // Расход токенов в текущей сессии (сбрасывается при новой сессии).
+    std::atomic<long long> session_prompt_tokens{0};
+    std::atomic<long long> session_completion_tokens{0};
     std::atomic<int> sessions{0};
     // Пользовательские ходы в текущей сессии.
     std::atomic<long long> turns{0};
@@ -253,6 +256,105 @@ struct TimMetrics {
     std::atomic<bool> last_prompt_from_compaction{false};
 };
 static TimMetrics g_metrics;
+
+// Снимок метрик режима для хранения между переключениями: g_metrics всегда
+// отражает только текущий режим, а остальные лежат здесь.
+struct MetricsSnapshot {
+    long long prompt_tokens = 0;
+    long long completion_tokens = 0;
+    long long session_prompt_tokens = 0;
+    long long session_completion_tokens = 0;
+    int sessions = 0;
+    long long turns = 0;
+    long long last_prompt_tokens = 0;
+    long long peak_prompt_tokens = 0;
+    long long context_window = 0;
+    long long compaction_attempts = 0;
+    long long effective_compactions = 0;
+    long long archived_messages = 0;
+    long long last_compact_before = 0;
+    long long last_compact_after = 0;
+    bool last_prompt_from_compaction = false;
+};
+
+static std::mutex g_mode_metrics_mtx;
+static std::map<std::string, MetricsSnapshot> g_mode_metrics;
+
+static MetricsSnapshot snapshot_from_g() {
+    MetricsSnapshot s;
+    s.prompt_tokens = g_metrics.prompt_tokens.load(std::memory_order_relaxed);
+    s.completion_tokens = g_metrics.completion_tokens.load(std::memory_order_relaxed);
+    s.session_prompt_tokens =
+        g_metrics.session_prompt_tokens.load(std::memory_order_relaxed);
+    s.session_completion_tokens =
+        g_metrics.session_completion_tokens.load(std::memory_order_relaxed);
+    s.sessions = g_metrics.sessions.load(std::memory_order_relaxed);
+    s.turns = g_metrics.turns.load(std::memory_order_relaxed);
+    s.last_prompt_tokens =
+        g_metrics.last_prompt_tokens.load(std::memory_order_relaxed);
+    s.peak_prompt_tokens =
+        g_metrics.peak_prompt_tokens.load(std::memory_order_relaxed);
+    s.context_window = g_metrics.context_window.load(std::memory_order_relaxed);
+    s.compaction_attempts =
+        g_metrics.compaction_attempts.load(std::memory_order_relaxed);
+    s.effective_compactions =
+        g_metrics.effective_compactions.load(std::memory_order_relaxed);
+    s.archived_messages =
+        g_metrics.archived_messages.load(std::memory_order_relaxed);
+    s.last_compact_before =
+        g_metrics.last_compact_before.load(std::memory_order_relaxed);
+    s.last_compact_after =
+        g_metrics.last_compact_after.load(std::memory_order_relaxed);
+    s.last_prompt_from_compaction =
+        g_metrics.last_prompt_from_compaction.load(std::memory_order_relaxed);
+    return s;
+}
+
+static void g_from_snapshot(const MetricsSnapshot& s) {
+    g_metrics.prompt_tokens.store(s.prompt_tokens, std::memory_order_relaxed);
+    g_metrics.completion_tokens.store(s.completion_tokens, std::memory_order_relaxed);
+    g_metrics.session_prompt_tokens.store(s.session_prompt_tokens,
+                                         std::memory_order_relaxed);
+    g_metrics.session_completion_tokens.store(s.session_completion_tokens,
+                                             std::memory_order_relaxed);
+    g_metrics.sessions.store(s.sessions, std::memory_order_relaxed);
+    g_metrics.turns.store(s.turns, std::memory_order_relaxed);
+    g_metrics.last_prompt_tokens.store(s.last_prompt_tokens,
+                                      std::memory_order_relaxed);
+    g_metrics.peak_prompt_tokens.store(s.peak_prompt_tokens,
+                                      std::memory_order_relaxed);
+    g_metrics.context_window.store(s.context_window, std::memory_order_relaxed);
+    g_metrics.compaction_attempts.store(s.compaction_attempts,
+                                       std::memory_order_relaxed);
+    g_metrics.effective_compactions.store(s.effective_compactions,
+                                         std::memory_order_relaxed);
+    g_metrics.archived_messages.store(s.archived_messages,
+                                     std::memory_order_relaxed);
+    g_metrics.last_compact_before.store(s.last_compact_before,
+                                       std::memory_order_relaxed);
+    g_metrics.last_compact_after.store(s.last_compact_after,
+                                      std::memory_order_relaxed);
+    g_metrics.last_prompt_from_compaction.store(s.last_prompt_from_compaction,
+                                               std::memory_order_relaxed);
+}
+
+static void reset_g_metrics() {
+    g_metrics.prompt_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.completion_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.session_prompt_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.session_completion_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.sessions.store(0, std::memory_order_relaxed);
+    g_metrics.turns.store(0, std::memory_order_relaxed);
+    g_metrics.last_prompt_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.peak_prompt_tokens.store(0, std::memory_order_relaxed);
+    g_metrics.context_window.store(0, std::memory_order_relaxed);
+    g_metrics.compaction_attempts.store(0, std::memory_order_relaxed);
+    g_metrics.effective_compactions.store(0, std::memory_order_relaxed);
+    g_metrics.archived_messages.store(0, std::memory_order_relaxed);
+    g_metrics.last_compact_before.store(0, std::memory_order_relaxed);
+    g_metrics.last_compact_after.store(0, std::memory_order_relaxed);
+    g_metrics.last_prompt_from_compaction.store(false, std::memory_order_relaxed);
+}
 
 // Единая точка учёта сжатия: и автоматического (agent loop), и ручного
 // (кнопка). Попытка считается всегда, когда история была выше порога;
@@ -314,6 +416,7 @@ int clear_all_sessions(bool clear_memory) {
     }
     switch_to_new_session_log();
     tim::save_history();
+    tim::inject_history_to_host();
     return removed;
 }
 
@@ -422,7 +525,7 @@ struct TimMode {
 
 static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 60},
-    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log", "helper", 40},
+    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log,web", "helper", 40},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
     {"news", "News Rewriter", "fs.read,fs.write,rag,memory,image,news.domain", "news", 30},
 };
@@ -456,12 +559,6 @@ tim::ModeProfile load_mode_profile(const TimMode& m) {
 // каждого режима свои (M4). Вызывается в начале хода, под g_busy_mutex.
 void enter_mode(const tim::ModeProfile& p) {
     if (tim::mode_name == p.name) return;
-    // Запоминаем открытый лог и идентификатор сессии режима, чтобы
-    // вернувшись продолжить ту же сессию (и её архив/память), а не
-    // начинать новую. Раньше сохранялся только путь лога, а session_id и
-    // флаг pinned сбрасывались в «default»/false — из-за этого после
-    // переключения режимов архив и память указывали не на ту сессию
-    // (tim_helper «путался» в сессиях tim_coder).
     static std::map<std::string, std::string> mode_logs;
     static std::map<std::string, std::string> mode_session_ids;
     static std::map<std::string, bool> mode_pinned;
@@ -472,10 +569,21 @@ void enter_mode(const tim::ModeProfile& p) {
             mode_session_ids[tim::mode_name] = tim::session_id;
             mode_pinned[tim::mode_name] = g_session_pinned.load(
                 std::memory_order_relaxed);
+            // Сохраняем метрики покидаемого режима.
+            std::lock_guard<std::mutex> lk(g_mode_metrics_mtx);
+            g_mode_metrics[tim::mode_name] = snapshot_from_g();
         }
     }
     tim::save_history();
     tim::mode_name = p.name;
+    {
+        std::lock_guard<std::mutex> lk(g_mode_metrics_mtx);
+        auto it = g_mode_metrics.find(p.name);
+        if (it != g_mode_metrics.end())
+            g_from_snapshot(it->second);
+        else
+            reset_g_metrics();
+    }
     g_session_logger.rotate();
     {
         auto it = mode_logs.find(p.name);
@@ -515,6 +623,9 @@ std::string tim_system_prompt(const std::string& root,
 - Отвечай кратко и по делу.
 - Чтобы узнать факт о проекте — используй инструменты (read/grep/glob/list), а не догадки.
 - Для первого обзора проекта зови repo_map: это локальная карта (файлы + символы) из кэша, без сети; path/query сужают, max_chars ограничивает контекст. Она дешевле десятков grep/read: по карте видны номера строк, поэтому большие файлы читай диапазонами (offset/limit), а не целиком.
+- Экономия токенов (обязательно): не читай файл целиком, если можно repo_map + точечный read (offset/limit); не повторяй уже прочитанное; вывод grep/read/bash держи кратким (≤ 10k символов, сужай паттерны); для чтения файлов используй read, а не bash (sed/cat/head).
+- RAG: rag_index один раз на проект, затем rag_query; не переиндексируй без refresh; для структуры сначала repo_map.
+- Делегируй рутинные подзадачи (поиск, чтение, запуск тестов/сборка) через инструмент delegate с role="fast" и узкой задачей (task + context.files/snippets), а не выполняй их сам, если можно делегировать. Это снижает расход токенов оркестратора и изолирует контекст подзадачи.
 - Правки вноси через edit/write; перед правкой прочитай файл.
 - Команды запускай через bash.
 - Если нужно увидеть, что печатает терминал процесса llama-gui (ошибки запуска, логи плагинов, падение сервера) — читай terminal_log (pattern сужает вывод). Это терминал ХОСТА, а не проекта: вывод приложения проекта смотри через bash (он работает в корне проекта), например с редиректом в лог-файл, или читай его собственный лог.
@@ -585,11 +696,28 @@ std::string tim_helper_system_prompt(const std::string& root,
 - Перезапуск сервера — только после явного согласия пользователя.
 - Если задача требует bash или команд — предложи переключиться в режим
   Tim Coder (switch_mode).
+- Для поиска в интернете используй web_search (host-провайдер: DuckDuckGo по
+  умолчанию; Google CSE/Brave/SerpAPI/Yandex/SearxNG при настроенных ключах).
+- Настройка поиска: ключи и провайдер хранятся в profiles/.env
+  (LLAMA_GUI_SEARCH_PROVIDER, GOOGLE_CSE_API_KEY, GOOGLE_CSE_CX, BRAVE_API_KEY,
+  SERPAPI_API_KEY, YANDEX_API_KEY, YANDEX_FOLDER_ID, SEARXNG_URL, BING_API_KEY).
+  Можешь прочитать/изменить этот файл через read/edit/write, показать diff и
+  применить только после подтверждения пользователя. Не публикуй ключи.
+  Также доступен UI-диалог настроек поиска.
 - Не публикуй секреты (пароли, API-ключи) в ответе.
 - Завершая задачу, дай краткий итог: что проверено, что изменено,
   нужен ли перезапуск.
 - Прежде чем создать или изменить навык (.md файл), прочитай
   skill_management и спроси пользователя через ask_user.
+
+Метрики:
+- metrics — расход токенов сессии и накопительно (prompt/completion/total,
+  ходы, последний/пиковый размер промпта, окно контекста, сжатия).
+  По умолчанию — текущий режим. Чтобы посмотреть сессию tim_coder, когда ты
+  в tim_helper, вызывай metrics с mode="tim_coder" (или mode="all" для всех
+  режимов). Поля *_session сбрасываются при новой сессии, *_total
+  накапливаются за время работы режима. Отвечай по этому инструменту, когда
+  спрашивают про токены/расход.
 
 Сессии и оркестратор:
 - Логи сессий УЖЕ ведутся и лежат в <data_dir>/tim_coder/<mode>/sessions/*.log
@@ -929,6 +1057,8 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
         // Метрики «за сессию». Prompt/completion-токены намеренно остаются
         // накопительными за всё время работы плагина.
         g_metrics.turns.store(0, std::memory_order_relaxed);
+        g_metrics.session_prompt_tokens.store(0, std::memory_order_relaxed);
+        g_metrics.session_completion_tokens.store(0, std::memory_order_relaxed);
         g_metrics.last_prompt_tokens.store(0, std::memory_order_relaxed);
         g_metrics.peak_prompt_tokens.store(0, std::memory_order_relaxed);
         g_metrics.compaction_attempts.store(0, std::memory_order_relaxed);
@@ -950,6 +1080,8 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     cfg.on_usage = [](long long p, long long c) {
         g_metrics.prompt_tokens.fetch_add(p, std::memory_order_relaxed);
         g_metrics.completion_tokens.fetch_add(c, std::memory_order_relaxed);
+        g_metrics.session_prompt_tokens.fetch_add(p, std::memory_order_relaxed);
+        g_metrics.session_completion_tokens.fetch_add(c, std::memory_order_relaxed);
         g_metrics.last_prompt_tokens.store(p, std::memory_order_relaxed);
         g_metrics.last_prompt_from_compaction.store(false,
                                                     std::memory_order_relaxed);
@@ -1131,6 +1263,87 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
     // архива.
     tim::request_new_session = []() { switch_to_new_session_log(); };
 
+    // Метрики текущей сессии: отдаём счётчики g_metrics в виде JSON.
+    // Вспомогательная сериализация MetricsSnapshot в JSON.
+    auto metrics_json_from = [](const MetricsSnapshot& s) -> tim::Json {
+        tim::Json j = tim::Json::object();
+        j.set("sessions_total", tim::Json((long long)s.sessions));
+        j.set("turns_session", tim::Json((long long)s.turns));
+        j.set("prompt_tokens_session",
+              tim::Json((long long)s.session_prompt_tokens));
+        j.set("completion_tokens_session",
+              tim::Json((long long)s.session_completion_tokens));
+        j.set("total_tokens_session",
+              tim::Json((long long)(s.session_prompt_tokens +
+                                   s.session_completion_tokens)));
+        j.set("prompt_tokens_total",
+              tim::Json((long long)s.prompt_tokens));
+        j.set("completion_tokens_total",
+              tim::Json((long long)s.completion_tokens));
+        j.set("total_tokens_total",
+              tim::Json((long long)(s.prompt_tokens + s.completion_tokens)));
+        j.set("last_prompt_tokens_session",
+              tim::Json((long long)s.last_prompt_tokens));
+        j.set("peak_prompt_tokens_session",
+              tim::Json((long long)s.peak_prompt_tokens));
+        j.set("last_prompt_from_compaction",
+              tim::Json(s.last_prompt_from_compaction));
+        j.set("context_window_tokens",
+              tim::Json((long long)s.context_window));
+        j.set("compaction_attempts_session",
+              tim::Json((long long)s.compaction_attempts));
+        j.set("effective_compactions_session",
+              tim::Json((long long)s.effective_compactions));
+        j.set("archived_messages_session",
+              tim::Json((long long)s.archived_messages));
+        j.set("last_compaction_before",
+              tim::Json((long long)s.last_compact_before));
+        j.set("last_compaction_after",
+              tim::Json((long long)s.last_compact_after));
+        j.set("note",
+              tim::Json(std::string(
+                  "prompt_tokens_total/completion_tokens_total are cumulative "
+                  "for this mode; *_session counters reset on a new session. "
+                  "last_prompt_tokens_session approximates current context "
+                  "size.")));
+        return j;
+    };
+
+    tim::metrics_provider =
+        [metrics_json_from](const std::string& mode) -> std::string {
+        std::string m = mode;
+        if (m.empty() || m == "current") m = tim::mode_name;
+
+        if (m == "all") {
+            tim::Json out = tim::Json::object();
+            // Текущий режим — из g_metrics.
+            {
+                std::lock_guard<std::mutex> lk(g_mode_metrics_mtx);
+                MetricsSnapshot cur = snapshot_from_g();
+                out.set(tim::mode_name.empty() ? std::string("tim_coder")
+                                              : tim::mode_name,
+                        metrics_json_from(cur));
+                for (const auto& kv : g_mode_metrics) {
+                    if (kv.first == tim::mode_name) continue;
+                    out.set(kv.first, metrics_json_from(kv.second));
+                }
+            }
+            return out.dump();
+        }
+
+        if (m == tim::mode_name) {
+            std::lock_guard<std::mutex> lk(g_mode_metrics_mtx);
+            return metrics_json_from(snapshot_from_g()).dump();
+        }
+
+        std::lock_guard<std::mutex> lk(g_mode_metrics_mtx);
+        auto it = g_mode_metrics.find(m);
+        if (it == g_mode_metrics.end())
+            return std::string("{\"ok\":false,\"error\":\"no metrics for mode: " +
+                               m + "\"}");
+        return metrics_json_from(it->second).dump();
+    };
+
     // Возврат к более ранней сессии: pinned session_id сохраняет её архив и
     // память, следующий ход дописывается в её же лог. Project root НЕ
     // меняем автоматически (иначе одна фраза «resume» уводит работу в другой
@@ -1211,6 +1424,18 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         tim::site_parse = [host, api](const std::string& url,
                                      const std::string& opts) -> std::string {
             char* p = api->site_parse(host, url.c_str(), opts.c_str());
+            std::string s = p ? p : "";
+            if (p && api->free_string) api->free_string(host, p);
+            return s;
+        };
+    }
+
+    if (api->size >=
+            offsetof(LlamaHostApi, web_search) + sizeof(api->web_search) &&
+        api->web_search) {
+        tim::web_search = [host, api](const std::string& query,
+                                     const std::string& opts) -> std::string {
+            char* p = api->web_search(host, query.c_str(), opts.c_str());
             std::string s = p ? p : "";
             if (p && api->free_string) api->free_string(host, p);
             return s;
@@ -1941,6 +2166,12 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                             g_metrics.sessions.load(std::memory_order_relaxed));
                 ImGui::Text("Turns (session): %lld",
                             (long long)g_metrics.turns.load(std::memory_order_relaxed));
+                ImGui::Text("Prompt tokens (session): %lld",
+                            (long long)g_metrics.session_prompt_tokens.load(
+                                std::memory_order_relaxed));
+                ImGui::Text("Completion tokens (session): %lld",
+                            (long long)g_metrics.session_completion_tokens.load(
+                                std::memory_order_relaxed));
                 ImGui::Text("Prompt tokens (total): %lld", (long long)prompt_total);
                 ImGui::Text("Completion tokens (total): %lld",
                             (long long)completion_total);
@@ -2150,6 +2381,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                         tim::g_history = tim::Json::array();
                     }
                     tim::save_history();
+                    tim::inject_history_to_host();
                     // Ротация лога: следующий ход создаст новый файл и
                     // каталог архива, а счётчик Sessions увеличится.
                     switch_to_new_session_log();
