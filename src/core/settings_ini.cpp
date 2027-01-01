@@ -204,6 +204,8 @@ void Settings::load_chat_settings(const IniParser::Document& doc) {
     set_from_ini(doc, "chat", "mirostat_tau", chat_settings_.mirostat_tau);
     set_from_ini(doc, "chat", "mirostat_eta", chat_settings_.mirostat_eta);
     set_from_ini(doc, "chat", "stop_on_newline", chat_settings_.stop_on_newline);
+     set_from_ini(doc, "chat", "auto_confirm_handoff", chat_settings_.auto_confirm_handoff);
+     set_from_ini(doc, "chat", "handoff_pass_images", chat_settings_.handoff_pass_images);
     set_from_ini(doc, "chat", "threads", chat_settings_.threads);
     set_from_ini(doc, "chat", "n_ctx", chat_settings_.n_ctx);
     set_from_ini(doc, "chat", "seed", chat_settings_.seed);
@@ -552,6 +554,8 @@ void Settings::save_chat_settings(IniParser::Document& doc) const {
     add_to_ini(doc, "chat", "mirostat_tau", chat_settings_.mirostat_tau);
     add_to_ini(doc, "chat", "mirostat_eta", chat_settings_.mirostat_eta);
     add_to_ini(doc, "chat", "stop_on_newline", chat_settings_.stop_on_newline);
+     add_to_ini(doc, "chat", "auto_confirm_handoff", chat_settings_.auto_confirm_handoff);
+     add_to_ini(doc, "chat", "handoff_pass_images", chat_settings_.handoff_pass_images);
     add_to_ini(doc, "chat", "threads", chat_settings_.threads);
     add_to_ini(doc, "chat", "n_ctx", chat_settings_.n_ctx);
     add_to_ini(doc, "chat", "seed", chat_settings_.seed);

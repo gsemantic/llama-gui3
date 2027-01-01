@@ -216,8 +216,11 @@ void Settings::normalize_model_routing_settings() {
         if (!valid_behavior(a.behavior)) a.behavior.clear();
         if (!valid_confirm(a.confirm)) a.confirm = "always";
         if (a.max_depth < 1) a.max_depth = 1;
+        if (a.max_depth > 10) a.max_depth = 10;
         if (a.max_delegations_per_turn < 0) a.max_delegations_per_turn = 0;
+        if (a.max_delegations_per_turn > 20) a.max_delegations_per_turn = 20;
         if (a.max_steps < 0) a.max_steps = 0;
+        if (a.max_steps > 200) a.max_steps = 200;
         // Убираем ссылки на несуществующие роли.
         std::vector<std::string> delegates;
         for (const auto& d : a.delegate_to) {

@@ -34,7 +34,8 @@
 #include "core/image_usage.h"
 #include "plugins/plugin_image_job.h"
 #include "site_parser/site_parser.h"
-
+#include "agents/web_search_agent.h"
+#include "agents/agent_context.h"
 #include <nlohmann/json.hpp>
 #include <chrono>
 
@@ -686,6 +687,74 @@ int host_site_parser_clear(LlamaPluginHost* host) {
     if (!to_pd(host)) return 0;
     site_parser::Store::instance().clear();
     return 1;
+}
+
+char* host_web_search(LlamaPluginHost* host, const char* query,
+                      const char* opts_json) {
+    if (!to_pd(host)) return json_to_cstr({{"ok", false}, {"error", "bad host"}});
+    if (!query || !*query) return json_to_cstr({{"ok", false}, {"error", "query is empty"}});
+
+    nlohmann::json o = nlohmann::json::object();
+    if (opts_json && *opts_json) {
+        try {
+            o = nlohmann::json::parse(opts_json);
+            if (!o.is_object()) o = nlohmann::json::object();
+        } catch (const std::exception& e) {
+            return json_to_cstr({{"ok", false}, {"error",
+                std::string("bad opts_json: ") + e.what()}});
+        }
+    }
+
+    agents::AgentContext ctx;
+    agents::WebSearchAgent agent;
+    if (!agent.initialize(&ctx)) {
+        return json_to_cstr({{"ok", false}, {"error", "failed to initialize web search agent"}});
+    }
+
+    agents::AgentRequest req("web_search_agent", "search");
+    req.with_param("query", std::string(query));
+    if (o.contains("provider")) req.with_param("provider", o["provider"]);
+    if (o.contains("engine")) req.with_param("engine", o["engine"]);
+    if (o.contains("max_results")) req.with_param("max_results", o["max_results"]);
+    if (o.contains("api_key")) req.with_param("api_key", o["api_key"]);
+    if (o.contains("cx")) req.with_param("cx", o["cx"]);
+    if (o.contains("base_url")) req.with_param("base_url", o["base_url"]);
+
+    auto result = agent.execute(req);
+    agent.shutdown();
+
+    if (!result.is_ok()) {
+        return json_to_cstr({{"ok", false}, {"error", result.message()}});
+    }
+    nlohmann::json out = result.data();
+    // Компактный результат: обрезаем сниппеты и ограничиваем число записей,
+    // чтобы не раздувать контекст модели.
+    if (out.contains("results") && out["results"].is_array()) {
+        nlohmann::json compact = nlohmann::json::array();
+        int limit = 8;
+        if (o.contains("max_results") && o["max_results"].is_number_integer()) {
+            limit = std::max(1, std::min(20, o["max_results"].get<int>()));
+        }
+        int count = 0;
+        for (const auto& r : out["results"]) {
+            if (count >= limit) break;
+            nlohmann::json item;
+            std::string title = r.value("title", "");
+            std::string url = r.value("url", "");
+            std::string snippet = r.value("snippet", "");
+            if (title.size() > 160) title.resize(160);
+            if (snippet.size() > 280) snippet.resize(280);
+            item["title"] = title;
+            item["url"] = url;
+            item["snippet"] = snippet;
+            compact.push_back(item);
+            ++count;
+        }
+        out["results"] = compact;
+        out["count"] = static_cast<int>(compact.size());
+    }
+    out["ok"] = true;
+    return json_to_cstr(out);
 }
 
 // --- Интерактивный браузер (browser_open/run/close) ---
@@ -2325,7 +2394,77 @@ int host_settings_model_set(LlamaPluginHost* host, const char* section,
         return 0;
     }
     free(current);
-    merged.update(patch);
+
+    /* Патч может быть задан либо вложенной структурой ({"model_routing":{...}}),
+     * либо плоскими ключами, в том числе с точечной нотацией путей
+     * ("roles.0.agent.max_delegations_per_turn"). nlohmann::json::update
+     * такую нотацию не понимает, поэтому применяем патч вручную. */
+    nlohmann::json inner = merged.contains(sec) && merged[sec].is_object()
+                               ? merged[sec]
+                               : nlohmann::json::object();
+    nlohmann::json effective_patch = patch;
+    if (effective_patch.contains(sec) && effective_patch[sec].is_object()) {
+        effective_patch = effective_patch[sec];
+    }
+    auto apply_dotted_patch = [](nlohmann::json& target,
+                                 const nlohmann::json& p) {
+        for (auto it = p.begin(); it != p.end(); ++it) {
+            const std::string key = it.key();
+            std::vector<std::string> parts;
+            size_t start = 0;
+            while (true) {
+                size_t dot = key.find('.', start);
+                if (dot == std::string::npos) {
+                    parts.push_back(key.substr(start));
+                    break;
+                }
+                parts.push_back(key.substr(start, dot - start));
+                start = dot + 1;
+            }
+            if (parts.empty()) continue;
+            nlohmann::json* cur = &target;
+            for (size_t i = 0; i + 1 < parts.size(); ++i) {
+                const std::string& part = parts[i];
+                const bool next_is_index =
+                    !parts[i + 1].empty() &&
+                    std::all_of(parts[i + 1].begin(), parts[i + 1].end(),
+                                [](unsigned char c) { return std::isdigit(c); });
+                if (cur->is_array()) {
+                    int idx = 0;
+                    try { idx = std::stoi(part); } catch (...) { idx = 0; }
+                    if (idx < 0) idx = 0;
+                    while (idx >= (int)cur->size()) cur->push_back(nullptr);
+                    if (!(*cur)[idx].is_object() && !(*cur)[idx].is_array()) {
+                        (*cur)[idx] = next_is_index
+                                          ? nlohmann::json::array()
+                                          : nlohmann::json::object();
+                    }
+                    cur = &((*cur)[idx]);
+                } else {
+                    if (!cur->contains(part) ||
+                        (!(*cur)[part].is_object() &&
+                         !(*cur)[part].is_array())) {
+                        (*cur)[part] = next_is_index
+                                           ? nlohmann::json::array()
+                                           : nlohmann::json::object();
+                    }
+                    cur = &((*cur)[part]);
+                }
+            }
+            const std::string& last = parts.back();
+            if (cur->is_array()) {
+                int idx = 0;
+                try { idx = std::stoi(last); } catch (...) { idx = -1; }
+                if (idx < 0) continue;
+                while (idx >= (int)cur->size()) cur->push_back(nullptr);
+                (*cur)[idx] = it.value();
+            } else {
+                (*cur)[last] = it.value();
+            }
+        }
+    };
+    apply_dotted_patch(inner, effective_patch);
+    merged[sec] = std::move(inner);
     deserialize_settings_section(*s, sec, merged);
 
     if (sec == "model_routing") s->normalize_model_routing_settings();
@@ -3103,6 +3242,9 @@ const LlamaHostApi& host_api_table() {
 
         /* Список ролей из реестра (append-only). */
         a.model_roles_list = host_model_roles_list;
+
+        /* Web-поиск (append-only). */
+        a.web_search = host_web_search;
         return a;
     }();
     return api;
@@ -3614,6 +3756,25 @@ std::vector<PluginManager::AgentModeInfo> PluginManager::get_agent_modes() const
     for (const auto& am : impl_->agent_modes) {
         result.push_back({&am.mode, am.host});
     }
+    return result;
+}
+
+bool PluginManager::request_confirmation(const std::string& title,
+                                        const std::string& message) {
+    if (!impl_ || !impl_->subsystems.dialog_manager) return false;
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool result = false;
+    bool done = false;
+    impl_->subsystems.dialog_manager->showConfirmation(
+        title, message, [&mtx, &cv, &result, &done](bool ok) {
+            std::lock_guard<std::mutex> lk(mtx);
+            result = ok;
+            done = true;
+            cv.notify_one();
+        });
+    std::unique_lock<std::mutex> lk(mtx);
+    cv.wait(lk, [&done] { return done; });
     return result;
 }
 

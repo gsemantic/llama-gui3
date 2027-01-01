@@ -134,6 +134,7 @@ bool init_news_subsystem(LlamaPluginHost* host, const LlamaHostApi* api,
     g_ui_deps.data_dir = g_profiles_data_dir;
     g_ui_deps.on_save = [](const Config& c) {
         if (g_config_store) g_config_store->set(c);
+        if (g_worker) g_worker->set_config(c);
     };
     g_ui_deps.on_close = []() {
         if (g_api && g_host && g_window)
@@ -149,6 +150,7 @@ bool init_news_subsystem(LlamaPluginHost* host, const LlamaHostApi* api,
         set_active_profile(g_profiles_data_dir, name);
         const Config c = load_profile(g_profiles_data_dir, name);
         if (g_config_store) g_config_store->set(c);
+        if (g_worker) g_worker->set_config(c);
         return c;
     };
     g_ui_deps.profile_save = [](const std::string& name, const Config& c) {
@@ -158,6 +160,7 @@ bool init_news_subsystem(LlamaPluginHost* host, const LlamaHostApi* api,
         }
         save_profile(g_profiles_data_dir, name, c);
         if (g_config_store) g_config_store->set(c);
+        if (g_worker) g_worker->set_config(c);
     };
     g_ui_deps.profile_delete = [](const std::string& name) {
         delete_profile(g_profiles_data_dir, name);

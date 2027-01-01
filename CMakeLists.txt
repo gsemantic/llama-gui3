@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ============================================================================
 set(VERSION_MAJOR 0)
 set(VERSION_MINOR 1)
-set(VERSION_PATCH 117)
+set(VERSION_PATCH 118)
 set(VERSION_SUFFIX "alpha.2")
 set(VERSION_CODENAME "Archimedes")
 
@@ -306,6 +306,7 @@ set(HEADERS
     include/ui/profile_manager_dialog.h
     include/ui/backup_manager_dialog.h
     include/ui/cloud_services_dialog.h
+    include/ui/web_search_settings_dialog.h
     include/ui/window_manager.h
     include/ui/grid_snapping_system.h
     include/ui/grid_snapping_dialog.h

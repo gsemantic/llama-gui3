@@ -156,6 +156,17 @@ Config Worker::get_config() const {
     return config_;
 }
 
+std::vector<std::string> Worker::recent_logs(std::size_t n) const {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    std::vector<std::string> out;
+    if (n == 0) return out;
+    std::size_t start = recent_logs_.size() > n ? recent_logs_.size() - n : 0;
+    out.reserve(recent_logs_.size() - start);
+    for (std::size_t i = start; i < recent_logs_.size(); ++i)
+        out.push_back(recent_logs_[i]);
+    return out;
+}
+
 WorkerState Worker::snapshot() const {
     std::lock_guard<std::mutex> lock(data_mutex_);
     WorkerState s = state_;
@@ -250,9 +261,15 @@ void Worker::debug_force_schedule_due() {
 }
 
 void Worker::log(const std::string& msg) {
-    std::lock_guard<std::mutex> lock(data_mutex_);
-    state_.last_message = ensure_utf8(msg);
-    if (log_callback_) log_callback_(msg);
+    LogFn cb;
+    {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        state_.last_message = ensure_utf8(msg);
+        recent_logs_.push_back(ensure_utf8(msg));
+        if (recent_logs_.size() > 200) recent_logs_.pop_front();
+        cb = log_callback_;
+    }
+    if (cb) cb(msg);
 }
 
 namespace {

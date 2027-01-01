@@ -112,6 +112,7 @@ MainWindow::MainWindow(StateManager& state_manager, Settings& settings, LlamaInt
     , conversation_manager_(std::make_unique<ConversationManager>(state_manager_))
     , settings_dialog_(std::make_unique<SettingsDialog>(settings_, server_manager_.get(), &config_manager_))
     , cloud_services_dialog_(std::make_unique<CloudServicesDialog>(settings_))
+    , web_search_settings_dialog_(std::make_unique<WebSearchSettingsDialog>(settings_))
     , rag_settings_dialog_(std::make_unique<RagSettingsDialog>(&settings_, this))
     , plugin_rag_dialog_(std::make_unique<PluginRagDialog>(this))
     , settings_viewer_dialog_(std::make_unique<SettingsViewerDialog>(settings_))
@@ -458,6 +459,18 @@ bool MainWindow::initialize(int width, int height) {
         }
     } else {
         LOG_INFO("Путь к модели эмбеддингов не указан. RAG будет недоступен до настройки.");
+        // Панель RAG всё равно создаём (с пустым менеджером), чтобы окно
+        // открывалось и переключатель enable_rag работал; поиск станет
+        // доступен после указания модели и перезапуска.
+        chat_interface_->enable_rag(settings_.rag().enable_rag);
+        file_manager_->enable_rag(settings_.rag().enable_rag);
+        rag_interface_ = std::make_unique<RagInterface>();
+        rag_interface_->set_rag_settings_dialog(rag_settings_dialog_.get());
+        rag_interface_->set_chat_interface(chat_interface_.get());
+        rag_interface_->set_settings(&settings_);
+        rag_interface_->set_file_dialog_manager(file_dialog_manager_.get());
+        rag_interface_->set_enabled(settings_.rag().enable_rag);
+        chat_interface_->set_rag_interface(rag_interface_.get());
     }
 
     // Pass WindowManager to ChatInterface for dock support
@@ -1078,6 +1091,7 @@ void MainWindow::initializeNewUISystem() {
     // Регистрация диалоговых окон (начально скрыты)
     window_manager_.addWindow("settings", show_settings_, ImVec2(200, 100), ImVec2(400, 600));
     window_manager_.addWindow("cloud_services", show_cloud_services_, ImVec2(200, 100), ImVec2(400, 600));
+    window_manager_.addWindow("web_search_settings", show_web_search_settings_, ImVec2(200, 100), ImVec2(520, 600));
     window_manager_.addWindow("rag_settings", show_rag_settings_, ImVec2(200, 100), ImVec2(400, 600));
     window_manager_.addWindow("settings_viewer", false, ImVec2(200, 100), ImVec2(400, 600));
     window_manager_.addWindow("status_bar", show_status_bar_);
@@ -1096,6 +1110,7 @@ void MainWindow::initializeNewUISystem() {
     window_manager_.setImGuiName("profile_manager", TR("window.profile_manager"));
     window_manager_.setImGuiName("backup_manager", TR("window.backup_manager"));
     window_manager_.setImGuiName("cloud_services", TR("window.cloud_services"));
+    window_manager_.setImGuiName("web_search_settings", "Web Search Settings");
     window_manager_.setImGuiName("settings_viewer", TR("window.settings_viewer"));
     window_manager_.setImGuiName("settings", TR("window.settings"));
     window_manager_.setImGuiName("grid_snapping", TR("grid_snapping.title"));
@@ -1145,6 +1160,9 @@ void MainWindow::initializeNewUISystem() {
     window_coordinator_.registerWindow("cloud_services", [this]() {
         if (cloud_services_dialog_) cloud_services_dialog_->render();
     }, true, "", cloud_services_dialog_->open_flag());
+    window_coordinator_.registerWindow("web_search_settings", [this]() {
+        if (web_search_settings_dialog_) web_search_settings_dialog_->render();
+    }, true, "", web_search_settings_dialog_->open_flag());
     window_coordinator_.registerWindow("rag_settings", [this]() {
         if (rag_settings_dialog_) {
             rag_settings_dialog_->render();
@@ -1245,6 +1263,7 @@ void MainWindow::syncWindowFlagsFromManager() {
     show_rag_ = window_manager_.isWindowVisible("rag");
     show_settings_ = window_manager_.isWindowVisible("settings");
     show_cloud_services_ = window_manager_.isWindowVisible("cloud_services");
+    show_web_search_settings_ = window_manager_.isWindowVisible("web_search_settings");
     show_rag_settings_ = window_manager_.isWindowVisible("rag_settings");
     show_profile_manager_ = window_manager_.isWindowVisible("profile_manager");
     show_backup_manager_ = window_manager_.isWindowVisible("backup_manager");
@@ -1280,7 +1299,7 @@ void MainWindow::refreshLocalizedWindowNames() {
     // Окна, чьи ImGui-имена локализованы через TR() (см. initializeNewUISystem)
     const char* localized_windows[] = {
         "chat", "conversations", "files", "rag", "headless_browser", "agents",
-        "profile_manager", "backup_manager", "cloud_services", "settings_viewer",
+        "profile_manager", "backup_manager", "cloud_services", "web_search_settings", "settings_viewer",
         "settings", "grid_snapping", "menu_layout_editor", "rag_settings"
     };
     for (const char* wm_name : localized_windows) {
@@ -1322,6 +1341,8 @@ void MainWindow::showWindowByName(const std::string& window_name) {
         if (settings_dialog_) settings_dialog_->show();
     } else if (window_name == "cloud_services") {
         if (cloud_services_dialog_) cloud_services_dialog_->open();
+    } else if (window_name == "web_search_settings") {
+        if (web_search_settings_dialog_) web_search_settings_dialog_->open();
     } else if (window_name == "rag_settings") {
         if (rag_settings_dialog_) rag_settings_dialog_->set_visible(true);
     } else if (window_name == "settings_viewer") {
@@ -1340,6 +1361,8 @@ void MainWindow::hideWindowByName(const std::string& window_name) {
         if (settings_dialog_) settings_dialog_->hide();
     } else if (window_name == "cloud_services") {
         if (cloud_services_dialog_) cloud_services_dialog_->close();
+    } else if (window_name == "web_search_settings") {
+        if (web_search_settings_dialog_) web_search_settings_dialog_->close();
     } else if (window_name == "rag_settings") {
         if (rag_settings_dialog_) rag_settings_dialog_->set_visible(false);
     } else if (window_name == "settings_viewer") {

@@ -54,6 +54,10 @@ extern std::function<bool(const std::string& path)> rag_process_document;
 extern std::function<std::string(const std::string& url,
                                  const std::string& opts_json)> site_parse;
 
+// Web-поиск хоста (единый провайдер/фоллбэк). Заполняется plugin_main при init.
+extern std::function<std::string(const std::string& query,
+                                 const std::string& opts_json)> web_search;
+
 // Интерактивный браузер хоста (CDP): открыть сессию, выполнить сценарий
 // действий (goto/click/fill/eval/screenshot), закрыть. Заполняется
 // plugin_main при init; пустые функции = хост не поддерживает.
@@ -65,6 +69,13 @@ extern std::function<void(void* handle)> browser_close;
 
 // Каталог данных хоста (заполняется plugin_main при init).
 extern std::string data_dir;
+
+// Мост к метрикам плагина (заполняется plugin_main при init). mode:
+//   "" / "current" — текущий режим (g_metrics);
+//   имя режима (tim_coder/tim_helper/...) — сохранённые метрики этого режима;
+//   "all" — объект со всеми режимами.
+// Возвращает JSON со счётчиками токенов/ходов/сжатий.
+extern std::function<std::string(const std::string& mode)> metrics_provider;
 
 // Активный режим: пусто или "tim_coder" — базовый каталог плагина,
 // иначе <data_dir>/tim_coder/<mode>. У каждого режима своя история,

@@ -164,6 +164,12 @@ ChatInterface::ActiveAgentInfo ChatInterface::get_active_agent_info() const {
     }
     info.busy = m.mode->is_busy &&
                 m.mode->is_busy(m.host, m.mode->user_data) != 0;
+    if (m.mode->get_current_model) {
+        char buf[256] = {0};
+        m.mode->get_current_model(m.host, m.mode->user_data, buf,
+                                  sizeof(buf));
+        if (buf[0]) info.current_model = buf;
+    }
     return info;
 }
 

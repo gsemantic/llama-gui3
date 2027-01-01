@@ -92,7 +92,7 @@ inline std::vector<std::string> base_tool_groups(const std::string& name) {
         name == "archive_search")
         return {"memory"};
     if (name == "session_list" || name == "session_resume" ||
-        name == "session_new")
+        name == "session_new" || name == "metrics")
         return {"session"};
     if (name == "ask_user") return {"ask_user"};
     if (name == "todo") return {"todo"};
@@ -104,7 +104,7 @@ inline std::vector<std::string> base_tool_groups(const std::string& name) {
     if (name == "settings_get" || name == "settings_diff" ||
         name == "settings_set")
         return {"settings.domain"};
-    if (name == "web_render" || name == "browser") return {"web"};
+    if (name == "web_render" || name == "browser" || name == "web_search") return {"web"};
     if (name == "generate_image") return {"image"};
     return {};
 }

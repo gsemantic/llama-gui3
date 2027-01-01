@@ -444,8 +444,8 @@ void test_new_host_api_fields_are_append_only() {
     /* Хвост структуры — последнее добавленное поле. Сюда же добавляется
      * assert для следующего поля; суть проверки — «ничего не вставлено
      * в середину». */
-    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, chat_scroll_to_bottom) + sizeof(void*),
-                      sizeof(LlamaHostApi));
+    TEST_ASSERT_EQUAL(offsetof(LlamaHostApi, web_search) + sizeof(void*),
+                       sizeof(LlamaHostApi));
 }
 
 /* --- И12.2: отказ провайдера по tools сообщается плагину --- */

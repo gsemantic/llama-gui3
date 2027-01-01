@@ -1,7 +1,9 @@
 #include "../../include/core/openrouter_model_parser.h"
 #include "../../include/core/logger.h"
 #include <algorithm>
+#include <cctype>
 #include <iostream>
+#include <set>
 #include <string>
 
 using json = nlohmann::json;
@@ -266,6 +268,150 @@ double safe_double(const json& node, const char* key, double def) {
     }
     return def;
 }
+
+namespace {
+// Извлекает человекочитаемый текст из HTML-страницы провайдера: убирает
+// теги, раскрывает базовые HTML-сущности и сжимает пробелы. Нужно, чтобы
+// агент видел уведомление провайдера (403/429/Cloudflare), а не сырой код.
+std::string html_to_text(const std::string& html) {
+    // Защита от OOM/CPU-зависания на гигантских HTML-ответах провайдера:
+    // обрабатываем только первые N байт, остальное отбрасываем.
+    constexpr size_t kMaxHtmlBytes = 256 * 1024;  // 256 КБ
+    // Теги, содержимое которых не нужно человеку (код/разметка/навигация).
+    static const std::set<std::string> skip_tags = {
+        "script", "style", "svg", "noscript", "iframe", "head", "title",
+        "meta", "link", "nav", "footer", "header"
+    };
+
+    auto to_lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
+
+    std::string out;
+    out.reserve(html.size());
+
+    size_t i = 0;
+    const size_t n = std::min(html.size(), kMaxHtmlBytes);
+    while (i < n) {
+        if (html[i] != '<') {
+            out.push_back(html[i]);
+            ++i;
+            continue;
+        }
+
+        // HTML-комментарий: пропускаем целиком.
+        if (i + 3 < n && html[i + 1] == '!' && html[i + 2] == '-' && html[i + 3] == '-') {
+            size_t end = html.find("-->", i);
+            if (end == std::string::npos) break;
+            i = end + 3;
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            continue;
+        }
+
+        // Имя тега.
+        size_t j = i + 1;
+        while (j < n && (html[j] == '/' || std::isspace(static_cast<unsigned char>(html[j])))) ++j;
+        std::string tag;
+        while (j < n && std::isalnum(static_cast<unsigned char>(html[j]))) {
+            tag.push_back(to_lower(html[j]));
+            ++j;
+        }
+
+        size_t gt = html.find('>', i);
+        if (gt == std::string::npos) break;
+
+        const bool skip = skip_tags.count(tag) > 0;
+
+        // Для "пропускаемых" тегов ищем парный закрывающий и вырезаем
+        // всё содержимое (код стилей, скрипты, мета и т.п.).
+        if (skip && tag != "meta" && tag != "link") {
+            std::string close = "</" + tag + ">";
+            // регистронезависимый поиск закрывающего тега
+            size_t close_pos = std::string::npos;
+            if (i + 1 < n && html[i + 1] != '/') {
+                // ищем закрывающий тег (без учёта регистра)
+                for (size_t k = gt + 1; k + close.size() <= n; ++k) {
+                    bool match = true;
+                    for (size_t m = 0; m < close.size(); ++m) {
+                        if (to_lower(html[k + m]) != to_lower(close[m])) { match = false; break; }
+                    }
+                    if (match) { close_pos = k; break; }
+                }
+            }
+            if (close_pos != std::string::npos) {
+                i = close_pos + close.size();
+                if (!out.empty() && out.back() != ' ') out.push_back(' ');
+                continue;
+            }
+        }
+
+        // Обычный тег: убираем его, оставляя пробел-разделитель.
+        i = gt + 1;
+        if (!out.empty() && out.back() != ' ') out.push_back(' ');
+    }
+
+    // базовые сущности
+    auto replace = [&out](const std::string& from, const std::string& to) {
+        size_t pos = 0;
+        while ((pos = out.find(from, pos)) != std::string::npos) {
+            out.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+    };
+    replace("&nbsp;", " ");
+    replace("&amp;", "&");
+    replace("&lt;", "<");
+    replace("&gt;", ">");
+    replace("&quot;", "\"");
+    replace("&#39;", "'");
+    // числовые сущности &#NNN;
+    {
+        size_t pos = 0;
+        while ((pos = out.find("&#", pos)) != std::string::npos) {
+            size_t semi = out.find(';', pos);
+            if (semi == std::string::npos || semi - pos > 8) { ++pos; continue; }
+            std::string num = out.substr(pos + 2, semi - pos - 2);
+            bool hex = false;
+            if (!num.empty() && (num[0] == 'x' || num[0] == 'X')) { hex = true; num = num.substr(1); }
+            unsigned long code = 0;
+            try {
+                code = std::stoul(num, nullptr, hex ? 16 : 10);
+            } catch (...) { ++pos; continue; }
+            std::string ch;
+            if (code < 0x80) {
+                ch.push_back(static_cast<char>(code));
+            } else if (code < 0x800) {
+                ch.push_back(static_cast<char>(0xC0 | (code >> 6)));
+                ch.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            } else if (code < 0x10000) {
+                ch.push_back(static_cast<char>(0xE0 | (code >> 12)));
+                ch.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                ch.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            } else {
+                ch.push_back(static_cast<char>(0xF0 | (code >> 18)));
+                ch.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
+                ch.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+                ch.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+            }
+            out.replace(pos, semi - pos + 1, ch);
+            pos += ch.size();
+        }
+    }
+    // сжать пробелы
+    std::string compact;
+    compact.reserve(out.size());
+    bool space = true;
+    for (char c : out) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') {
+            if (!space) compact.push_back(' ');
+            space = true;
+        } else {
+            compact.push_back(c);
+            space = false;
+        }
+    }
+    if (!compact.empty() && compact.back() == ' ') compact.pop_back();
+    return compact;
+}
+} // namespace
 
 OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(const std::string& json_str) const {
     OpenRouterCompletionResponse response;
@@ -596,7 +742,7 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
         response.success = true;
 
     } catch (const json::parse_error& e) {
-        const std::string head = json_str.substr(0, 2000);
+        const std::string head = json_str.substr(0, 200);
         const auto is_html = [&json_str]() {
             const std::string h = json_str.substr(0, 1024);
             return h.find("<!DOCTYPE html") != std::string::npos ||
@@ -610,19 +756,28 @@ OpenRouterCompletionResponse OpenRouterModelParser::parse_completion_response(co
             /* Шлюз вернул HTML-страницу (Cloudflare/Astro, 403/429 или
              * неверный endpoint). Пользователю нужен не «парсинг JSON»,
              * а причина и что проверить. */
+            std::string readable = html_to_text(json_str);
+            if (readable.size() > 500) readable = readable.substr(0, 500) + "…";
             response.error =
-                "Тело ответа сервера (HTML):\n" + head + "\n\n"
-                "Провайдер вернул HTML-страницу вместо JSON. Обычно это "
-                "HTTP 403/429, проверка Cloudflare или неверный endpoint. "
-                "Проверьте endpoint и API-ключ облачного провайдера; если это "
-                "лимит — подождите минуту.";
+                "Провайдер вернул HTML-страницу вместо JSON.\n\n"
+                "Обычно это HTTP 403/429, проверка Cloudflare или неверный "
+                "endpoint. Проверьте endpoint и API-ключ облачного "
+                "провайдера; если это лимит — подождите минуту.\n\n"
+                "Содержание страницы: " + (readable.empty() ? std::string("(страница без текста)") : readable);
             LOG_ERROR("[CloudParser] HTML вместо JSON: " +
                       (json_str.size() > 400 ? json_str.substr(0, 400) : json_str));
         } else {
             response.error = "Ошибка парсинга ответа\n\n";
             response.error += "Не удалось обработать ответ от сервера (обычно это ошибка "
                               "провайдера, а не проблема сети).\n\n";
-            response.error += "Тело ответа: " + head + "\n\n";
+            if (json_str.find('<') != std::string::npos) {
+                std::string readable = html_to_text(json_str);
+                if (readable.size() > 500) readable = readable.substr(0, 500) + "…";
+                response.error += "Содержание ответа: " +
+                                 (readable.empty() ? std::string("(пусто)") : readable) + "\n\n";
+            } else {
+                response.error += "Тело ответа: " + head + "\n\n";
+            }
             response.error += "Детали: " + std::string(e.what());
         }
         response.success = false;

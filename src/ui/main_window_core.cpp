@@ -46,10 +46,16 @@ void MainWindow::render_status_bar() {
             ImGui::SameLine();
         }
 
-        // Model info (короткое имя файла модели)
+        // Model info (короткое имя файла модели). Для активного агента-
+        // плагина показываем модель/роль, которую он использует сейчас
+        // (в т.ч. при делегировании), если плагин её сообщил.
         std::string model_path = settings_.get_model_path();
         size_t last_slash = model_path.find_last_of("/\\");
         std::string model_name = (last_slash == std::string::npos) ? model_path : model_path.substr(last_slash + 1);
+        const auto agent_for_model = chat_interface_ ? chat_interface_->get_active_agent_info() : ChatInterface::ActiveAgentInfo{};
+        if (agent_for_model.active && !agent_for_model.current_model.empty()) {
+            model_name = agent_for_model.current_model;
+        }
         ImGui::Text(TRF("status.model", "Model: %s"), model_name.c_str());
     }
 

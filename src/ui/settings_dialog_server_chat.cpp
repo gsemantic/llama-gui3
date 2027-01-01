@@ -255,6 +255,16 @@ void SettingsDialog::render_chat_settings() {
     ImGui::Checkbox(TR("chat.stop_on_newline"), &chat_settings.stop_on_newline);
     ImGui::SameLine();
     HelpMarker(TR("chat.stop_on_newline.help"));
+
+    // Handoff auto-confirm
+    ImGui::Checkbox(TR("chat.auto_confirm_handoff"), &chat_settings.auto_confirm_handoff);
+    ImGui::SameLine();
+    HelpMarker(TR("chat.auto_confirm_handoff.help"));
+
+    // Handoff pass images
+    ImGui::Checkbox(TR("chat.handoff_pass_images"), &chat_settings.handoff_pass_images);
+    ImGui::SameLine();
+    HelpMarker(TR("chat.handoff_pass_images.help"));
 }
 
 } // namespace ui

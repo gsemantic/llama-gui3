@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -125,7 +126,24 @@ struct ScanStats {
     size_t text_fallback = 0;
     size_t skipped_big = 0;
     bool file_limit = false;
+    // Unix-время генерации кэша (0 — неизвестно, например первый запуск).
+    long long cache_generated_at = 0;
 };
+
+// Метка свежести кэша: сколько секунд прошло с его генерации.
+// -1 — кэш новый/неизвестен (первый запуск).
+long long cache_age_seconds(long long generated_at) {
+    if (generated_at <= 0) return -1;
+    const long long now = (long long)std::time(nullptr);
+    if (now < generated_at) return 0;
+    return now - generated_at;
+}
+
+std::string cache_age_label(long long generated_at) {
+    const long long a = cache_age_seconds(generated_at);
+    if (a < 0) return "new";
+    return std::to_string(a) + "s";
+}
 
 bool is_source_name(const std::string& name) {
     const std::string lower = lower_ascii(name);
@@ -706,7 +724,8 @@ fs::path cache_path_for(const std::string& root_abs) {
            (key_hex(fnv1a64(root_abs)) + ".json");
 }
 
-void load_cache(const fs::path& p, Cache& out) {
+void load_cache(const fs::path& p, Cache& out, long long* generated_at) {
+    if (generated_at) *generated_at = 0;
     std::ifstream f(p, std::ios::binary);
     if (!f) return;
     std::ostringstream ss;
@@ -715,6 +734,8 @@ void load_cache(const fs::path& p, Cache& out) {
     std::string err;
     if (!Json::parse(ss.str(), j, &err)) return;
     if (j.get("version").as_int(0) != kCacheVersion) return;
+    if (generated_at)
+        *generated_at = j.get("generated_at").as_int(0);
     const Json& files = j.get("files");
     for (size_t i = 0; i < files.size(); ++i) {
         const Json& e = files.at(i);
@@ -794,6 +815,7 @@ void save_cache(const fs::path& p, const Cache& cache) {
     }
     Json out = Json::object();
     out.set("version", Json(kCacheVersion));
+    out.set("generated_at", Json((long long)std::time(nullptr)));
     out.set("files", std::move(arr));
     // Пишем через временный файл: оборванная запись не должна оставить
     // полу-JSON, который следующий запуск молча переразберёт целиком.
@@ -1579,6 +1601,8 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
         stats.set("edges", Json((long long)edge_list.size()));
         stats.set("cycles", Json((long long)sccs.size()));
         stats.set("cache", Json((long long)st.cache_hits));
+        stats.set("cache_age_seconds", Json(cache_age_seconds(st.cache_generated_at)));
+        stats.set("cache_age", Json(cache_age_seconds(st.cache_generated_at)));
         stats.set("ast", Json((long long)st.ast_ok));
         stats.set("text", Json((long long)st.text_fallback));
         stats.set("truncated",
@@ -1600,7 +1624,8 @@ ToolResult arch_result(const std::vector<FileEntry>& files,
     head << "[repo map] arch: modules=" << nmod << " files=" << files.size()
          << " links=" << links.size() << " depth=" << depth
          << " cache=" << st.cache_hits << " ast=" << st.ast_ok
-         << " text=" << st.text_fallback << "\n";
+         << " text=" << st.text_fallback
+         << " age=" << cache_age_label(st.cache_generated_at) << "\n";
     std::string out = head.str();
     auto add_line = [&](const std::string& l) {
         if (out.size() + l.size() + 120 > (size_t)max_chars) return false;
@@ -1706,7 +1731,8 @@ struct DupGroup {
 
 ToolResult dupes_result(const std::vector<FileEntry>& files,
                         const std::string& root_abs, int min_lines,
-                        long long max_chars, bool json) {
+                        long long max_chars, bool json,
+                        long long cache_generated_at = 0) {
     std::vector<std::vector<std::string>> lines(files.size());
     size_t total_lines = 0;
     for (size_t i = 0; i < files.size(); ++i) {
@@ -1857,6 +1883,8 @@ ToolResult dupes_result(const std::vector<FileEntry>& files,
         stats.set("groups", Json((long long)groups.size()));
         stats.set("files", Json((long long)dup_files.size()));
         stats.set("shown", Json((long long)shown));
+        stats.set("cache_age_seconds", Json(cache_age_seconds(cache_generated_at)));
+        stats.set("cache_age", Json(cache_age_seconds(cache_generated_at)));
         stats.set("truncated", Json(shown < entries.size()));
         Json root_json = Json::object();
         root_json.set("version", Json(1LL));
@@ -1870,7 +1898,7 @@ ToolResult dupes_result(const std::vector<FileEntry>& files,
     std::ostringstream head;
     head << "[repo map] duplicates: min_lines=" << min_lines
          << " groups=" << groups.size() << " files=" << dup_files.size()
-         << "\n";
+         << " age=" << cache_age_label(cache_generated_at) << "\n";
     std::string out = head.str();
     size_t shown = 0;
     for (const auto& g : groups) {
@@ -1969,9 +1997,11 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
 
     const fs::path cache_p = cache_path_for(root_abs);
     Cache cache;
-    load_cache(cache_p, cache);
+    long long cache_generated_at = 0;
+    load_cache(cache_p, cache, &cache_generated_at);
 
     ScanStats st;
+    st.cache_generated_at = cache_generated_at;
     // Обратным зависимостям нужен весь граф: path там — цель, а не фильтр.
     std::vector<FileEntry> files =
         collect(root_abs,
@@ -2071,6 +2101,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             stats.set("targets", Json((long long)targets.size()));
             stats.set("dependents", Json((long long)deps.size()));
             stats.set("shown", Json((long long)shown));
+            stats.set("cache", Json((long long)st.cache_hits));
+            stats.set("cache_age_seconds", Json(cache_age_seconds(st.cache_generated_at)));
+            stats.set("cache_age", Json(cache_age_seconds(st.cache_generated_at)));
             stats.set("truncated", Json(truncated));
             Json root_json = Json::object();
             root_json.set("version", Json(1LL));
@@ -2085,7 +2118,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         std::ostringstream head;
         head << "[repo map] reverse deps of " << want << " depth=" << depth
              << " targets=" << targets.size() << " dependents=" << deps.size()
-             << "\n";
+             << " age=" << cache_age_label(st.cache_generated_at) << "\n";
         std::string out = head.str();
         size_t shown = 0;
         for (int idx : deps) {
@@ -2108,7 +2141,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     if (mode == "dupes")
         return finish(dupes_result(files, root_abs, min_lines,
                                    to_file ? (1LL << 40) : max_chars,
-                                   format == "json")
+                                   format == "json", cache_generated_at)
                           .text);
 
     if (mode == "arch")
@@ -2201,6 +2234,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             stats.set("defs", Json((long long)defs.size()));
             stats.set("refs", Json((long long)refs.size()));
             stats.set("shown", Json((long long)(shown_d + shown_r)));
+            stats.set("cache", Json((long long)st.cache_hits));
+            stats.set("cache_age_seconds", Json(cache_age_seconds(st.cache_generated_at)));
+            stats.set("cache_age", Json(cache_age_seconds(st.cache_generated_at)));
             stats.set("truncated", Json(truncated));
             stats.set("approximate", Json(approximate));
             Json root_json = Json::object();
@@ -2217,7 +2253,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         head << "[repo map] impact of " << symbol << ": defs=" << defs.size()
              << " refs=" << refs.size();
         if (approximate) head << " approximate=1";
-        head << "\n";
+        head << " age=" << cache_age_label(st.cache_generated_at) << "\n";
         std::string out = head.str();
         size_t shown = 0;
         bool truncated = false;
@@ -2325,6 +2361,9 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
             stats.set("targets", Json((long long)targets.size()));
             stats.set("found", Json((long long)found.size()));
             stats.set("shown", Json((long long)shown));
+            stats.set("cache", Json((long long)st.cache_hits));
+            stats.set("cache_age_seconds", Json(cache_age_seconds(st.cache_generated_at)));
+            stats.set("cache_age", Json(cache_age_seconds(st.cache_generated_at)));
             stats.set("truncated", Json(truncated));
             Json root_json = Json::object();
             root_json.set("version", Json(1LL));
@@ -2339,7 +2378,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         std::ostringstream head;
         head << "[repo map] tests for " << want << " depth=" << depth
              << " targets=" << targets.size() << " found=" << found.size()
-             << "\n";
+             << " age=" << cache_age_label(st.cache_generated_at) << "\n";
         std::string out = head.str();
         size_t shown = 0;
         for (int idx : found) {
@@ -2388,6 +2427,8 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
         stats.set("files", Json((long long)files.size()));
         stats.set("shown", Json((long long)shown));
         stats.set("cache", Json((long long)st.cache_hits));
+        stats.set("cache_age_seconds", Json(cache_age_seconds(st.cache_generated_at)));
+        stats.set("cache_age", Json(cache_age_seconds(st.cache_generated_at)));
         stats.set("ast", Json((long long)st.ast_ok));
         stats.set("text", Json((long long)st.text_fallback));
         stats.set("links", Json((long long)edge_count));
@@ -2427,6 +2468,7 @@ ToolResult tool_repo_map(const Json& a, const std::string& root) {
     head << " cache=" << st.cache_hits << " ast=" << st.ast_ok
          << " text=" << st.text_fallback << " links=" << edge_count;
     if (!cdb.include_dirs.empty()) head << " cdb=" << cdb.include_dirs.size();
+    head << " age=" << cache_age_label(st.cache_generated_at);
     head << " budget=" << max_chars << "\n";
     head << "kinds: f=function c=class m=method n=namespace e=enum "
             "t=typedef d=macro s=section b=block\n";

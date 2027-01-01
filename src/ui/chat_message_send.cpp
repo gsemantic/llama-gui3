@@ -82,7 +82,20 @@ bool ChatInterface::inject_history(const std::string& history_json) {
     } catch (...) {
         return false;
     }
-    if (!msgs.is_array() || msgs.empty()) return false;
+    if (!msgs.is_array()) return false;
+
+    // Пустой массив — явная просьба очистить экран чата (например, при
+    // «Новая сессия» в tim_coder). Раньше такой вызов молча игнорировался,
+    // и старые сообщения оставались на экране, хотя сессия уже очищена.
+    if (msgs.empty()) {
+        llama_gui::core::Conversation* active_conv =
+            state_manager_.get_active_conversation();
+        if (!active_conv) return true;
+        active_conv->messages.clear();
+        invalidate_cache_for_conversation(active_conv->id);
+        scroll_to_bottom();
+        return true;
+    }
 
     // Убеждаемся, что активная беседа существует
     llama_gui::core::Conversation* active_conv = state_manager_.get_active_conversation();
@@ -632,6 +645,26 @@ void ChatInterface::send_message() {
                 request.stop_on_newline = settings_ptr->chat().stop_on_newline;
                 request.stream = true;
 
+                // Normal-чат: мета-инструменты handoff (передача управления агентам).
+                {
+                    auto ht = self->build_handoff_tools();
+                    for (const auto& t : ht) {
+                        request.tools.push_back(t);
+                    }
+                    if (!request.tools.empty()) request.tool_choice = "auto";
+                }
+
+                // Подсказка модели про handoff (если инструменты доступны).
+                if (!request.tools.empty()) {
+                    std::string instr =
+                        "Если для ответа нужны инструменты (поиск в интернете, "
+                        "генерация изображений, работа с файлами, память и т.д.), "
+                        "вызови соответствующий инструмент handoff_to_<режим> — "
+                        "он передаст управление агенту, у которого эти инструменты есть.";
+                    messages.insert(messages.begin(),
+                                   llama_gui::core::ChatMessage(
+                                       llama_gui::core::MessageRole::System, instr));
+                }
                 // --- Start streaming (async - callback handles UI updates) ---
                 std::string original_prompt = msg_copy;
                 std::string rag_prompt_cache = final_content;
@@ -639,12 +672,15 @@ void ChatInterface::send_message() {
                 self->start_streaming();
                 self->processing_rag_document_ = false;
 
+                std::vector<llama_gui::core::ToolCall> local_tool_calls;
+
                 llama->create_chat_completion_streaming(request,
-                    [self, conv_id, original_prompt, rag_prompt_cache, has_rag_context](const std::string& chunk, bool is_final) {
+                    [self, conv_id, original_prompt, rag_prompt_cache, has_rag_context, &local_tool_calls](const std::string& chunk, bool is_final) {
                         try {
                             if (!chunk.empty()) {
                                 std::string clean_chunk;
-                                if (chunk.find("\"content\"") != std::string::npos) {
+                                if (chunk.find("\"content\"") != std::string::npos ||
+                                    chunk.find("\"tool_calls\"") != std::string::npos) {
                                     try {
                                         auto json_chunk = nlohmann::json::parse(chunk);
                                         if (json_chunk.contains("choices") && !json_chunk["choices"].empty()) {
@@ -655,6 +691,31 @@ void ChatInterface::send_message() {
                                             } else if (choice.contains("message") && choice["message"].contains("content")) {
                                                 auto content = choice["message"]["content"];
                                                 if (content.is_string()) clean_chunk = content.get<std::string>();
+                                            }
+                                            // Сбор нативных вызовов (handoff).
+                                            if (choice.contains("delta") && choice["delta"].contains("tool_calls") &&
+                                                choice["delta"]["tool_calls"].is_array()) {
+                                                for (const auto& c : choice["delta"]["tool_calls"]) {
+                                                    int index = c.value("index", 0);
+                                                    if ((int)local_tool_calls.size() <= index) {
+                                                        local_tool_calls.resize(index + 1);
+                                                    }
+                                                    auto& tc = local_tool_calls[index];
+                                                    if (c.contains("id") && c["id"].is_string())
+                                                        tc.id = c["id"].get<std::string>();
+                                                    if (c.contains("type") && c["type"].is_string())
+                                                        tc.type = c["type"].get<std::string>();
+                                                    if (c.contains("function") && c["function"].is_object()) {
+                                                        if (c["function"].contains("name") &&
+                                                            c["function"]["name"].is_string())
+                                                            tc.name = c["function"]["name"].get<std::string>();
+                                                        if (c["function"].contains("arguments") &&
+                                                            c["function"]["arguments"].is_string())
+                                                            tc.arguments += c["function"]["arguments"].get<std::string>();
+                                                    }
+                                                    if (tc.id.empty()) tc.id = std::to_string(index);
+                                                    if (tc.type.empty()) tc.type = "function";
+                                                }
                                             }
                                         }
                                     } catch (...) {}
@@ -678,7 +739,47 @@ void ChatInterface::send_message() {
                                     final_content = self->current_stream_content_;
                                 }
                                 self->update_performance_metrics(final_content, true);
-                                self->pending_responses_.push_back({final_content, conv_id});
+
+                                // Handoff для локального Normal-чата.
+                                bool did_handoff = false;
+                                if (!local_tool_calls.empty()) {
+                                    for (const auto& tc : local_tool_calls) {
+                                        if (tc.name.rfind("handoff_to_", 0) != 0) continue;
+                                        std::string target = tc.name.substr(
+                                            std::string("handoff_to_").size());
+                                        std::string task, reason;
+                                        try {
+                                            auto j = nlohmann::json::parse(tc.arguments);
+                                            if (j.contains("task") && j["task"].is_string())
+                                                task = j["task"].get<std::string>();
+                                            if (j.contains("reason") && j["reason"].is_string())
+                                                reason = j["reason"].get<std::string>();
+                                        } catch (...) {
+                                        }
+                                        if (task.empty()) task = original_prompt;
+                                        if (!final_content.empty()) {
+                                            self->pending_responses_.push_back({final_content, conv_id});
+                                        }
+                                        self->execute_handoff(target, task, reason);
+                                        did_handoff = true;
+                                        break;
+                                    }
+                                }
+                                if (!did_handoff) {
+                                    self->pending_responses_.push_back({final_content, conv_id});
+                                    if (!self->handoff_tools_rejected_noted_ &&
+                                        self->llama_interface_.tools_support() ==
+                                            llama_gui::core::ToolsSupport::Rejected) {
+                                        self->handoff_tools_rejected_noted_ = true;
+                                        self->pending_responses_.push_back(
+                                            {"Примечание: эта модель не поддерживает "
+                                             "вызов инструментов, поэтому автоматическая "
+                                             "передача управления агентам недоступна. "
+                                             "Переключитесь в нужный режим вручную "
+                                             "(селектор режимов).",
+                                             conv_id});
+                                    }
+                                }
                                 int estimated_tokens = static_cast<int>(final_content.length() / 4);
                                 self->update_prompt_cache(original_prompt, final_content, estimated_tokens);
                                 if (has_rag_context && rag_prompt_cache != original_prompt) {
@@ -830,7 +931,22 @@ void ChatInterface::send_message_via_openrouter() {
     params.temperature = cp.temperature;
     params.top_p = cp.top_p;
     params.stream = false;
-    
+
+    // Normal-чат: мета-инструменты handoff (передача управления агентам).
+    // Позволяют модели самой решить, что задача требует инструментов, и
+    // переключиться в нужный агент-режим, не дублируя инструменты здесь.
+    {
+        auto ht = build_handoff_tools();
+        for (const auto& t : ht) {
+            llama_gui::core::OpenRouterRequestParams::Tool tool;
+            tool.name = t.name;
+            tool.description = t.description;
+            tool.parameters = t.parameters.dump();
+            params.tools.push_back(tool);
+        }
+        if (!params.tools.empty()) params.tool_choice = "auto";
+    }
+
     // Дополнительные параметры (поддерживаются не всеми моделями)
     if (settings_.chat().presence_penalty != 0.0f) {
         params.presence_penalty = settings_.chat().presence_penalty;
@@ -852,11 +968,21 @@ void ChatInterface::send_message_via_openrouter() {
     std::cout << std::endl;
     
     // Добавляем системный промпт
-    if (!settings_.chat().default_system_prompt.empty()) {
-        llama_gui::core::OpenRouterRequestParams::Message sys_msg;
-        sys_msg.role = "system";
-        sys_msg.content = settings_.chat().default_system_prompt;
-        params.messages.push_back(sys_msg);
+    {
+        std::string sys = settings_.chat().default_system_prompt;
+        if (!params.tools.empty()) {
+            if (!sys.empty()) sys += "\n\n";
+            sys += "Если для ответа нужны инструменты (поиск в интернете, "
+                   "генерация изображений, работа с файлами, память и т.д.), "
+                   "вызови соответствующий инструмент handoff_to_<режим> — "
+                   "он передаст управление агенту, у которого эти инструменты есть.";
+        }
+        if (!sys.empty()) {
+            llama_gui::core::OpenRouterRequestParams::Message sys_msg;
+            sys_msg.role = "system";
+            sys_msg.content = sys;
+            params.messages.push_back(sys_msg);
+        }
     }
 
     /* Изображения-вложения: снимаются ОДИН раз и прицепляются к последней
@@ -905,11 +1031,14 @@ void ChatInterface::send_message_via_openrouter() {
     bool use_tor_copy = cp.use_tor;
     std::string socks5_host_copy = cp.socks5_proxy_host;
 
+    // Аккумулятор нативных вызовов инструментов (handoff) из стрима.
+    auto handoff_tool_calls =
+        std::make_shared<std::vector<llama_gui::core::ToolCall>>();
     params.stream = true;
 
     std::thread([this, api_key_copy, model_id_copy, endpoint_copy, timeout_copy, params,
                  conv_id, original_prompt, rag_prompt_cache, has_rag_ctx,
-                 use_tor_copy, socks5_host_copy]() {
+                 use_tor_copy, socks5_host_copy, handoff_tool_calls]() {
         auto cloud_client = std::make_shared<llama_gui::core::OpenRouterClient>(api_key_copy);
         cloud_client->set_timeout(timeout_copy);
         if (!endpoint_copy.empty()) {
@@ -925,7 +1054,8 @@ void ChatInterface::send_message_via_openrouter() {
 
         // Стриминговый колбэк: обновляет UI по мере поступления токенов
         cloud_client->complete_streaming_async(params,
-            [this, conv_id, original_prompt, rag_prompt_cache, has_rag_ctx, model_id_copy, &cloud_usage](
+            [this, conv_id, original_prompt, rag_prompt_cache, has_rag_ctx, model_id_copy,
+             &cloud_usage, handoff_tool_calls](
                 const std::string& token, bool is_done) {
                 try {
                     if (!token.empty() && !is_done) {
@@ -954,7 +1084,46 @@ void ChatInterface::send_message_via_openrouter() {
                         }
 
                         update_performance_metrics(final_content, true);
-                        pending_responses_.push_back({final_content, conv_id});
+
+                        // Handoff: если модель вызвала мета-инструмент передачи
+                        // управления, переключаемся в агент-режим и не
+                        // дублируем пустой ответ.
+                        bool did_handoff = false;
+                        if (handoff_tool_calls && !handoff_tool_calls->empty()) {
+                            for (const auto& tc : *handoff_tool_calls) {
+                                if (tc.name.rfind("handoff_to_", 0) != 0) continue;
+                                std::string target = tc.name.substr(
+                                    std::string("handoff_to_").size());
+                                std::string task, reason;
+                                try {
+                                    auto j = nlohmann::json::parse(tc.arguments);
+                                    if (j.contains("task") && j["task"].is_string())
+                                        task = j["task"].get<std::string>();
+                                    if (j.contains("reason") && j["reason"].is_string())
+                                        reason = j["reason"].get<std::string>();
+                                } catch (...) {
+                                }
+                                if (task.empty()) task = original_prompt;
+                                if (!final_content.empty()) {
+                                    pending_responses_.push_back({final_content, conv_id});
+                                }
+                                execute_handoff(target, task, reason);
+                                did_handoff = true;
+                                break;
+                            }
+                        }
+                        if (!did_handoff) {
+                            pending_responses_.push_back({final_content, conv_id});
+                            if (!token.empty() && !handoff_tools_rejected_noted_) {
+                                handoff_tools_rejected_noted_ = true;
+                                pending_responses_.push_back(
+                                    {"Примечание: модель/провайдер не поддерживает "
+                                     "вызов инструментов, поэтому автоматический "
+                                     "handoff недоступен. Переключитесь в нужный "
+                                     "режим вручную (селектор режимов).",
+                                     conv_id});
+                            }
+                        }
 
                         // Расход денег по реальному usage (токены × цена)
                         {
@@ -1004,7 +1173,19 @@ void ChatInterface::send_message_via_openrouter() {
                 }
                 // Завершаем отслеживание облачного клиента (для кнопки "Стоп")
                 this->active_cloud_client_.reset();
-            }, &cloud_usage);
+            }, &cloud_usage,
+            [handoff_tool_calls](int index, const std::string& name,
+                                const std::string& arguments) {
+                // Аккумулируем вызовы по индексу.
+                if ((int)handoff_tool_calls->size() <= index) {
+                    handoff_tool_calls->resize(index + 1);
+                }
+                auto& tc = (*handoff_tool_calls)[index];
+                if (!name.empty()) tc.name = name;
+                tc.arguments += arguments;
+                if (tc.id.empty()) tc.id = std::to_string(index);
+                tc.type = "function";
+            });
     }).detach();
 }
 

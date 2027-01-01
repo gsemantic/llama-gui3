@@ -475,11 +475,48 @@ int query_rag_embedding_local() {
     return j.get("local").as_bool(false) ? 1 : 0;
 }
 
-// Лимиты текущей модели из каталога хоста. 0 — хост не сообщил.
-void read_model_limits(long long* context, long long* max_output) {
+// Лимиты модели из каталога хоста. 0 — хост не сообщил.
+// role: имя роли маршрутизации (пусто/"session" — текущая модель сессии).
+// Для именованной роли берём окно из её маршрута (host_model_role_info),
+// иначе — из текущей модели (host_model_current). Это важно: иначе у роли
+// с большой контекстом сжатие считало бы по окну сессионной модели (часто 0).
+void read_model_limits(long long* context, long long* max_output,
+                      const std::string& role = std::string()) {
     if (context) *context = 0;
     if (max_output) *max_output = 0;
-    if (!g_api || !g_host || !g_api->model_current) return;
+    if (!g_api || !g_host) return;
+
+    std::string r = role;
+    if (r.empty() || r == "session") r.clear();
+
+    // 1. Именованная роль: окно из маршрута.
+    if (!r.empty() && g_api->model_role_info &&
+        g_api->size >= static_cast<size_t>(offsetof(LlamaHostApi, model_role_info) +
+                                           sizeof(g_api->model_role_info))) {
+        char* raw = g_api->model_role_info(g_host, r.c_str());
+        if (raw) {
+            const std::string s(raw);
+            if (g_api->free_string) g_api->free_string(g_host, raw);
+            tim::Json j;
+            std::string err;
+            if (tim::Json::parse(s, j, &err) && j.get("found").as_bool(false)) {
+                const tim::Json& route = j.get("route");
+                long long c = 0, mo = 0;
+                if (route.is_object()) {
+                    c = route.get("context").as_int(0);
+                    mo = route.get("max_output").as_int(0);
+                }
+                if (c <= 0) c = j.get("context").as_int(0);
+                if (mo <= 0) mo = j.get("max_output").as_int(0);
+                if (c > 0) { if (context) *context = c; }
+                if (mo > 0) { if (max_output) *max_output = mo; }
+                if (c > 0) return;
+            }
+        }
+    }
+
+    // 2. Текущая модель сессии (или неизвестная роль — пробуем как id модели).
+    if (!g_api->model_current) return;
     const size_t need = offsetof(LlamaHostApi, model_current) +
                         sizeof(g_api->model_current);
     if (static_cast<size_t>(g_api->size) < need) return;
@@ -495,8 +532,27 @@ void read_model_limits(long long* context, long long* max_output) {
     long long c = j.get("context").as_int(0);
     if (c <= 0) c = j.get("context_window").as_int(0);
     long long mo = j.get("max_output").as_int(0);
-    if (context) *context = c;
-    if (max_output) *max_output = mo;
+    if (context && c > 0) *context = c;
+    if (max_output && mo > 0) *max_output = mo;
+
+    // 3. Если роль не найдена как маршрут, но похожа на id модели — спросим каталог.
+    if (c <= 0 && !r.empty() && g_api->model_info &&
+        g_api->size >= static_cast<size_t>(offsetof(LlamaHostApi, model_info) +
+                                           sizeof(g_api->model_info))) {
+        char* raw2 = g_api->model_info(g_host, r.c_str());
+        if (raw2) {
+            const std::string s2(raw2);
+            if (g_api->free_string) g_api->free_string(g_host, raw2);
+            tim::Json j2;
+            std::string err2;
+            if (tim::Json::parse(s2, j2, &err2)) {
+                long long c2 = j2.get("context").as_int(0);
+                long long mo2 = j2.get("max_output").as_int(0);
+                if (c2 > 0 && context) *context = c2;
+                if (mo2 > 0 && max_output) *max_output = mo2;
+            }
+        }
+    }
 }
 
 std::string resolve_skills_dir() {
@@ -525,7 +581,7 @@ struct TimMode {
 
 static const TimMode g_modes[] = {
     {"tim_coder", "Tim Coder", "full", "tim_coder", 60},
-    {"tim_helper", "Tim Helper", "fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log,web", "helper", 40},
+    {"tim_helper", "Tim Helper", "exec,fs.read,fs.write,ask_user,mode.switch,settings.domain,session,memory,host.log,web", "helper", 40},
     {"assistant", "Assistant", "fs.read,ask_user,mode.switch", "", 12},
     {"news", "News Rewriter", "fs.read,fs.write,rag,memory,image,news.domain", "news", 30},
 };
@@ -694,8 +750,9 @@ std::string tim_helper_system_prompt(const std::string& root,
 - Применяй изменение (settings_set) только после явного подтверждения
   пользователя через ask_user.
 - Перезапуск сервера — только после явного согласия пользователя.
-- Если задача требует bash или команд — предложи переключиться в режим
-  Tim Coder (switch_mode).
+- У тебя есть bash (exec) для диагностики/чтения; для правок кода проекта
+  предпочтителен режим Tim Coder (switch_mode), но мелкие команды (grep, cat,
+  статус git) можно выполнять здесь. Не публикуй секреты.
 - Для поиска в интернете используй web_search (host-провайдер: DuckDuckGo по
   умолчанию; Google CSE/Brave/SerpAPI/Yandex/SearxNG при настроенных ключах).
 - Настройка поиска: ключи и провайдер хранятся в profiles/.env
@@ -709,6 +766,15 @@ std::string tim_helper_system_prompt(const std::string& root,
   нужен ли перезапуск.
 - Прежде чем создать или изменить навык (.md файл), прочитай
   skill_management и спроси пользователя через ask_user.
+
+News Rewriter (диагностика):
+- Источники/настройки: news tools `sources`, `settings_get`, `settings_set`,
+  `diagnose`, `worker_log`, `crawl` (run/stop/status/reload).
+- `crawl reload` синхронизирует конфиг воркера с ConfigStore и показывает
+  эффективные источники; `worker_log` показывает, что реально делал воркер.
+- Профили лежат в <data_dir>/news_rewriter/profiles/*.json, активный —
+  active.json. Можно читать их через read для сверки.
+- Логи воркера — через `worker_log` (не отдельные файлы).
 
 Метрики:
 - metrics — расход токенов сессии и накопительно (prompt/completion/total,
@@ -1036,7 +1102,11 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     cfg.compact_threshold = get_setting_double("tim_coder.compact_threshold", 0.75);
     cfg.compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
     long long ctx_window = 0, max_output = 0;
-    read_model_limits(&ctx_window, &max_output);
+    read_model_limits(&ctx_window, &max_output, cfg.model_role);
+    if (ctx_window <= 0) {
+        long long manual = get_setting_int("tim_coder.context_window", 0);
+        if (manual > 0) ctx_window = manual;
+    }
     cfg.context_window = ctx_window;
     cfg.max_output_tokens = max_output;
     g_metrics.context_window.store(ctx_window, std::memory_order_relaxed);
@@ -1928,6 +1998,13 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
 LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     if (!g_host || !g_api || !g_window) return;
     if (!ImGui::GetCurrentContext()) return;
+    // Окно Tim Coder скрыто хостом (меню/крестик): ничего не рисуем, иначе
+    // render_always в WindowCoordinator поднимал бы окно каждый кадр, и его
+    // нельзя было бы закрыть. News Rewriter проверяет свою видимость сам.
+    if (g_api->window_is_visible && g_api->window_is_visible(g_host, g_window) != 1) {
+        news_rewriter::render_news_ui(g_host, g_api, g_window);
+        return;
+    }
     // Начинаем блок Tim Coder. Выходить из ll_plugin_render рано нельзя —
     // news-окно (render_news_ui) висит на том же g_window, но проверяет свою
     // видимость самостоятельно внутри себя.
@@ -1944,6 +2021,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     static bool compact_enabled = true;
     static float compact_threshold = 0.75f;
     static int compact_keep_turns = 4;
+    static int compact_context_window = 0;
     // Поля профилей режимов (M4): у каждого режима свои группы инструментов,
     // тег навыков, роль и лимит шагов.
     static char buf_mode_groups[kModeCount][256];
@@ -1951,7 +2029,7 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
     static char buf_mode_role[kModeCount][128];
     static int mode_max_steps[kModeCount] = {};
     static bool loaded = false;
-
+    static std::string compact_status;
     // Resume мог сменить project root в обход этой вкладки — перечитываем
     // настройки, чтобы поле показало актуальное значение.
     if (g_settings_ui_dirty.exchange(false, std::memory_order_relaxed)) {
@@ -1983,11 +2061,13 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
         compact_threshold = static_cast<float>(
             get_setting_double("tim_coder.compact_threshold", 0.75));
-        if (compact_threshold < 0.5f) compact_threshold = 0.5f;
-        if (compact_threshold > 0.95f) compact_threshold = 0.95f;
+        if (compact_threshold < 0.1f) compact_threshold = 0.1f;
+        if (compact_threshold > 0.99f) compact_threshold = 0.99f;
         compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
         if (compact_keep_turns < 1) compact_keep_turns = 1;
         if (compact_keep_turns > 20) compact_keep_turns = 20;
+        compact_context_window = get_setting_int("tim_coder.context_window", 0);
+        if (compact_context_window < 0) compact_context_window = 0;
         for (size_t i = 0; i < kModeCount; ++i) {
             const tim::ModeProfile mp = load_mode_profile(g_modes[i]);
             std::strncpy(buf_mode_groups[i], mp.tool_groups.c_str(),
@@ -2065,12 +2145,36 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
 
                 ImGui::Separator();
                 ImGui::TextUnformatted("Context compaction");
-                ImGui::Checkbox("Enabled", &compact_enabled);
-                ImGui::SliderFloat("Threshold", &compact_threshold, 0.5f, 0.95f,
-                                   "%.2f of usable context");
-                ImGui::InputInt("Keep recent turns", &compact_keep_turns);
+                if (ImGui::Checkbox("Enabled", &compact_enabled)) {
+                    if (g_api->settings_set)
+                        g_api->settings_set(g_host, "tim_coder.compact_enabled",
+                                           compact_enabled ? "1" : "0");
+                }
+                if (ImGui::SliderFloat("Threshold", &compact_threshold, 0.1f, 0.99f,
+                                       "%.2f of usable context")) {
+                    if (g_api->settings_set)
+                        g_api->settings_set(g_host, "tim_coder.compact_threshold",
+                                           std::to_string(compact_threshold).c_str());
+                }
+                if (ImGui::InputInt("Keep recent turns", &compact_keep_turns)) {
+                    if (compact_keep_turns < 1) compact_keep_turns = 1;
+                    if (compact_keep_turns > 20) compact_keep_turns = 20;
+                    if (g_api->settings_set)
+                        g_api->settings_set(g_host, "tim_coder.compact_keep_turns",
+                                           std::to_string(compact_keep_turns).c_str());
+                }
                 if (compact_keep_turns < 1) compact_keep_turns = 1;
                 if (compact_keep_turns > 20) compact_keep_turns = 20;
+                if (ImGui::InputInt("Context window (0=auto)", &compact_context_window)) {
+                    if (compact_context_window < 0) compact_context_window = 0;
+                    if (g_api->settings_set)
+                        g_api->settings_set(g_host, "tim_coder.context_window",
+                                           std::to_string(compact_context_window).c_str());
+                }
+                if (compact_context_window < 0) compact_context_window = 0;
+                ImGui::TextWrapped(
+                    "Manual override when the host does not report a window "
+                    "(e.g. session model). 0 = use the model's reported window.");
                 ImGui::TextWrapped(
                     "When the history reaches the threshold, old turns are "
                     "replaced by a summary, large tool outputs are archived, "
@@ -2097,6 +2201,8 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                                             std::to_string(compact_threshold).c_str());
                         g_api->settings_set(g_host, "tim_coder.compact_keep_turns",
                                             std::to_string(compact_keep_turns).c_str());
+                        g_api->settings_set(g_host, "tim_coder.context_window",
+                                            std::to_string(compact_context_window).c_str());
                     }
                 }
                 ImGui::EndTabItem();
@@ -2244,14 +2350,26 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                     cc.threshold = compact_threshold;
                     cc.keep_recent_turns = compact_keep_turns;
                     cc.enabled = true;
+                    // Ручная кнопка: пользователь явно просит сжать, поэтому
+                    // игнорируем порог срабатывания (иначе при «недостаточно
+                    // полной» истории ничего не происходило).
+                    cc.force = true;
                     tim::CompactStats st;
                     {
                         std::lock_guard<std::mutex> lk(tim::g_history_mtx);
                         st = tim::compact_messages(tim::g_history, std::string(), cc);
                     }
-                    if (st.attempted) {
+if (st.attempted) {
                         if (st.changed) {
                             tim::save_history();
+                            // Обновляем экран чата хоста, иначе после сжатия
+                            // там остаётся старая полная история.
+                            tim::inject_history_to_host();
+                            compact_status = "Compacted: " +
+                                            std::to_string(st.tokens_before) +
+                                            " -> " +
+                                            std::to_string(st.tokens_after) +
+                                            " tokens";
                             // Сразу обновляем текущий размер контекста, иначе
                             // «Current window usage» остаётся старым до
                             // следующего запроса к модели. Это оценка по
@@ -2263,7 +2381,18 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
                                 true, std::memory_order_relaxed);
                         }
                         record_compaction_metrics(st);
+                        if (!st.changed) {
+                            compact_status = st.error.empty()
+                                                ? "Nothing to compact safely"
+                                                : ("Compact failed: " + st.error);
+                        }
+                    } else {
+                        compact_status = "History too small to compact";
                     }
+                }
+                if (!compact_status.empty()) {
+                    ImGui::Separator();
+                    ImGui::TextWrapped("%s", compact_status.c_str());
                 }
                 ImGui::EndTabItem();
             }

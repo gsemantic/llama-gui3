@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -114,6 +115,9 @@ public:
     void set_config(const Config& cfg);   // main-поток: обновить снапшот
     Config get_config() const;
     WorkerState snapshot() const;
+    // Последние сообщения воркера (кольцевой буфер) — для диагностики
+    // из агента/tim_helper: почему источник пропущен, что делал обход.
+    std::vector<std::string> recent_logs(std::size_t n = 50) const;
     void set_log_callback(LogFn cb);      // main-поток: перенаправление в host log
     void set_fetcher(std::unique_ptr<IFetch> fetcher);  // тесты: подмена загрузчика
     void set_llm(LlmFn llm);              // main-поток: рерайт (только worker)
@@ -168,6 +172,7 @@ private:
 
     mutable std::mutex data_mutex_;
     Config config_;
+    std::deque<std::string> recent_logs_;  // кольцевой буфер логов воркера
     WorkerState state_;
     std::vector<Article> pipeline_;       // полные данные конвейера
     LogFn log_callback_;

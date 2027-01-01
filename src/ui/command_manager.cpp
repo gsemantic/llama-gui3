@@ -282,6 +282,18 @@ void CommandManager::initializeDefaultCommands(
         "Toggle Cloud Services Dialog",
         "",
         nullptr));
+    registerCommand("toggle_window_web_search_settings", CommandFactory::createFunctionalCommand(
+        "toggle_window_web_search_settings",
+        [this]() {
+            if (toggle_window_callback_) {
+                toggle_window_callback_("web_search_settings");
+            } else {
+                std::cout << "Toggle window callback not set" << std::endl;
+            }
+        },
+        "Toggle Web Search Settings Dialog",
+        "",
+        nullptr));
 
     registerCommand("toggle_window_rag_settings", CommandFactory::createFunctionalCommand(
         "toggle_window_rag_settings",

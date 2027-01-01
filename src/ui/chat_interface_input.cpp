@@ -703,5 +703,104 @@ void ChatInterface::send_message_to_agent(const std::string& message) {
     }).detach();
 }
 
+std::vector<llama_gui::core::ToolSpec>
+ChatInterface::build_handoff_tools() const {
+    std::vector<llama_gui::core::ToolSpec> out;
+    if (!plugin_manager_) return out;
+    auto modes = plugin_manager_->get_agent_modes();
+    for (const auto& m : modes) {
+        if (!m.mode || !m.mode->name) continue;
+        std::string name = m.mode->name;
+        std::string display = m.mode->display_name ? m.mode->display_name : name;
+        llama_gui::core::ToolSpec t;
+        t.type = "function";
+        t.name = "handoff_to_" + name;
+        t.description = "Передать управление агенту «" + display +
+                        "» (" + name + "). Используй, когда для ответа "
+                        "нужны инструменты этого агента (веб-поиск, "
+                        "генерация изображений, работа с файлами и т.д.). "
+                        "После вызова режим чата переключится на этого агента "
+                        "и он сам выполнит задачу.";
+        nlohmann::json params;
+        params["type"] = "object";
+        params["properties"] = nlohmann::json::object();
+        params["properties"]["task"] = nlohmann::json::object({
+            {"type", "string"},
+            {"description", "Задача, которую должен выполнить агент."}
+        });
+        params["properties"]["reason"] = nlohmann::json::object({
+            {"type", "string"},
+            {"description", "Краткая причина передачи управления."}
+        });
+        params["required"] = nlohmann::json::array({"task"});
+        t.parameters = params;
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+void ChatInterface::execute_handoff(const std::string& target_mode,
+                                  const std::string& task,
+                                  const std::string& /*reason*/) {
+    if (!plugin_manager_) return;
+    bool auto_confirm = settings_.chat().auto_confirm_handoff;
+    if (!auto_confirm && plugin_manager_) {
+        bool ok = plugin_manager_->request_confirmation(
+            "Передача управления",
+            "Передать управление режиму «" + target_mode + "»?");
+        if (!ok) {
+            enqueue_pending_response("Переключение отклонено пользователем.");
+            return;
+        }
+    }
+    // Находим индекс режима.
+    auto modes = plugin_manager_->get_agent_modes();
+    int idx = -1;
+    for (size_t i = 0; i < modes.size(); ++i) {
+        if (modes[i].mode && modes[i].mode->name &&
+            std::string(modes[i].mode->name) == target_mode) {
+            idx = (int)i;
+            break;
+        }
+    }
+    if (idx < 0) {
+        enqueue_pending_response("Не удалось передать управление: неизвестный режим «" +
+                                target_mode + "».");
+        return;
+    }
+    // Передаём вложения текстом, а не байтами картинки: агент может
+    // работать на немультимодальной модели, которой image_url бесполезен.
+    std::string final_task = task;
+    std::string att_ctx = build_attachments_context();
+    if (!att_ctx.empty()) {
+        final_task += "\n\n" + att_ctx;
+    }
+    // Список путей к вложениям — чтобы агент мог открыть файл
+    // (в т.ч. изображение) инструментом read, если понадобится.
+    if (!attachments_.empty()) {
+        final_task += "\n\nПути к прикреплённым файлам:\n";
+        for (const auto& p : attachments_) final_task += "- " + p + "\n";
+    }
+    // Очищаем список путей после передачи, чтобы вложения не висели в UI.
+    attachments_.clear();
+    // Текстовый контекст уже перенесён в задачу — очищаем.
+    attachment_contents_.clear();
+    // Изображения передаём только если включена настройка
+    // handoff_pass_images (агент может быть на немультимодальной модели).
+    if (!settings_.chat().handoff_pass_images) {
+        attachment_images_.clear();
+    }
+
+    // Переключаемся на новый режим.
+    set_active_agent_mode(target_mode);
+    // Отправляем задачу новому агенту.
+    if (!final_task.empty()) {
+        send_message_to_agent(final_task);
+    } else {
+        enqueue_pending_response("Управление передано режиму «" + target_mode +
+                                "», но задача не указана.");
+    }
+}
+
 } // namespace ui
 } // namespace llama_gui

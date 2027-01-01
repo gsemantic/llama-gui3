@@ -122,5 +122,11 @@ sites/
 /plugins/tim_coder/
 /plugins/tim_coder.json
 
+# Runtime-данные wp_coder (сессии, архив, снимки) — не исходники.
+/wp_coder/
+
+# Бэкапы settings.ini, создаваемые при сохранении настроек.
+/settings.ini.bak.*
+
 # Раскладка окон ImGui — runtime-артефакт интерфейса
 imgui.ini

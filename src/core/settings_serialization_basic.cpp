@@ -61,7 +61,8 @@ void Settings::serializeChatSettings(json& j) const {
         {"mirostat_tau", chat_settings_.mirostat_tau},
         {"mirostat_eta", chat_settings_.mirostat_eta},
         {"stop_on_newline", chat_settings_.stop_on_newline},
-        {"default_system_prompt", chat_settings_.default_system_prompt},
+        {"auto_confirm_handoff", chat_settings_.auto_confirm_handoff},
+        {"handoff_pass_images", chat_settings_.handoff_pass_images},        {"default_system_prompt", chat_settings_.default_system_prompt},
         {"threads", chat_settings_.threads},
         {"n_ctx", chat_settings_.n_ctx},
         {"seed", chat_settings_.seed},
@@ -206,7 +207,8 @@ void Settings::deserializeChatSettings(const json& j) {
         chat_settings_.mirostat_tau = c.value("mirostat_tau", 5.0f);
         chat_settings_.mirostat_eta = c.value("mirostat_eta", 0.1f);
         chat_settings_.stop_on_newline = c.value("stop_on_newline", false);
-        chat_settings_.default_system_prompt = c.value("default_system_prompt", "You are a helpful assistant.");
+        chat_settings_.auto_confirm_handoff = c.value("auto_confirm_handoff", true);
+        chat_settings_.handoff_pass_images = c.value("handoff_pass_images", false);        chat_settings_.default_system_prompt = c.value("default_system_prompt", "You are a helpful assistant.");
         chat_settings_.threads = c.value("threads", 4);
         chat_settings_.n_ctx = c.value("n_ctx", 4096);
         chat_settings_.seed = c.value("seed", -1);

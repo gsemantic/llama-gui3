@@ -297,15 +297,24 @@ long long usable_budget(const CompactConfig& cfg, long long* trigger,
     long long usable = cfg.context_tokens > 0 ? cfg.context_tokens - reserve : 0;
     if (usable <= 0) usable = cfg.context_tokens > 0 ? cfg.context_tokens / 2 : 0;
 
-    const double th = std::max(0.5, std::min(0.95, cfg.threshold));
+    // Порог срабатывания: пользователь может настроить агрессивность
+    // сжатия. Раньше нижняя граница жёстко фиксировалась на 0.5 — из-за
+    // этого при неизвестном окне (fallback) порог вообще не учитывался, а
+    // при известном окне нельзя было выбрать более раннее сжатие. Теперь
+    // допускаем 0.1…0.99: нижняя граница — защита от вырожденных значений,
+    // а не от осознанной настройки.
+    const double th = std::max(0.1, std::min(0.99, cfg.threshold));
     if (usable > 0) {
         if (trigger) *trigger = static_cast<long long>(usable * th);
         if (tail_budget) *tail_budget = std::max<long long>(2000, usable / 4);
     } else {
-        if (trigger) {
-            *trigger = static_cast<long long>(
-                cfg.fallback_trigger_chars / 3.5);
-        }
+        // Запасной путь (окно неизвестно): тот же порог применяется к
+        // запасному триггеру, иначе ползунок Threshold не влиял бы на
+        // поведение при неизвестном окне — именно это приводило к
+        // сжатию на каждом шаге независимо от настроек.
+        const long long base_trigger =
+            static_cast<long long>(cfg.fallback_trigger_chars / 3.5);
+        if (trigger) *trigger = static_cast<long long>(base_trigger * th);
         if (tail_budget) {
             *tail_budget = static_cast<long long>(
                 cfg.fallback_keep_chars / 3.5);

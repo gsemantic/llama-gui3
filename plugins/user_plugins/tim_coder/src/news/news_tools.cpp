@@ -64,6 +64,15 @@ NewsToolReply fail(std::string text) { return {true, true, std::move(text)}; }
 
 ConfigStore* store_or_null() { return agent_bridge::config_store(); }
 
+// Синхронизирует конфигурацию воркера с ConfigStore: инструменты агента
+// (sources/settings/extraction) меняют только ConfigStore, а фоновый воркер
+// держит свой снимок config_. Без этого изменения (в т.ч. включение источника)
+// не попадают в обход, и воркер продолжает работать по старым данным.
+static void sync_worker_config(ConfigStore* store) {
+    Worker* w = agent_bridge::worker();
+    if (w && store) w->set_config(store->get());
+}
+
 // Секреты (пароли приложений, API-ключи) модели не показываем: она может
 // менять их через settings_set, но не должна видеть значения в контексте.
 // Одна функция на чтение и на ответ об изменении: иначе один из путей
@@ -136,6 +145,7 @@ NewsToolReply tool_settings_set(const Json& a) {
     if (!store->patch(patch, &error, &changed)) {
         return fail("error: " + (error.empty() ? "patch rejected" : error));
     }
+    sync_worker_config(store);
 
     Json r = Json::object();
     r["ok"] = true;
@@ -220,6 +230,7 @@ NewsToolReply tool_sources(const Json& a) {
         patch["sources"] = next;
         std::string error;
         if (!store->patch(patch, &error)) return fail("error: " + error);
+        sync_worker_config(store);
         return ok("ok: source added; sources now: " +
                   std::to_string(next.size()) + "\n" +
                   sources_with_index(next).dump());
@@ -329,6 +340,7 @@ NewsToolReply tool_sources(const Json& a) {
         patch["sources"] = next;
         std::string error;
         if (!store->patch(patch, &error)) return fail("error: " + error);
+        sync_worker_config(store);
         return ok("ok: source " + std::string(action == "remove" ? "removed" : "updated") +
                   "; sources now: " + std::to_string(next.size()) + "\n" +
                   sources_with_index(next).dump());
@@ -346,8 +358,33 @@ NewsToolReply tool_crawl(const Json& a) {
 
     const std::string action = arg_string(a, "action", "status");
     if (action == "run") {
+        if (ConfigStore* store = store_or_null()) {
+            worker->set_config(store->get());
+        }
         worker->post(Command{CmdType::RunNow});
         return ok("ok: обход поставлен в очередь");
+    }
+    if (action == "reload") {
+        if (ConfigStore* store = store_or_null()) {
+            worker->set_config(store->get());
+        }
+        const Config c = worker->get_config();
+        Json r = Json::object();
+        r["ok"] = true;
+        r["reloaded"] = true;
+        r["schedule_minutes"] = c.schedule_minutes;
+        r["max_items_per_source"] = c.max_items_per_source;
+        r["max_age_hours"] = c.max_age_hours;
+        Json srcs = Json::array();
+        for (const auto& s : c.sources) {
+            Json j = Json::object();
+            j["url"] = s.url;
+            j["type"] = s.type;
+            j["enabled"] = s.enabled;
+            srcs.push(j);
+        }
+        r["sources"] = srcs;
+        return ok(r.dump());
     }
     if (action == "stop") {
         worker->post(Command{CmdType::Stop});
@@ -382,12 +419,93 @@ NewsToolReply tool_crawl(const Json& a) {
         articles.push(j);
     }
     r["articles"] = articles;
+
+    // Эффективный конфиг воркера + проверка синхронизации с ConfigStore.
+    // tim_helper может сразу увидеть, что воркер работает по устаревшему
+    // снимку (например, источник только что включили, но воркер его не видит).
+    const Config wcfg = worker->get_config();
+    Json wsrcs = Json::array();
+    for (const auto& s : wcfg.sources) {
+        Json j = Json::object();
+        j["url"] = s.url;
+        j["enabled"] = s.enabled;
+        wsrcs.push(j);
+    }
+    r["worker_sources"] = wsrcs;
+    r["worker_schedule_minutes"] = wcfg.schedule_minutes;
+
+    bool in_sync = true;
+    if (ConfigStore* store = store_or_null()) {
+        const Json scfg = store->as_json();
+        const Json ssrcs = scfg.get("sources");
+        if (ssrcs.is_array() && ssrcs.size() == wsrcs.size()) {
+            for (std::size_t i = 0; i < ssrcs.size(); ++i) {
+                if (ssrcs[i].get("url").as_string() !=
+                        wsrcs[i].get("url").as_string() ||
+                    ssrcs[i].get("enabled").as_bool(true) !=
+                        wsrcs[i].get("enabled").as_bool(true)) {
+                    in_sync = false;
+                    break;
+                }
+            }
+        } else {
+            in_sync = false;
+        }
+        if (scfg.get("schedule_minutes").as_int(0) != wcfg.schedule_minutes)
+            in_sync = false;
+    }
+    r["config_in_sync"] = in_sync;
     return ok(r.dump());
 }
 
 // --- recon ----------------------------------------------------------------
 
 std::string snapshot_dir() { return recon_dir(agent_bridge::agent_root()); }
+
+NewsToolReply tool_worker_log(const Json& a) {
+    Worker* worker = agent_bridge::worker();
+    if (!worker) return fail("error: worker is not initialized");
+    std::size_t n = static_cast<std::size_t>(arg_int(a, "limit", 50));
+    if (n == 0) n = 50;
+    const std::string pattern = arg_string(a, "pattern");
+    const std::string source = arg_string(a, "source");
+
+    // Берём больше строк, чтобы после фильтрации осталось достаточно.
+    std::size_t fetch = pattern.empty() && source.empty() ? n : 200;
+    if (fetch < n) fetch = n;
+    std::vector<std::string> logs = worker->recent_logs(fetch);
+
+    // Фильтрация по подстроке (регистронезависимо).
+    auto contains_ci = [](const std::string& hay, const std::string& needle) {
+        if (needle.empty()) return true;
+        std::string h = hay, nd = needle;
+        std::transform(h.begin(), h.end(), h.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        std::transform(nd.begin(), nd.end(), nd.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        return h.find(nd) != std::string::npos;
+    };
+
+    std::vector<std::string> filtered;
+    for (const auto& l : logs) {
+        if (!contains_ci(l, pattern)) continue;
+        if (!source.empty() && !contains_ci(l, source)) continue;
+        filtered.push_back(l);
+    }
+    if (filtered.size() > n) {
+        // Оставляем последние n после фильтрации.
+        filtered.erase(filtered.begin(), filtered.end() - n);
+    }
+
+    Json r = Json::object();
+    r["ok"] = true;
+    r["count"] = static_cast<int>(filtered.size());
+    r["total_fetched"] = static_cast<int>(logs.size());
+    Json arr = Json::array();
+    for (const auto& l : filtered) arr.push(l);
+    r["logs"] = arr;
+    return ok(r.dump());
+}
 
 NewsToolReply tool_page_fetch(const Json& a) {
     const std::string url = arg_string(a, "url");
@@ -666,6 +784,7 @@ NewsToolReply tool_extraction_save(const Json& a) {
     std::string error;
     if (!store->patch(patch, &error))
         return fail("error: " + (error.empty() ? "patch rejected" : error));
+    sync_worker_config(store);
 
     Json out = Json::object();
     out["ok"] = true;
@@ -1520,8 +1639,15 @@ std::string news_tools_specs_json() {
 
     add("crawl",
         "Управление фоновым обходом: run запускает, stop останавливает, "
-        "status возвращает состояние воркера и последние задачи.",
-        R"({"type":"object","properties":{"action":{"type":"string","enum":["run","stop","status"]}},"required":["action"]})");
+        "status возвращает состояние воркера и последние задачи, reload "
+        "перезагружает конфиг воркера из ConfigStore.",
+        R"({"type":"object","properties":{"action":{"type":"string","enum":["run","stop","status","reload"]}},"required":["action"]})");
+
+    add("worker_log",
+        "Последние сообщения фонового воркера (лог обхода): что он делал, "
+        "почему пропустил источник/статью, ошибки sink/LLM. Используй для "
+        "диагностики почему статья не появилась.",
+        R"({"type":"object","properties":{"limit":{"type":"integer"},"pattern":{"type":"string"},"source":{"type":"string"}}})");
 
     add("page_fetch",
         "Загрузить страницу-источник и сохранить снапшот для разведки. "
@@ -1625,6 +1751,7 @@ NewsToolReply execute_news_tool(const std::string& name,
     if (name == "settings_set") return tool_settings_set(a);
     if (name == "sources") return tool_sources(a);
     if (name == "crawl") return tool_crawl(a);
+    if (name == "worker_log") return tool_worker_log(a);
     if (name == "page_fetch") return tool_page_fetch(a);
     if (name == "source_probe") return tool_source_probe(a);
     if (name == "page_report") return tool_page_report(a);

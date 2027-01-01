@@ -256,6 +256,7 @@ public:
         bool active = false;
         bool busy = false;
         std::string display_name;
+        std::string current_model; /* модель/роль, которую агент использует сейчас */
     };
     ActiveAgentInfo get_active_agent_info() const;
 
@@ -271,6 +272,15 @@ private:
     void send_message();
     void send_message_via_openrouter();
     void send_message_to_agent(const std::string& message);
+    /* Построить список мета-инструментов handoff: по одному на каждый
+     * зарегистрированный агент-режим. Используется Normal-чатом, чтобы
+     * модель могла передать управление агенту без дублирования инструментов. */
+    std::vector<llama_gui::core::ToolSpec> build_handoff_tools() const;
+    /* Выполнить handoff: переключить режим и отправить задачу новому агенту.
+     * auto_confirm берётся из настроек (по умолчанию true). */
+    void execute_handoff(const std::string& target_mode,
+                        const std::string& task,
+                        const std::string& reason);
     void clear_input();
 
     /* Восстановить в поле ввода предыдущее сообщение пользователя и так
@@ -414,6 +424,9 @@ private:
 
     // Plugin manager (for agent modes)
     class llama_gui::plugin::PluginManager* plugin_manager_ = nullptr;
+
+    /* Уже сообщали, что модель не поддерживает инструменты (handoff). */
+    bool handoff_tools_rejected_noted_ = false;
     int active_agent_mode_index_ = -1;  // -1 = Normal, >=0 = plugin agent mode
     AgentModeCallback agent_mode_changed_callback_;
 

@@ -37,11 +37,14 @@ std::function<std::string(const std::string&)> rag_scope_info;
 std::function<int(const std::string&)> rag_scope_clear;
 std::function<bool(const std::string&)> rag_process_document;
 std::function<std::string(const std::string&, const std::string&)> site_parse;
+std::function<std::string(const std::string&, const std::string&)> web_search;
 std::function<void*(const std::string&, const std::string&)> browser_open;
 std::function<std::string(void*, const std::string&, int)> browser_run;
 std::function<void(void*)> browser_close;
 
 std::string data_dir = ".";
+
+std::function<std::string(const std::string& mode)> metrics_provider;
 std::string mode_name;
 std::string session_id = "default";
 std::function<void()> request_new_session;
@@ -157,7 +160,14 @@ size_t trim_history_to_cap(Json& history, size_t cap) {
 void inject_history_to_host() {
     if (!g_api || !g_host) return;
     if (!g_api->chat_inject_history) return;  // старый хост
-    if (!g_history.is_array() || g_history.size() == 0) return;
+    if (!g_history.is_array()) return;
+    // Пустая история — явная очистка экрана чата хоста: раньше функция
+    // молча возвращалась и старые сообщения оставались на экране.
+    if (g_history.size() == 0) {
+        if (g_api && g_host && g_api->chat_inject_history)
+            g_api->chat_inject_history(g_host, "[]");
+        return;
+    }
 
     // Собираем JSON-массив для хоста: только user/assistant, без system/tool
     Json filtered = Json::array();
@@ -166,15 +176,13 @@ void inject_history_to_host() {
         std::string role = msg.get("role").as_string_or("");
         std::string content = msg.get("content").as_string_or("");
         if (role.empty() || content.empty()) continue;
-        if (role == "system") continue;
+        // В чат хоста показываем только пользовательские и итоговые ответы
+        // ассистента. tool/system-сообщения — внутренняя механика агента,
+        // их инжекция делала всю историю «зелёной» (как ответ модели).
+        if (role != "user" && role != "assistant") continue;
 
         Json entry = Json::object();
-        // Для tool-сообщений меняем роль на assistant (хост их не знает)
-        if (role == "tool") {
-            entry.set("role", Json(std::string("assistant")));
-        } else {
-            entry.set("role", Json(role));
-        }
+        entry.set("role", Json(role));
         entry.set("content", Json(content));
         filtered.push_back(std::move(entry));
     }
@@ -451,12 +459,33 @@ bool remove_project(const std::string& root) {
 
 namespace {
 
+// Лимит на размер читаемого файла: без него агент, прочитавший гигантский
+// лог/бинарник/proc-файл, выделял бы гигабайты в RAM и мог «повесить»
+// систему (swap thrashing). Читаем не больше kMaxReadBytes, хвост обрезаем.
 std::string read_file(const std::string& path, std::string* err) {
+    std::error_code ec;
+    const auto sz = fs::file_size(path, ec);
+    if (ec) { if (err) *err = "cannot stat: " + path; return {}; }
+    constexpr size_t kMaxReadBytes = 10 * 1024 * 1024;  // 10 МБ
     std::ifstream f(path, std::ios::binary);
     if (!f) { if (err) *err = "cannot open: " + path; return {}; }
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
+    std::string out;
+    out.reserve(std::min<size_t>(sz, kMaxReadBytes));
+    char buf[65536];
+    size_t total = 0;
+    while (total < kMaxReadBytes && f) {
+        f.read(buf, sizeof(buf));
+        const size_t n = (size_t)f.gcount();
+        if (n == 0) break;
+        const size_t take = std::min(n, kMaxReadBytes - total);
+        out.append(buf, take);
+        total += take;
+        if (take < n) break;
+    }
+    if (sz > kMaxReadBytes && err) {
+        *err = "";  // не ошибка, просто усечение; вызывающий видит обрезанный текст
+    }
+    return out;
 }
 
 // Безопасное соединение root +相对ный путь (без выхода за root).
@@ -650,6 +679,8 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
     char buf[4096];
     auto startt = std::chrono::steady_clock::now();
     bool timed_out = false;
+    bool output_limit_hit = false;
+    constexpr size_t kMaxOutputBytes = 10 * 1024 * 1024;  // 10 МБ
     while (true) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startt).count();
@@ -667,13 +698,32 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         if (rc == 0) continue;
         if (pfd.revents & POLLIN) {
             ssize_t n = read(out_pipe[0], buf, sizeof(buf));
-            if (n > 0) out.append(buf, n);
-            else if (n == 0) break;
+            if (n > 0) {
+                if (out.size() + (size_t)n > kMaxOutputBytes) {
+                    const size_t take = kMaxOutputBytes > out.size()
+                                            ? kMaxOutputBytes - out.size()
+                                            : 0;
+                    if (take > 0) out.append(buf, take);
+                    output_limit_hit = true;
+                    break;
+                }
+                out.append(buf, n);
+            } else if (n == 0) break;
             else if (errno != EINTR) break;
         }
         if (pfd.revents & (POLLHUP | POLLERR)) {
             ssize_t n;
-            while ((n = read(out_pipe[0], buf, sizeof(buf))) > 0) out.append(buf, n);
+            while ((n = read(out_pipe[0], buf, sizeof(buf))) > 0) {
+                if (out.size() + (size_t)n > kMaxOutputBytes) {
+                    const size_t take = kMaxOutputBytes > out.size()
+                                            ? kMaxOutputBytes - out.size()
+                                            : 0;
+                    if (take > 0) out.append(buf, take);
+                    output_limit_hit = true;
+                    break;
+                }
+                out.append(buf, n);
+            }
             break;
         }
     }
@@ -688,6 +738,15 @@ ToolResult tool_bash(const Json& a, const std::string& root) {
         }
     }
 
+    if (output_limit_hit) {
+        kill(-pid, SIGKILL);
+        waitpid(pid, nullptr, 0);
+        std::string text = out;
+        if (text.size() > 30000) text = text.substr(0, 30000) + "\n...[truncated]";
+        return {text + "\n[output limit " +
+                std::to_string(kMaxOutputBytes / (1024 * 1024)) +
+                "MB exceeded, process killed]", true};
+    }
     if (timed_out) {
         kill(-pid, SIGKILL);
         waitpid(pid, nullptr, 0);
@@ -1437,42 +1496,102 @@ ToolResult resume_session(const std::string& name, bool switch_project) {
 }
 
 ToolResult tool_session_list(const Json& a, const std::string& root) {
-    (void)a; (void)root;
-    fs::path base = mode_dir_path() / "sessions";
-    std::error_code ec;
-    if (!fs::is_directory(base, ec)) return {"no sessions found", false};
-
-    std::vector<std::string> files;
-    for (auto& e : fs::directory_iterator(base, ec)) {
-        if (!e.is_regular_file()) continue;
-        if (e.path().extension() != ".log") continue;
-        files.push_back(e.path().filename().string());
+    (void)root;
+    const std::string mode = json_string(a, "mode");
+    const std::string root_filter = json_string(a, "root");
+    // Список пар (имя режима, каталог с sessions/). По умолчанию — текущий
+    // режим, чтобы поведение не изменилось для старых вызовов/тестов.
+    std::vector<std::pair<std::string, fs::path>> targets;
+    const fs::path base_root = fs::path(data_dir) / "tim_coder";
+    if (mode.empty() || mode == "current") {
+        std::string m = mode_name.empty() ? "tim_coder" : mode_name;
+        fs::path base = base_root;
+        if (m != "tim_coder") base /= m;
+        targets.emplace_back(m, base);
+    } else if (mode == "all") {
+        if (fs::is_directory(base_root / "sessions")) {
+            targets.emplace_back("tim_coder", base_root);
+        }
+        std::error_code ec;
+        for (auto& e : fs::directory_iterator(base_root, ec)) {
+            if (!e.is_directory()) continue;
+            const std::string name = e.path().filename().string();
+            if (name == "sessions" || name == "repomap" ||
+                name == "projects" || name == "archive")
+                continue;
+            if (fs::is_directory(e.path() / "sessions"))
+                targets.emplace_back(name, e.path());
+        }
+    } else {
+        fs::path base = base_root;
+        if (mode != "tim_coder") base /= mode;
+        targets.emplace_back(mode, base);
     }
-    std::sort(files.begin(), files.end());
-    if (files.empty()) return {"no sessions found", false};
 
     std::ostringstream os;
-    os << "[sessions: " << files.size() << "]";
-    for (const auto& fn : files) {
-        os << "\n- " << fn;
-        // Первая строка user_message и проект сессии: без root легко
-        // перепутать сессии разных проектов (resume тогда «уводит» работу).
-        std::ifstream f(base / fn);
-        std::string line;
-        std::string root;
-        std::string first;
-        while (std::getline(f, line)) {
-            if (line.rfind("root: ", 0) == 0 && root.empty())
-                root = line.substr(6);
-            if (line.rfind("user_message: ", 0) == 0 && first.empty())
-                first = line.substr(14);
-            if (!root.empty() && !first.empty()) break;
+    size_t total = 0;
+    bool any = false;
+    for (const auto& [mname, base] : targets) {
+        std::error_code ec;
+        fs::path sessions = base / "sessions";
+        if (!fs::is_directory(sessions, ec)) continue;
+        std::vector<std::string> files;
+        for (auto& e : fs::directory_iterator(sessions, ec)) {
+            if (!e.is_regular_file()) continue;
+            if (e.path().extension() != ".log") continue;
+            files.push_back(e.path().filename().string());
         }
-        if (!root.empty()) os << "  [root: " << root << "]";
-        if (!first.empty()) {
-            if (first.size() > 80) first = first.substr(0, 80) + "...";
-            os << "  (" << first << ")";
+        // Фильтр по проекту: показываем только сессии, чей root содержит
+        // подстроку. Помогает не путать проекты (например, llama-gui vs anna).
+        if (!root_filter.empty()) {
+            std::vector<std::string> filtered;
+            for (const auto& fn : files) {
+                std::ifstream rf(sessions / fn);
+                std::string rline, rroot;
+                while (std::getline(rf, rline)) {
+                    if (rline.rfind("root: ", 0) == 0) {
+                        rroot = rline.substr(6);
+                        break;
+                    }
+                }
+                if (rroot.find(root_filter) != std::string::npos)
+                    filtered.push_back(fn);
+            }
+            files.swap(filtered);
         }
+        std::sort(files.begin(), files.end());
+        if (files.empty()) continue;
+        any = true;
+        total += files.size();
+        if (targets.size() > 1) os << "\n## mode: " << mname << " (" << files.size() << ")\n";
+        else os << "[sessions: " << files.size() << "]";
+        for (const auto& fn : files) {
+            os << "\n- " << fn;
+            // Полный путь: read может открыть лог напрямую (в т.ч. из другого режима).
+            os << "  [path: " << (sessions / fn).string() << "]";
+            std::ifstream f(sessions / fn);
+            std::string line;
+            std::string root;
+            std::string first;
+            while (std::getline(f, line)) {
+                if (line.rfind("root: ", 0) == 0 && root.empty())
+                    root = line.substr(6);
+                if (line.rfind("user_message: ", 0) == 0 && first.empty())
+                    first = line.substr(14);
+                if (!root.empty() && !first.empty()) break;
+            }
+            if (!root.empty()) os << "  [root: " << root << "]";
+            if (!first.empty()) {
+                if (first.size() > 80) first = first.substr(0, 80) + "...";
+                os << "  (" << first << ")";
+            }
+        }
+    }
+    if (!any) return {"no sessions found", false};
+    if (targets.size() > 1) {
+        std::ostringstream head;
+        head << "[sessions: " << total << " across " << targets.size() << " modes]";
+        return {head.str() + os.str(), false};
     }
     return {os.str(), false};
 }
@@ -1489,6 +1608,8 @@ ToolResult tool_session_new(const Json& a, const std::string& root) {
         g_history = Json::array();
     }
     save_history();
+    // Очищаем экран чата хоста, иначе старые сообщения остаются видны.
+    inject_history_to_host();
     // Логгером владеет plugin_main: без ротации «новая сессия» продолжала
     // бы писать в старый лог, а счётчик Sessions не увеличивался.
     if (request_new_session) request_new_session();
@@ -1758,6 +1879,17 @@ ToolResult tool_terminal_log(const Json& a) {
     return {text, false};
 }
 
+// Метрики текущей сессии и накопительные счётчики плагина: расход токенов,
+// ходы, размер контекста, сжатия. Источник — g_metrics плагина (plugin_main).
+ToolResult tool_metrics(const Json& a) {
+    if (!metrics_provider)
+        return {"error: metrics are not available in this host", true};
+    const std::string mode = json_string(a, "mode");
+    const std::string out = metrics_provider(mode);
+    if (out.empty()) return {"error: metrics provider returned empty", true};
+    return {out, false};
+}
+
 // Headless-браузер хоста (Chromium): рендер страницы с исполнением JS,
 // текст/структура и консоль (аналог devtools). Ответ хоста уже JSON.
 ToolResult tool_web_render(const Json& a) {
@@ -1786,6 +1918,31 @@ ToolResult tool_web_render(const Json& a) {
     if (Json::parse(resp, j, &perr) && !j.get("ok").as_bool(false)) {
         const std::string err = j.get("error").as_string();
         return {"error: headless browser failed: " +
+                    (err.empty() ? resp : err),
+                true};
+    }
+    return {resp, false};
+}
+
+ToolResult tool_web_search(const Json& a) {
+    if (!web_search) {
+        return {"error: this host does not provide web search", true};
+    }
+    const std::string query = json_string(a, "query");
+    if (query.empty()) return {"error: missing query", true};
+
+    Json opts = Json::object();
+    const std::string provider = json_string(a, "provider");
+    if (!provider.empty()) opts.set("provider", Json(provider));
+    const long long max_results = json_int(a, "max_results", 0);
+    if (max_results > 0) opts.set("max_results", Json(max_results));
+
+    const std::string resp = web_search(query, opts.dump());
+    Json j;
+    std::string perr;
+    if (Json::parse(resp, j, &perr) && !j.get("ok").as_bool(false)) {
+        const std::string err = j.get("error").as_string();
+        return {"error: web search failed: " +
                     (err.empty() ? resp : err),
                 true};
     }
@@ -2438,8 +2595,8 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{}})"},
          {"archive_search", "Retrieve details compacted out of the context: search the RAG archive, or pass an archive_id (shown in compaction summaries) to read that archived transcript directly.",
           R"({"type":"object","properties":{"query":{"type":"string"},"archive_id":{"type":"string"},"session":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"},"all_sessions":{"type":"boolean"}}})"},
-         {"session_list", "List saved session logs (filenames + first user message).",
-          R"({"type":"object","properties":{}})"},
+         {"session_list", "List saved session logs (filenames + first user message + full path). Optional mode: mode name (tim_coder/tim_helper/assistant/news), 'current' (default) or 'all' (all modes).",
+          R"({"type":"object","properties":{"mode":{"type":"string"},"root":{"type":"string"}}})"},
          {"session_resume", "Resume an earlier session: restore its history and keep writing to its log. The project root is not changed automatically; the session's root is reported.",
           R"({"type":"object","properties":{"session":{"type":"string"}},"required":["session"]})"},
           {"session_new", "Start a new session: clear conversation history.",
@@ -2448,10 +2605,14 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"question":{"type":"string"}},"required":["question"]})"},
           {"terminal_log", "Read the tail of the llama-gui process terminal output (stdout/stderr captured since startup): startup logs, plugin messages, server errors. This is the HOST terminal, not the analyzed project's terminal - for project output use bash (it runs in the project root) or read the project's own log file. Optional max_chars (default 12000) and pattern (case-insensitive line filter).",
            R"({"type":"object","properties":{"max_chars":{"type":"integer"},"pattern":{"type":"string"}}})"},
+           {"metrics", "Usage metrics for a session: token spend (prompt/completion/total, per-session and cumulative), turns, last/peak prompt size, model context window usage, compaction counters. Optional mode: mode name (tim_coder/tim_helper/assistant/news), 'current' (default) or 'all'. Use mode=\"tim_coder\" to inspect the coder session from another mode.",
+            R"({"type":"object","properties":{"mode":{"type":"string"}}})"},
           {"todo", "Keep the plan of a multi-step task. Pass items (array of {text,status}, status: pending|in_progress|done) to set/update the whole checklist; omit items to read it; pass an empty array to clear it.",
            R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"text":{"type":"string"},"status":{"type":"string"}},"required":["text"]}}}})"},
           {"web_render", "Open a URL in the host's headless Chromium (JavaScript executes) and return the rendered page: text, optional structure, and the browser console messages (devtools-style errors/warnings). Use it instead of curl for JS-rendered pages or when you need console errors.",
            R"({"type":"object","properties":{"url":{"type":"string"},"include_text":{"type":"boolean"},"include_structure":{"type":"boolean"},"include_console":{"type":"boolean"},"keep_html":{"type":"boolean"},"timeout_ms":{"type":"integer"},"max_text_chars":{"type":"integer"}},"required":["url"]})"},
+          {"web_search", "Search the web via the host's configured search provider. Returns normalized results {title,url,snippet}.",
+            R"({"type":"object","properties":{"query":{"type":"string"},"provider":{"type":"string"},"max_results":{"type":"integer"}},"required":["query"]})"},
           {"browser", "Interactive headless Chromium session: open url and/or run actions, then return results, browser console, JS exceptions and network responses. actions: [{action:'goto',url},{action:'wait',ms},{action:'wait_load'},{action:'wait_for',selector,timeout_ms},{action:'click',selector},{action:'fill',selector,value},{action:'cookie',name,value,url},{action:'eval',expr},{action:'text'},{action:'html',selector?},{action:'screenshot',path?}]. Use it for logged-in UI checks and devtools-style debugging.",
            R"({"type":"object","properties":{"url":{"type":"string"},"actions":{"type":"array","items":{"type":"object"}},"timeout_ms":{"type":"integer"}}})"},
           {"generate_image", "Generate an image from a text prompt using the host's configured image model. Pass image (http(s) URL, data URL or local file path) to edit/reference an existing image; without image a new image is generated from scratch. When image is given, the prompt should describe the change, not re-describe the whole scene. The image is saved by the host and shown in the chat; returns the file path. Optional size (e.g. 1024x1024) and caption for the chat.",
@@ -2464,7 +2625,7 @@ std::vector<ToolSpec> tool_specs() {
            R"({"type":"object","properties":{"role":{"type":"string"},"preset":{"type":"string"},"task":{"type":"string"},"acceptance":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}},"test_command":{"type":"string"}},"required":["task"]})"},
           {"review_loop", "Run up to max_rounds (default 2, max 3) of review -> fix -> review. reviewer_role reviews; worker_role applies fixes. Returns JSON with final_verdict and rounds (each review/fix). Use for non-trivial changes; confirmations still apply per delegation/review.",
            R"({"type":"object","properties":{"worker_role":{"type":"string"},"worker_preset":{"type":"string"},"reviewer_role":{"type":"string"},"reviewer_preset":{"type":"string"},"task":{"type":"string"},"acceptance":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}},"test_command":{"type":"string"},"max_rounds":{"type":"integer"}},"required":["task"]})"},
-          {"switch_mode", "Switch to another agent mode. Ask the user first with ask_user, then call this to request the switch with their consent. mode must be a registered mode name (tim_coder, tim_helper, ...). reason explains why the switch is needed. Returns 'switched', 'declined by user', or 'unknown mode'.",
+          {"switch_mode", "Передать управление другому режиму агента (пользователь увидит смену названия в селекторе «режим» и подтвердит). Сначала спроси пользователя через ask_user, затем вызови этот инструмент. mode — имя зарегистрированного режима (tim_coder, tim_helper, ...). reason объясняет причину. Возвращает 'switched'/'declined by user'/'unknown mode'. Для внутренней подзадачи без смены режима используй delegate.",
            R"({"type":"object","properties":{"mode":{"type":"string"},"reason":{"type":"string"}},"required":["mode","reason"]})"},
           {"settings_get", "Read a model settings section. Returns JSON with current values and a confirm_token. Pass the token to settings_set to apply changes. Sections: model_loading, gpu, batch, chat, cache, rope, sampling.",\
            R"({"type":"object","properties":{"section":{"type":"string","enum":["model_loading","gpu","batch","chat","cache","rope","sampling","model_routing"]}},"required":["section"]})"},\
@@ -2605,8 +2766,10 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "session_new") r = tool_session_new(args, root);
     else if (name == "ask_user") r = tool_ask_user(args);
     else if (name == "terminal_log") r = tool_terminal_log(args);
+    else if (name == "metrics") r = tool_metrics(args);
     else if (name == "todo") r = tool_todo(args, root);
     else if (name == "web_render") r = tool_web_render(args);
+    else if (name == "web_search") r = tool_web_search(args);
     else if (name == "browser") r = tool_browser(args);
     else if (name == "generate_image") r = tool_generate_image(args, root);
     else if (name == "switch_mode") r = tool_switch_mode(args);
@@ -2638,7 +2801,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
 
 bool tool_is_read_only(const std::string& name) {
     return name == "read" || name == "list" || name == "glob" ||
-           name == "grep" || name == "terminal_log";
+           name == "grep" || name == "terminal_log" || name == "metrics";
 }
 
 } // namespace tim

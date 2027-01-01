@@ -133,6 +133,15 @@ typedef struct LlamaPluginAgentMode {
      * nullptr — считать, что агент не занят.
      */
     int (*is_busy)(LlamaPluginHost* host, void* user_data);
+    /*
+     * Текущая модель, которую использует агент прямо сейчас (роль/модель).
+     * Зовётся хостом из UI-потока для отображения в строке состояния.
+     * Плагин записывает в buf (до buf_size байт, с нулём в конце) имя
+     * модели/роли. nullptr — хост использует свою модель из настроек.
+     * Поле добавлено в КОНЕЦ ABI (append-only).
+     */
+    void (*get_current_model)(LlamaPluginHost* host, void* user_data,
+                              char* buf, size_t buf_size);
 } LlamaPluginAgentMode;
 
 /*
@@ -835,6 +844,13 @@ struct LlamaHostApi {
      * Старый хост поля не имеет; плагин проверяет offsetof.
      */
     char* (*model_roles_list)(LlamaPluginHost* host);
+
+    /* Web-поиск (append-only): единый host-мост к web_search_agent.
+     * Возвращает JSON: {ok, provider, query, count, results:[{title,url,snippet}]}.
+     * opts_json: {provider, engine, max_results, api_key, cx, base_url}.
+     * Старый хост поля не имеет; плагин проверяет offsetof. */
+    char* (*web_search)(LlamaPluginHost* host, const char* query,
+                        const char* opts_json);
 };
 
 /* Информация о плагине (возвращается ll_plugin_info, статична) */

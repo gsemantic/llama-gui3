@@ -33,6 +33,7 @@
 #include "conversation_manager.h"
 #include "settings_dialog.h"
 #include "cloud_services_dialog.h"
+#include "web_search_settings_dialog.h"
 #include "dialog_manager.h"
 #include "localization_manager.h"
 #include "language_selector.h"
@@ -332,6 +333,7 @@ private:
     std::unique_ptr<ConversationManager> conversation_manager_;
     std::unique_ptr<SettingsDialog> settings_dialog_;
     std::unique_ptr<CloudServicesDialog> cloud_services_dialog_;
+    std::unique_ptr<WebSearchSettingsDialog> web_search_settings_dialog_;
     std::unique_ptr<RagInterface> rag_interface_;
     std::unique_ptr<HeadlessBrowserPanel> headless_browser_panel_;
     std::unique_ptr<RagSettingsDialog> rag_settings_dialog_;
@@ -462,6 +464,7 @@ private:
     bool show_agents_ = false;  // Флаг показа окна Агентов
     bool show_settings_ = false;  // Флаг показа настроек
     bool show_cloud_services_ = false;  // Флаг показа облачных сервисов
+    bool show_web_search_settings_ = false;  // Флаг показа настроек web-поиска
     bool show_rag_settings_ = false;  // Флаг показа настроек RAG
     bool show_backup_manager_ = false;  // Флаг показа менеджера резервных копий
     bool show_grid_snapping_ = false;  // Флаг показа настроек сетки

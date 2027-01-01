@@ -8,6 +8,8 @@
 #include <sstream>
 #include <algorithm>
 #include <regex>
+#include <cstdlib>
+#include <fstream>
 
 namespace agents {
 
@@ -199,6 +201,40 @@ const char* WebSearchAgent::version() const {
     return "1.0.0";
 }
 
+static std::string read_dotenv_value(const std::string& path, const std::string& key) {
+    std::ifstream file(path);
+    if (!file.is_open()) return "";
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string k = line.substr(0, eq);
+        k.erase(0, k.find_first_not_of(" \\t\\r\\n"));
+        k.erase(k.find_last_not_of(" \\t\\r\\n") + 1);
+        if (k != key) continue;
+        std::string value = line.substr(eq + 1);
+        if (value.size() >= 2 &&
+            ((value.front() == '"' && value.back() == '"') ||
+             (value.front() == '\'' && value.back() == '\''))) {
+            value = value.substr(1, value.size() - 2);
+        }
+        value.erase(0, value.find_first_not_of(" \\t\\r\\n"));
+        value.erase(value.find_last_not_of(" \\t\\r\\n") + 1);
+        return value;
+    }
+    return "";
+}
+
+static std::string read_dotenv_key_any(const std::string& key) {
+    const char* candidates[] = { "profiles/.env", ".env" };
+    for (const char* path : candidates) {
+        std::string value = read_dotenv_value(path, key);
+        if (!value.empty()) return value;
+    }
+    return "";
+}
+
 bool WebSearchAgent::initialize(AgentContext* context) {
     if (!context) {
         return false;
@@ -218,9 +254,82 @@ bool WebSearchAgent::initialize(AgentContext* context) {
     if (config.contains("max_redirects")) {
         max_redirects_ = config["max_redirects"].get<int>();
     }
-    
-    context_->info(name(), "Initialized with timeout=" + 
-                   std::to_string(timeout_ms_) + "ms");
+    if (config.contains("default_provider")) {
+        default_provider_str_ = config["default_provider"].get<std::string>();
+    }
+    if (config.contains("max_results")) {
+        max_results_ = config["max_results"].get<int>();
+    }
+    if (config.contains("fallback_enabled")) {
+        fallback_enabled_ = config["fallback_enabled"].get<bool>();
+    }
+    if (config.contains("fallback_chain")) {
+        fallback_chain_ = config["fallback_chain"].get<std::vector<std::string>>();
+    }
+    if (config.contains("google_cse_api_key")) {
+        google_cse_api_key_ = config["google_cse_api_key"].get<std::string>();
+    }
+    if (config.contains("google_cse_cx")) {
+        google_cse_cx_ = config["google_cse_cx"].get<std::string>();
+    }
+    if (config.contains("brave_api_key")) {
+        brave_api_key_ = config["brave_api_key"].get<std::string>();
+    }
+    if (config.contains("bing_api_key")) {
+        bing_api_key_ = config["bing_api_key"].get<std::string>();
+    }
+    if (config.contains("serpapi_api_key")) {
+        serpapi_api_key_ = config["serpapi_api_key"].get<std::string>();
+    }
+    if (config.contains("yandex_api_key")) {
+        yandex_api_key_ = config["yandex_api_key"].get<std::string>();
+    }
+    if (config.contains("yandex_folder_id")) {
+        yandex_folder_id_ = config["yandex_folder_id"].get<std::string>();
+    }
+    if (config.contains("searxng_base_url")) {
+        searxng_base_url_ = config["searxng_base_url"].get<std::string>();
+    }
+
+    // Переменные окружения имеют приоритет над конфигом
+    auto env_or = [](const char* name, std::string& target) {
+        if (const char* v = std::getenv(name)) {
+            if (v[0] != '\0') target = v;
+        }
+    };
+    env_or("LLAMA_GUI_SEARCH_PROVIDER", default_provider_str_);
+    env_or("GOOGLE_CSE_API_KEY", google_cse_api_key_);
+    env_or("GOOGLE_CSE_CX", google_cse_cx_);
+    env_or("BRAVE_API_KEY", brave_api_key_);
+    env_or("BING_API_KEY", bing_api_key_);
+    env_or("SERPAPI_API_KEY", serpapi_api_key_);
+    env_or("YANDEX_API_KEY", yandex_api_key_);
+    env_or("YANDEX_FOLDER_ID", yandex_folder_id_);
+    env_or("SEARXNG_URL", searxng_base_url_);
+
+    // Дополнительно читаем ключи из profiles/.env (если переменные окружения не заданы)
+    auto dotenv_or = [&](const char* name, std::string& target) {
+        if (!target.empty()) return;
+        std::string value = read_dotenv_key_any(name);
+        if (!value.empty()) target = value;
+    };
+    dotenv_or("LLAMA_GUI_SEARCH_PROVIDER", default_provider_str_);
+    dotenv_or("GOOGLE_CSE_API_KEY", google_cse_api_key_);
+    dotenv_or("GOOGLE_CSE_CX", google_cse_cx_);
+    dotenv_or("BRAVE_API_KEY", brave_api_key_);
+    dotenv_or("BING_API_KEY", bing_api_key_);
+    dotenv_or("SERPAPI_API_KEY", serpapi_api_key_);
+    dotenv_or("YANDEX_API_KEY", yandex_api_key_);
+    dotenv_or("YANDEX_FOLDER_ID", yandex_folder_id_);
+    dotenv_or("SEARXNG_URL", searxng_base_url_);
+
+    if (fallback_chain_.empty()) {
+        fallback_chain_ = {"duckduckgo_instant", "yandex", "google_cse", "brave", "serpapi", "searxng"};
+    }
+
+    context_->info(name(), "Initialized with timeout=" +
+                   std::to_string(timeout_ms_) + "ms, default_provider=" +
+                   default_provider_str_);
     
     return true;
 }
@@ -357,14 +466,294 @@ AgentResult WebSearchAgent::handle_head(const AgentRequest& request) {
     return perform_request("HEAD", url, "", {}, timeout, user_agent_);
 }
 
+SearchProvider WebSearchAgent::resolve_provider(const std::string& name) const {
+    std::string v = name;
+    std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+    if (v == "duckduckgo" || v == "duckduckgo_html" || v == "ddg") return SearchProvider::DuckDuckGoHtml;
+    if (v == "duckduckgo_instant" || v == "ddg_instant") return SearchProvider::DuckDuckGoInstant;
+    if (v == "google" || v == "google_html") return SearchProvider::GoogleHtml;
+    if (v == "google_cse" || v == "google_api") return SearchProvider::GoogleCse;
+    if (v == "brave") return SearchProvider::Brave;
+    if (v == "bing") return SearchProvider::Bing;
+    if (v == "serpapi" || v == "serp") return SearchProvider::SerpApi;
+    if (v == "searxng" || v == "searx") return SearchProvider::Searxng;
+    if (v == "yandex") return SearchProvider::Yandex;
+    return SearchProvider::DuckDuckGoHtml;
+}
+
+std::string WebSearchAgent::provider_to_string(SearchProvider provider) const {
+    switch (provider) {
+        case SearchProvider::DuckDuckGoHtml: return "duckduckgo_html";
+        case SearchProvider::DuckDuckGoInstant: return "duckduckgo_instant";
+        case SearchProvider::GoogleHtml: return "google_html";
+        case SearchProvider::GoogleCse: return "google_cse";
+        case SearchProvider::Brave: return "brave";
+        case SearchProvider::Bing: return "bing";
+        case SearchProvider::SerpApi: return "serpapi";
+        case SearchProvider::Searxng: return "searxng";
+        case SearchProvider::Yandex: return "yandex";
+    }
+    return "unknown";
+}
+
+bool WebSearchAgent::provider_requires_key(SearchProvider provider) const {
+    switch (provider) {
+        case SearchProvider::GoogleCse:
+        case SearchProvider::Brave:
+        case SearchProvider::Bing:
+        case SearchProvider::SerpApi:
+        case SearchProvider::Yandex:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool WebSearchAgent::provider_has_key(SearchProvider provider) const {
+    switch (provider) {
+        case SearchProvider::GoogleCse:
+            return !google_cse_api_key_.empty() && !google_cse_cx_.empty();
+        case SearchProvider::Brave:
+            return !brave_api_key_.empty();
+        case SearchProvider::Bing:
+            return !bing_api_key_.empty();
+        case SearchProvider::SerpApi:
+            return !serpapi_api_key_.empty();
+        case SearchProvider::Yandex:
+            return !yandex_api_key_.empty();
+        case SearchProvider::Searxng:
+            return !searxng_base_url_.empty();
+        default:
+            return true;
+    }
+}
+
+std::string WebSearchAgent::build_search_url(SearchProvider provider,
+                                            const std::string& encoded_query,
+                                            int max_results) const {
+    switch (provider) {
+        case SearchProvider::DuckDuckGoHtml:
+            return "https://html.duckduckgo.com/html/?q=" + encoded_query;
+        case SearchProvider::DuckDuckGoInstant:
+            return "https://api.duckduckgo.com/?q=" + encoded_query + "&format=json&no_html=1&skip_disambig=1";
+        case SearchProvider::GoogleHtml:
+            return "https://www.google.com/search?q=" + encoded_query;
+        case SearchProvider::GoogleCse:
+            return "https://www.googleapis.com/customsearch/v1?key=" + google_cse_api_key_ +
+                   "&cx=" + google_cse_cx_ + "&q=" + encoded_query + "&num=" + std::to_string(max_results);
+        case SearchProvider::Brave:
+            return "https://api.search.brave.com/res/v1/web/search?q=" + encoded_query + "&count=" + std::to_string(max_results);
+        case SearchProvider::Bing:
+            return "https://api.bing.microsoft.com/v7.0/search?q=" + encoded_query + "&count=" + std::to_string(max_results);
+        case SearchProvider::SerpApi:
+            return "https://serpapi.com/search.json?engine=google&q=" + encoded_query + "&num=" + std::to_string(max_results) +
+                   "&api_key=" + serpapi_api_key_;
+        case SearchProvider::Searxng: {
+            std::string base = searxng_base_url_;
+            if (!base.empty() && base.back() == '/') base.pop_back();
+            return base + "/search?q=" + encoded_query + "&format=json&categories=general";
+        }
+        case SearchProvider::Yandex:
+            // Yandex Cloud Search API требует POST/JSON; оставляем как заглушку.
+            return "";
+    }
+    return "";
+}
+
+std::vector<std::string> WebSearchAgent::build_search_headers(SearchProvider provider) const {
+    std::vector<std::string> headers;
+    switch (provider) {
+        case SearchProvider::Brave:
+            headers.push_back("X-Subscription-Token: " + brave_api_key_);
+            headers.push_back("Accept: application/json");
+            break;
+        case SearchProvider::Bing:
+            headers.push_back("Ocp-Apim-Subscription-Key: " + bing_api_key_);
+            headers.push_back("Accept: application/json");
+            break;
+        case SearchProvider::GoogleCse:
+        case SearchProvider::SerpApi:
+        case SearchProvider::DuckDuckGoInstant:
+        case SearchProvider::Searxng:
+            headers.push_back("Accept: application/json");
+            break;
+        default:
+            break;
+    }
+    return headers;
+}
+
+nlohmann::json WebSearchAgent::parse_search_response(SearchProvider provider,
+                                                    const std::string& body) const {
+    nlohmann::json results = nlohmann::json::array();
+    try {
+        if (provider == SearchProvider::DuckDuckGoHtml) {
+            return parse_duckduckgo_html(body);
+        }
+        if (provider == SearchProvider::GoogleHtml) {
+            return parse_google_html(body);
+        }
+
+        auto j = nlohmann::json::parse(body);
+
+        if (provider == SearchProvider::DuckDuckGoInstant) {
+            if (j.contains("AbstractText") && !j["AbstractText"].get<std::string>().empty()) {
+                nlohmann::json item;
+                item["title"] = j.value("Heading", "");
+                item["url"] = j.value("AbstractURL", "");
+                item["snippet"] = j.value("AbstractText", "");
+                if (!item["url"].get<std::string>().empty()) results.push_back(item);
+            }
+            if (j.contains("Results") && j["Results"].is_array()) {
+                for (const auto& r : j["Results"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("Text", "");
+                    item["url"] = r.value("FirstURL", "");
+                    item["snippet"] = r.value("Text", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            if (j.contains("RelatedTopics") && j["RelatedTopics"].is_array()) {
+                for (const auto& r : j["RelatedTopics"]) {
+                    if (!r.contains("FirstURL")) continue;
+                    nlohmann::json item;
+                    item["title"] = r.value("Text", "");
+                    item["url"] = r.value("FirstURL", "");
+                    item["snippet"] = r.value("Text", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        if (provider == SearchProvider::GoogleCse) {
+            if (j.contains("items") && j["items"].is_array()) {
+                for (const auto& r : j["items"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("title", "");
+                    item["url"] = r.value("link", "");
+                    item["snippet"] = r.value("snippet", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        if (provider == SearchProvider::Brave) {
+            if (j.contains("web") && j["web"].contains("results") && j["web"]["results"].is_array()) {
+                for (const auto& r : j["web"]["results"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("title", "");
+                    item["url"] = r.value("url", "");
+                    item["snippet"] = r.value("description", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        if (provider == SearchProvider::Bing) {
+            if (j.contains("webPages") && j["webPages"].contains("value") && j["webPages"]["value"].is_array()) {
+                for (const auto& r : j["webPages"]["value"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("name", "");
+                    item["url"] = r.value("url", "");
+                    item["snippet"] = r.value("snippet", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        if (provider == SearchProvider::SerpApi) {
+            if (j.contains("organic_results") && j["organic_results"].is_array()) {
+                for (const auto& r : j["organic_results"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("title", "");
+                    item["url"] = r.value("link", "");
+                    item["snippet"] = r.value("snippet", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        if (provider == SearchProvider::Searxng) {
+            if (j.contains("results") && j["results"].is_array()) {
+                for (const auto& r : j["results"]) {
+                    nlohmann::json item;
+                    item["title"] = r.value("title", "");
+                    item["url"] = r.value("url", "");
+                    item["snippet"] = r.value("content", "");
+                    if (!item["url"].get<std::string>().empty()) results.push_back(item);
+                }
+            }
+            return results;
+        }
+
+        // Yandex: формат ответа зависит от API; пока не реализован.
+        return results;
+    } catch (...) {
+        return results;
+    }
+}
+
+AgentResult WebSearchAgent::execute_search_provider(SearchProvider provider,
+                                                  const std::string& query,
+                                                  const std::string& encoded_query,
+                                                  int max_results) {
+    if (provider_requires_key(provider) && !provider_has_key(provider)) {
+        if (provider == SearchProvider::Yandex) {
+            return AgentResult::error("Yandex provider is not fully implemented yet");
+        }
+        if (provider == SearchProvider::Searxng) {
+            return AgentResult::error("SearxNG base URL is not configured");
+        }
+        return AgentResult::error("Missing API key for " + provider_to_string(provider));
+    }
+
+    if (provider == SearchProvider::Yandex) {
+        return AgentResult::error("Yandex provider is not fully implemented yet");
+    }
+
+    std::string url = build_search_url(provider, encoded_query, max_results);
+    if (url.empty()) {
+        return AgentResult::error("Empty search URL for " + provider_to_string(provider));
+    }
+
+    auto headers = build_search_headers(provider);
+    auto raw_result = perform_request("GET", url, "", headers, timeout_ms_, user_agent_);
+
+    if (!raw_result.is_ok()) {
+        return raw_result;
+    }
+
+    int status = raw_result.get<int>("status_code", 0);
+    if (status < 200 || status >= 300) {
+        return AgentResult::error("HTTP " + std::to_string(status) + " from " + provider_to_string(provider));
+    }
+
+    auto body = raw_result.get<std::string>("body", "");
+    nlohmann::json parsed = parse_search_response(provider, body);
+
+    return AgentResult(AgentStatus::OK,
+                       "Found " + std::to_string(parsed.size()) + " results")
+            .with("results", parsed)
+            .with("count", (int)parsed.size())
+            .with("query", query)
+            .with("provider", provider_to_string(provider))
+            .with("engine", provider_to_string(provider));
+}
+
 AgentResult WebSearchAgent::handle_search(const AgentRequest& request) {
     std::string query = request.query();
-    std::string engine = request.get_param<std::string>("engine", "duckduckgo");
-    
     if (query.empty()) {
         return AgentResult::error("Query is empty");
     }
-    
+
+    int max_results = request.get_param<int>("max_results", max_results_);
+    if (max_results <= 0) max_results = max_results_;
+
     // URL-encoding запроса
     std::string encoded_query;
     for (char c : query) {
@@ -378,42 +767,51 @@ AgentResult WebSearchAgent::handle_search(const AgentRequest& request) {
             encoded_query += hex;
         }
     }
-    
-    std::string url;
-    if (engine == "duckduckgo") {
-        url = "https://html.duckduckgo.com/html/?q=" + encoded_query;
-    } else if (engine == "google") {
-        url = "https://www.google.com/search?q=" + encoded_query;
-    } else {
-        return AgentResult::error("Unknown search engine: " + engine);
+
+    std::string requested = request.get_param<std::string>("provider", "");
+    if (requested.empty()) {
+        requested = request.get_param<std::string>("engine", "");
     }
-    
+    if (requested.empty()) {
+        requested = default_provider_str_;
+    }
+
+    SearchProvider primary = resolve_provider(requested);
     if (context_) {
-        context_->info(name(), "Searching with " + engine + ": " + query);
+        context_->info(name(), "Searching with " + provider_to_string(primary) + ": " + query);
     }
-    
-    auto raw_result = perform_request("GET", url, "", {}, timeout_ms_, user_agent_);
-    
-    // Parse HTML into structured results
-    if (raw_result.is_ok()) {
-        auto html = raw_result.get<std::string>("body", "");
-        nlohmann::json parsed;
-        
-        if (engine == "duckduckgo") {
-            parsed = parse_duckduckgo_html(html);
-        } else if (engine == "google") {
-            parsed = parse_google_html(html);
+
+    // Основной провайдер
+    AgentResult result = execute_search_provider(primary, query, encoded_query, max_results);
+    if (result.is_ok()) {
+        auto results = result.get<nlohmann::json>("results", nlohmann::json::array());
+        if (!results.empty()) {
+            return result;
         }
-        
-        return AgentResult(AgentStatus::OK,
-                           "Found " + std::to_string(parsed.size()) + " results")
-                .with("results", parsed)
-                .with("count", (int)parsed.size())
-                .with("query", query)
-                .with("engine", engine);
     }
-    
-    return raw_result;
+
+    // Fallback, если включён и результат пустой/ошибка
+    if (fallback_enabled_) {
+        for (const auto& fb_name : fallback_chain_) {
+            SearchProvider fb = resolve_provider(fb_name);
+            if (fb == primary) continue;
+            if (provider_requires_key(fb) && !provider_has_key(fb)) continue;
+
+            if (context_) {
+                context_->info(name(), "Fallback to " + provider_to_string(fb) + ": " + query);
+            }
+            AgentResult fb_result = execute_search_provider(fb, query, encoded_query, max_results);
+            if (fb_result.is_ok()) {
+                auto fb_results = fb_result.get<nlohmann::json>("results", nlohmann::json::array());
+                if (!fb_results.empty()) {
+                    return fb_result;
+                }
+            }
+        }
+    }
+
+    // Если ничего не нашли, вернуть последний результат/ошибку
+    return result;
 }
 
 // ============================================================================

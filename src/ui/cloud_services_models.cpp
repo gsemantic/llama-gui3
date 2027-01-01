@@ -930,18 +930,21 @@ void CloudServicesDialog::render_registry_roles() {
             int ms = role.agent.max_steps;
             if (ImGui::InputInt("Max steps##rr_ms", &ms)) {
                 if (ms < 0) ms = 0;
+                if (ms > 200) ms = 200;
                 role.agent.max_steps = ms;
                 changed = true;
             }
             int md = role.agent.max_depth;
             if (ImGui::InputInt("Max depth##rr_md", &md)) {
                 if (md < 1) md = 1;
+                if (md > 10) md = 10;
                 role.agent.max_depth = md;
                 changed = true;
             }
             int mdpt = role.agent.max_delegations_per_turn;
             if (ImGui::InputInt("Max delegations/turn##rr_mdpt", &mdpt)) {
-                if (mdpt < 1) mdpt = 1;
+                if (mdpt < 0) mdpt = 0;
+                if (mdpt > 20) mdpt = 20;
                 role.agent.max_delegations_per_turn = mdpt;
                 changed = true;
             }

@@ -296,6 +296,12 @@ struct ChatSettings {
 
     bool stop_on_newline = false;
 
+    // Handoff (передача управления агент-режимам) из Normal-чата.
+    bool auto_confirm_handoff = true;
+    // Передавать изображения агенту при handoff (только если его модель
+    // мультимодальная). По умолчанию выключено — агент получает текстовый
+    // контекст и пути к файлам.
+    bool handoff_pass_images = false;
     // Additional llama.cpp parameters
     int threads = 4; // CPU threads
     int n_ctx = 4096; // Context size

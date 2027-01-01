@@ -180,7 +180,7 @@ cfg_.log("user_message: " + user_message);
     bool dirty_since_check = false;
     bool verify_nudged = false;
     int incomplete_nudges = 0;
-    // Сколько шагов подряд модель вызывает только read-only инструменты
+    int empty_answer_nudges = 0;    // Сколько шагов подряд модель вызывает только read-only инструменты
     // (grep/read/glob/list без write/edit/bash).
     int read_only_streak = 0;
     int read_only_nudges = 0;
@@ -668,6 +668,23 @@ cfg_.log("user_message: " + user_message);
             if (!last_text.empty()) {
                 if (cfg_.log) cfg_.log("FINAL (last text): " + last_text);
                 return with_carried(last_text);
+            }
+            // Модель иногда возвращает пустой ответ после успешного вызова
+            // инструментов (например, из-за большого контекста). Один раз
+            // просим дать краткий итог, прежде чем отдавать детерминированный
+            // отчёт.
+            if (tool_calls_total > 0 && empty_answer_nudges < 1 &&
+                step < max_steps) {
+                ++empty_answer_nudges;
+                if (cfg_.log) cfg_.log("nudge: empty answer after tools, asking for final summary");
+                Json n = Json::object();
+                n.set("role", Json(std::string("user")));
+                n.set("content", Json(std::string(
+                    "Ты вызвал инструменты, но не дал итоговый ответ. "
+                    "Дай краткий итог пользователю обычным текстом: что "
+                    "проверено и что изменено. Не вызывай инструменты.")));
+                messages.push_back(n);
+                continue;
             }
             const std::string report = final_report();
             if (cfg_.log) cfg_.log("RETURN final_report (empty answer)");
