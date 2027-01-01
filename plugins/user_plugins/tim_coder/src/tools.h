@@ -46,6 +46,9 @@ extern std::function<std::string(const std::string& scope,
     rag_index_document_ex;
 extern std::function<std::string(const std::string& scope)> rag_scope_info;
 extern std::function<int(const std::string& scope)> rag_scope_clear;
+extern std::function<std::string(const std::string& scope,
+                                const std::string& path)>
+    rag_scope_remove_document;
 extern std::function<bool(const std::string& path)> rag_process_document;
 
 // Headless-браузер хоста (Chromium): рендер URL с исполнением JS, текст,

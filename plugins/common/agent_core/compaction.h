@@ -110,4 +110,9 @@ std::string archive_session_dir(const std::string& session_id);
 // Относительный путь сессии для path_filter RAG-поиска.
 std::string archive_session_rel(const std::string& session_id);
 
+// Удалить архив сессии: файлы каталога + их чанки в RAG-индексе (по путям).
+// Возвращает число удалённых файлов. На старом хосте (нет
+// rag_scope_remove_document) файлы всё равно удаляются, индекс — нет.
+int clear_session_archive(const std::string& session_id);
+
 } // namespace AGENT_NS

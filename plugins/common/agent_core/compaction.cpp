@@ -548,4 +548,31 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
     return stats;
 }
 
+int clear_session_archive(const std::string& sid_in) {
+    const std::string sid = sid_in.empty() ? session_id : sid_in;
+    if (sid.empty()) return 0;
+
+    fs::path dir = archive_session_dir(sid);
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return 0;
+
+    // RAG: убираем каждый файл по пути (идемпотентно). На старом хосте
+    // rag_scope_remove_document пуст — файлы всё равно удалятся ниже.
+    if (rag_scope_remove_document) {
+        for (auto& e : fs::directory_iterator(dir, ec)) {
+            if (!e.is_regular_file()) continue;
+            std::string abs = fs::absolute(e.path(), ec).string();
+            if (abs.empty() || ec) abs = e.path().string();
+            if (!abs.empty()) {
+                std::string resp = rag_scope_remove_document(kArchiveScope, abs);
+                (void)resp;
+            }
+        }
+    }
+
+    int removed = static_cast<int>(fs::remove_all(dir, ec));
+    if (removed < 0) removed = 0;
+    return removed;
+}
+
 } // namespace AGENT_NS

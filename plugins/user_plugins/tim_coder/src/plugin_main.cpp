@@ -1480,6 +1480,16 @@ LLAMA_PLUGIN_EXPORT int ll_plugin_init(LlamaPluginHost* host,
         tim::rag_scope_clear = [host, api](const std::string& scope) -> int {
             return api->rag_scope_clear(host, scope.c_str());
         };
+    if (api->rag_scope_remove_document)
+        tim::rag_scope_remove_document =
+            [host, api](const std::string& scope,
+                        const std::string& path) -> std::string {
+                char* p = api->rag_scope_remove_document(host, scope.c_str(),
+                                                        path.c_str());
+                std::string s = p ? p : "";
+                if (p && api->free_string) api->free_string(host, p);
+                return s;
+            };
     if (api->rag_process_document)
         tim::rag_process_document = [host, api](const std::string& path) -> bool {
             return api->rag_process_document(host, path.c_str()) == 1;

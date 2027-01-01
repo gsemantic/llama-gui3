@@ -35,6 +35,8 @@ std::function<std::string(const std::string&, const std::string&,
     rag_index_document_ex;
 std::function<std::string(const std::string&)> rag_scope_info;
 std::function<int(const std::string&)> rag_scope_clear;
+std::function<std::string(const std::string&, const std::string&)>
+    rag_scope_remove_document;
 std::function<bool(const std::string&)> rag_process_document;
 std::function<std::string(const std::string&, const std::string&)> site_parse;
 std::function<std::string(const std::string&, const std::string&)> web_search;
@@ -1672,8 +1674,25 @@ int clear_saved_sessions(bool clear_memory) {
         }
     }
 
-    // Архив сжатого контекста (файлы по каталогам сессий).
-    removed += static_cast<int>(fs::remove_all(archive_root(), ec));
+    // Архив сжатого контекста: чистим по каталогам сессий (по session_id),
+    // а не сносим весь корень одним махом — так каждый архив аккуратно
+    // убирается вместе со своими RAG-чанками.
+    {
+        const fs::path aroot = archive_root();
+        std::error_code aec;
+        if (fs::is_directory(aroot, aec)) {
+            for (auto& e : fs::directory_iterator(aroot, aec)) {
+                if (!e.is_directory()) continue;
+                const std::string sid = e.path().filename().string();
+                removed += tim::clear_session_archive(sid);
+            }
+        }
+        // На старом хосте (нет rag_scope_remove_document) файлы уже ушли,
+        // но индекс остался — добиваем весь скоуп, если можем.
+        if (!rag_scope_remove_document && rag_scope_clear) {
+            rag_scope_clear(kArchiveScope);
+        }
+    }
 
     // План задачи относится к текущей работе — сбрасываем вместе с сессиями.
     {
@@ -1704,7 +1723,11 @@ int clear_saved_sessions(bool clear_memory) {
     // списка сессий» выглядит как «агент поглупел».
     if (rag_scope_clear) {
         if (clear_memory) rag_scope_clear(kMemoryScope);
-        rag_scope_clear(kArchiveScope);
+        // Архив уже очищен по путям (clear_session_archive), если доступен
+        // rag_scope_remove_document. Иначе — добиваем весь скоуп.
+        if (!rag_scope_remove_document) {
+            rag_scope_clear(kArchiveScope);
+        }
     }
     return removed;
 }
@@ -1736,6 +1759,24 @@ static bool read_archive_by_id(const std::string& archive_id, std::string* out) 
         }
     }
     return false;
+}
+
+ToolResult tool_archive_clear(const Json& a, const std::string& root) {
+    (void)root;
+    std::string sid = json_string(a, "session");
+    if (sid.empty()) sid = session_id;
+    if (sid.empty()) sid = "default";
+
+    int removed = tim::clear_session_archive(sid);
+
+    std::ostringstream os;
+    os << "[archive cleared: " << removed << " files removed for session "
+       << sid << "]";
+    if (!rag_scope_remove_document) {
+        os << "\n[RAG index not touched: rag_scope_remove_document unavailable; "
+              "files removed only]";
+    }
+    return {os.str(), false};
 }
 
 ToolResult tool_archive_search(const Json& a, const std::string& root) {
@@ -2593,6 +2634,8 @@ std::vector<ToolSpec> tool_specs() {
           R"({"type":"object","properties":{}})"},
          {"archive_search", "Retrieve details compacted out of the context: search the RAG archive, or pass an archive_id (shown in compaction summaries) to read that archived transcript directly.",
           R"({"type":"object","properties":{"query":{"type":"string"},"archive_id":{"type":"string"},"session":{"type":"string"},"k":{"type":"integer"},"path_filter":{"type":"string"},"all_sessions":{"type":"boolean"}}})"},
+          {"archive_clear", "Clear the context archive (compacted transcripts) for a session: remove its files and their RAG chunks. Defaults to the current session.",
+           R"({"type":"object","properties":{"session":{"type":"string"}}})"},
          {"session_list", "List saved session logs (filenames + first user message + full path). Optional mode: mode name (tim_coder/tim_helper/assistant/news), 'current' (default) or 'all' (all modes).",
           R"({"type":"object","properties":{"mode":{"type":"string"},"root":{"type":"string"}}})"},
          {"session_resume", "Resume an earlier session: restore its history and keep writing to its log. The project root is not changed automatically; the session's root is reported.",
@@ -2759,6 +2802,7 @@ ToolResult execute_tool(const std::string& name, const Json& args,
     else if (name == "memory_search") r = tool_memory_search(args, root);
     else if (name == "memory_index") r = tool_memory_index(args, root);
     else if (name == "archive_search") r = tool_archive_search(args, root);
+    else if (name == "archive_clear") r = tool_archive_clear(args, root);
     else if (name == "session_list") r = tool_session_list(args, root);
     else if (name == "session_resume") r = tool_session_resume(args, root);
     else if (name == "session_new") r = tool_session_new(args, root);
