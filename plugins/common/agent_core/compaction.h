@@ -55,8 +55,8 @@ struct CompactConfig {
     // пишется под data_dir, но в индекс не попадает).
     bool archive = true;
     // Запасные пороги для случая, когда окно модели неизвестно.
-    long long fallback_trigger_chars = 120000;
-    long long fallback_keep_chars = 40000;
+    long long fallback_trigger_chars = 80000;
+    long long fallback_keep_chars = 26666;
 };
 
 struct CompactStats {
@@ -69,6 +69,7 @@ struct CompactStats {
     bool pruned_tool_results = false;
     bool summarized = false;
     int archived_messages = 0;
+    int pruned_tool_results_count = 0;
     long long tokens_before = 0;
     long long tokens_after = 0;
     std::string archive_id;

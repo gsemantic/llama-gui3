@@ -553,6 +553,13 @@ void read_model_limits(long long* context, long long* max_output,
             }
         }
     }
+
+    // Жадность провайдера: паспортное окно часто завышено. Урезаем на 20%,
+    // чтобы compaction срабатывал раньше реального предела.
+    if (context && *context > 0) {
+        *context = static_cast<long long>(*context * 0.8);
+        if (*context < 1000) *context = 1000;
+    }
 }
 
 std::string resolve_skills_dir() {
@@ -1099,8 +1106,8 @@ char* run_agent_turn(LlamaPluginHost* host, const char* user_message,
     // Сжатие контекста: лимиты модели + пользовательские настройки.
     cfg.compact_enabled =
         profile.compact && get_setting_bool("tim_coder.compact_enabled", true);
-    cfg.compact_threshold = get_setting_double("tim_coder.compact_threshold", 0.75);
-    cfg.compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
+    cfg.compact_threshold = get_setting_double("tim_coder.compact_threshold", 0.6);
+    cfg.compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 2);
     long long ctx_window = 0, max_output = 0;
     read_model_limits(&ctx_window, &max_output, cfg.model_role);
     if (ctx_window <= 0) {
@@ -2070,10 +2077,10 @@ LLAMA_PLUGIN_EXPORT void ll_plugin_render(void) {
         }
         compact_enabled = get_setting_bool("tim_coder.compact_enabled", true);
         compact_threshold = static_cast<float>(
-            get_setting_double("tim_coder.compact_threshold", 0.75));
+            get_setting_double("tim_coder.compact_threshold", 0.6));
         if (compact_threshold < 0.1f) compact_threshold = 0.1f;
         if (compact_threshold > 0.99f) compact_threshold = 0.99f;
-        compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 4);
+        compact_keep_turns = get_setting_int("tim_coder.compact_keep_turns", 2);
         if (compact_keep_turns < 1) compact_keep_turns = 1;
         if (compact_keep_turns > 20) compact_keep_turns = 20;
         compact_context_window = get_setting_int("tim_coder.context_window", 0);

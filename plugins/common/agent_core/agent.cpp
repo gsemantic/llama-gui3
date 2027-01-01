@@ -237,31 +237,45 @@ cfg_.log("user_message: " + user_message);
         // Сжатие до запроса: сначала архив/сводка старой части, затем —
         // если всё ещё тесно — архив старых tool-результатов.
         if (cfg_.compact_enabled) {
-            CompactConfig cc;
-            cc.context_tokens = cfg_.context_window;
-            cc.max_output_tokens = cfg_.max_output_tokens;
-            cc.overhead_tokens = tools_tokens;
-            cc.threshold = cfg_.compact_threshold;
-            cc.keep_recent_turns = cfg_.compact_keep_turns;
-            cc.enabled = true;
-            const CompactStats st = compact_messages(messages, system_prompt, cc);
-            if (st.changed) {
-                if (cfg_.log) {
-                    cfg_.log("compaction: " +
-                             std::to_string(st.tokens_before) + " -> " +
-                             std::to_string(st.tokens_after) + " tokens, archived=" +
-                             std::to_string(st.archived_messages) +
-                             (st.effective ? ", effective" : ", still above trigger") +
-                             (st.archive_id.empty() ? std::string() :
-                              ", id=" + st.archive_id));
+            static size_t last_failed_compact_size = 0;
+            const size_t cur_size = messages.dump().size();
+            const bool skip_compact =
+                (last_failed_compact_size != 0 &&
+                 last_failed_compact_size == cur_size);
+            if (skip_compact) {
+                if (cfg_.log)
+                    cfg_.log("compaction skipped: no progress on identical input");
+            } else {
+                CompactConfig cc;
+                cc.context_tokens = cfg_.context_window;
+                cc.max_output_tokens = cfg_.max_output_tokens;
+                cc.overhead_tokens = tools_tokens;
+                cc.threshold = cfg_.compact_threshold;
+                cc.keep_recent_turns = cfg_.compact_keep_turns;
+                cc.enabled = true;
+                const CompactStats st = compact_messages(messages, system_prompt, cc);
+                if (st.changed) {
+                    last_failed_compact_size = 0;
+                    if (cfg_.log) {
+                        cfg_.log("compaction: " +
+                                 std::to_string(st.tokens_before) + " -> " +
+                                 std::to_string(st.tokens_after) + " tokens, archived=" +
+                                 std::to_string(st.archived_messages) +
+                                 ", pruned_tools=" +
+                                 std::to_string(st.pruned_tool_results_count) +
+                                 (st.effective ? ", effective" : ", still above trigger") +
+                                 (st.archive_id.empty() ? std::string() :
+                                  ", id=" + st.archive_id));
+                    }
+                } else if (st.attempted && cfg_.log) {
+                    cfg_.log("compaction attempted but nothing to compact safely: " +
+                             std::to_string(st.tokens_before) + " tokens");
+                    last_failed_compact_size = cur_size;
                 }
-            } else if (st.attempted && cfg_.log) {
-                cfg_.log("compaction attempted but nothing to compact safely: " +
-                         std::to_string(st.tokens_before) + " tokens");
+                // Считаем и неудачные попытки: иначе видно только успех, а
+                // повторная работа на каждом шаге остаётся незамеченной.
+                if (st.attempted && cfg_.on_compaction) cfg_.on_compaction(st);
             }
-            // Считаем и неудачные попытки: иначе видно только успех, а
-            // повторная работа на каждом шаге остаётся незамеченной.
-            if (st.attempted && cfg_.on_compaction) cfg_.on_compaction(st);
         }
         std::string request_json = tools_enabled ? full_tools : std::string("{}");
         if (require_tool_next && tools_enabled) {

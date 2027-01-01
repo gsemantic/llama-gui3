@@ -405,6 +405,8 @@ std::string archive_text(const std::string& text, const std::string& kind,
         if (!text.empty() && text.back() != '\n') f << "\n";
     }
 
+    if (!f || f.fail()) return "";
+
     if (archive_indexed && rag_index_document_ex && f) {
         std::error_code abs_ec;
         std::string abs = fs::absolute(path, abs_ec).string();
@@ -532,6 +534,7 @@ CompactStats compact_messages(Json& messages, const std::string& system_prompt,
                 repl += "\n[full output is in the archive; use archive_search]";
             m.set("content", Json(repl));
             stats.pruned_tool_results = true;
+            stats.pruned_tool_results_count++;
             stats.changed = true;
             used = history_tokens(messages, system_prompt, cfg);
         }

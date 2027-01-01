@@ -8,6 +8,7 @@
 #include <fnmatch.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <memory>
@@ -1789,7 +1790,8 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
     if (!archive_id.empty()) {
         std::string text;
         if (!read_archive_by_id(archive_id, &text)) {
-            return {"error: archive not found: " + archive_id, true};
+            return {"error: archive not found: " + archive_id +
+                    " (possibly cleared or expired)", true};
         }
         constexpr size_t kMaxArchiveChars = 30000;
         if (text.size() > kMaxArchiveChars) {
@@ -1799,14 +1801,74 @@ ToolResult tool_archive_search(const Json& a, const std::string& root) {
         return {text, false};
     }
 
-    if (!rag_search_ex) {
-        return {"error: RAG search is not available; pass archive_id to read "
-                "an archived file directly",
-                true};
-    }
     const std::string query = json_string(a, "query");
     if (query.empty()) {
         return {"error: missing query (or pass archive_id)", true};
+    }
+
+    if (!rag_search_ex) {
+        // Fallback без RAG: линейный поиск по файлам архива.
+        const std::string session = json_string(a, "session");
+        const bool all_sessions = a.get("all_sessions").as_bool(false);
+        std::vector<fs::path> roots;
+        if (all_sessions) {
+            roots.push_back(archive_root());
+        } else {
+            const std::string sid = !session.empty() ? session : session_id;
+            if (!sid.empty() && sid != "default")
+                roots.push_back(archive_session_dir(sid));
+            else
+                roots.push_back(archive_root());
+        }
+        int k = static_cast<int>(json_int(a, "k", 6));
+        if (k <= 0) k = 6;
+        if (k > 20) k = 20;
+
+        // case-insensitive поиск
+        std::string q = query;
+        std::transform(q.begin(), q.end(), q.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+
+        std::ostringstream os;
+        int hits = 0;
+        for (const auto& rootp : roots) {
+            std::error_code ec;
+            if (!fs::exists(rootp, ec)) continue;
+            // рекурсивный обход
+            for (auto it = fs::recursive_directory_iterator(rootp, ec);
+                 it != fs::recursive_directory_iterator(); ++it) {
+                if (ec) break;
+                if (!it->is_regular_file()) continue;
+                if (it->path().extension() != ".txt") continue;
+                std::string content = read_file(it->path().string(), nullptr);
+                if (content.empty()) continue;
+                std::string lower = content;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                               [](unsigned char c) { return std::tolower(c); });
+                size_t pos = lower.find(q);
+                if (pos == std::string::npos) continue;
+                // номер строки
+                int line = 1;
+                for (size_t i = 0; i < pos && i < content.size(); ++i)
+                    if (content[i] == '\n') ++line;
+                // snippet
+                size_t start = pos > 120 ? pos - 120 : 0;
+                size_t end = std::min(content.size(), pos + query.size() + 120);
+                std::string snippet = content.substr(start, end - start);
+                // заменить переводы строк на пробелы
+                for (char& c : snippet)
+                    if (c == '\n' || c == '\r') c = ' ';
+                if (hits > 0) os << "\n---\n";
+                os << it->path().string() << ":" << line << "\n" << snippet;
+                ++hits;
+                if (hits >= k) break;
+            }
+            if (hits >= k) break;
+        }
+        if (hits == 0) return {"no archive results (linear fallback)", false};
+        return {"[archive hits (linear): " + std::to_string(hits) + "]" +
+                    os.str(),
+                false};
     }
 
     int k = static_cast<int>(json_int(a, "k", 6));
