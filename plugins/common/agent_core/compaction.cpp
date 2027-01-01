@@ -4,10 +4,10 @@
 #include "tools.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -20,8 +20,6 @@ const char* kArchiveScope = AGENT_ARCHIVE_SCOPE;
 
 namespace {
 
-std::atomic<long long> g_archive_seq{0};
-
 std::string safe_component(const std::string& s) {
     std::string out;
     out.reserve(s.size());
@@ -32,16 +30,6 @@ std::string safe_component(const std::string& s) {
     }
     if (out.empty()) out = "default";
     return out;
-}
-
-std::string now_stamp() {
-    auto now = std::chrono::system_clock::now();
-    std::time_t t = std::chrono::system_clock::to_time_t(now);
-    std::tm tm{};
-    localtime_r(&t, &tm);
-    std::ostringstream os;
-    os << std::put_time(&tm, "%Y%m%d_%H%M%S");
-    return os.str();
 }
 
 std::string now_iso() {
@@ -390,17 +378,20 @@ std::string archive_text(const std::string& text, const std::string& kind,
     if (archive_indexed) *archive_indexed = false;
 
     const std::string sid = session_id.empty() ? "default" : session_id;
-    const std::string stamp = now_stamp();
-    const long long seq = g_archive_seq.fetch_add(1);
-    const std::string archive_id =
-        safe_component(sid) + ":" + stamp + "-" + std::to_string(seq);
+    // Детерминированный ключ по содержимому: одинаковый текст не создаёт
+    // новый файл и не дублирует чанки в RAG-индексе (R1.6 хоста работает
+    // по пути). Это и есть дедуп архива (A1.2).
+    std::ostringstream hss;
+    hss << std::hex << std::hash<std::string>{}(text);
+    const std::string hashhex = hss.str();
+
+    const std::string archive_id = safe_component(sid) + ":" + hashhex;
 
     fs::path dir = archive_session_dir(sid);
     std::error_code ec;
     fs::create_directories(dir, ec);
 
-    fs::path path = dir / (safe_component(kind) + "_" + stamp + "_" +
-                           std::to_string(seq) + ".txt");
+    fs::path path = dir / (safe_component(kind) + "_" + hashhex + ".txt");
     std::ofstream f(path, std::ios::binary | std::ios::trunc);
     if (f) {
         f << "# agent archive\n";

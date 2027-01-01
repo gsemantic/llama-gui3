@@ -1711,23 +1711,21 @@ int clear_saved_sessions(bool clear_memory) {
 
 // --- Архив контекста (результат сжатия) ---
 
-// Найти файл архива по локатору "<session>:<stamp>-<seq>". Локатор не
-// зависит от kind, поэтому поиск идёт по суффиксу имени файла.
+// Найти файл архива по локатору "<session>:<hash>". Имя файла ключуется
+// хэшем содержимого (compaction.cpp), поэтому поиск идёт по суффиксу
+// "_<hash>.txt" — независимо от kind.
 static bool read_archive_by_id(const std::string& archive_id, std::string* out) {
     if (out == nullptr) return false;
     const size_t colon = archive_id.find(':');
     if (colon == std::string::npos) return false;
     const std::string sid = archive_id.substr(0, colon);
-    const std::string rest = archive_id.substr(colon + 1);
-    const size_t dash = rest.rfind('-');
-    if (dash == std::string::npos) return false;
-    const std::string stamp = rest.substr(0, dash);
-    const std::string seq = rest.substr(dash + 1);
+    const std::string hashhex = archive_id.substr(colon + 1);
+    if (hashhex.empty()) return false;
 
     fs::path dir = archive_session_dir(sid);
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
-    const std::string suffix = "_" + stamp + "_" + seq + ".txt";
+    const std::string suffix = "_" + hashhex + ".txt";
     for (const auto& e : fs::directory_iterator(dir, ec)) {
         if (!e.is_regular_file()) continue;
         const std::string fn = e.path().filename().string();
